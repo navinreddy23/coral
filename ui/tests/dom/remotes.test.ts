@@ -38,14 +38,15 @@ describe('the remotes panel', () => {
     invoke.mockReset();
   });
 
-  it('opens on the first remote when it was not reached from one', async () => {
-    // Reached from the section header it opened on nothing, and showed the line meant for a
+  it('opens on the add form when it was not reached from a remote', async () => {
+    // Every way in that names no remote is "Add a remote…", which opened on the first remote's
+    // details instead. Before that it opened on nothing, and showed the line meant for a
     // repository with no remotes beside a list of two.
     const { view } = await panel(TWO);
     await waitFor(() => {
       if (heading(view.container) === '') throw new Error('nothing chosen yet');
     });
-    expect(heading(view.container)).toBe('mirror');
+    expect(heading(view.container)).toBe('New remote');
     expect(view.container.textContent).not.toContain('No remotes are configured');
   });
 
@@ -81,8 +82,10 @@ describe('the remotes panel', () => {
 
     await remotes.load('/repo');
     await waitFor(() => {
-      if (heading(view.container) !== 'mirror') throw new Error('not yet');
+      if (heading(view.container) !== 'New remote') throw new Error('not yet');
     });
+    const name = view.container.querySelector<HTMLInputElement>('.form input');
+    expect(name?.value, 'origin is the name of a first remote, not a third').toBe('');
   });
 
   it('shows a remote its own name and fetch url, and the buttons that act on it', async () => {
