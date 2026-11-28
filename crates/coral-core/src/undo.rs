@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use crate::error::CoralError;
 use crate::process::{GitCommand, GitRunner};
 use crate::repo::{Head, RepoLocation};
+use crate::status::{Change, StatusEntry};
 
 /// Where every ref pointed at one moment.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -362,10 +363,28 @@ impl RepoLocation {
         // undoing is always safe.
         if restore == Restore::Worktree {
             let status = self.status(runner).await?;
-            if !status.is_clean() && !self.already_holds(runner, target).await? {
+            // A file git does not track is left alone by `reset --hard`, unless the commit it
+            // lands on has one at the same path: then it is written over, and that was its only
+            // copy.
+            let (untracked, tracked): (Vec<&StatusEntry>, Vec<&StatusEntry>) = status
+                .entries
+                .iter()
+                .partition(|e| e.worktree == Change::Untracked);
+            if !tracked.is_empty() && !self.already_holds(runner, target).await? {
                 return Err(CoralError::Refused {
                     label,
                     detail: "the worktree has changes; commit or stash them first".to_owned(),
+                });
+            }
+            if self
+                .overwrites_untracked(runner, target, &untracked)
+                .await?
+            {
+                return Err(CoralError::Refused {
+                    label,
+                    detail: "a file git does not track is where this puts one back; move it or \
+                             commit it first"
+                        .to_owned(),
                 });
             }
         }
@@ -435,6 +454,55 @@ impl RepoLocation {
             return Ok(false);
         };
         self.holds(runner, &head, Side::Index).await
+    }
+
+    /// Whether landing on the commit `target` leaves HEAD on would write over an untracked file
+    /// with something else: the commit has a file at that path, or under that untracked folder,
+    /// and what is on disk there is not it. A file a mixed reset just took out of the index is
+    /// untracked with the commit's own content, and writing that back loses nothing.
+    ///
+    /// The whole tree is listed and matched here rather than handed to `ls-tree` as paths,
+    /// which it reads as patterns: a file called `[id].tsx` would match `d.tsx`.
+    async fn overwrites_untracked(
+        &self,
+        runner: &GitRunner,
+        target: &RefSnapshot,
+        untracked: &[&StatusEntry],
+    ) -> Result<bool, CoralError> {
+        let Some(oid) = target.head_oid.as_deref() else {
+            return Ok(false);
+        };
+        if untracked.is_empty() {
+            return Ok(false);
+        }
+        let listed = runner
+            .output(GitCommand::read("ls-tree", self.display_path()).args([
+                "ls-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                oid,
+            ]))
+            .await?;
+        let under_untracked = |t: &&[u8]| {
+            untracked.iter().any(|entry| {
+                let path: &[u8] = entry.path.as_ref();
+                if path.ends_with(b"/") {
+                    t.starts_with(path)
+                } else {
+                    *t == path
+                }
+            })
+        };
+        for path in listed.stdout.split(|b| *b == 0).filter(under_untracked) {
+            if !self
+                .on_disk_as(runner, oid, &String::from_utf8_lossy(path))
+                .await?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether one side of the repository holds exactly what `oid` points at.

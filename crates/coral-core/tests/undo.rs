@@ -509,6 +509,65 @@ async fn undoing_a_commit_is_allowed_over_later_edits() {
 }
 
 #[tokio::test]
+async fn a_file_git_does_not_track_does_not_stand_in_the_way_of_an_undo() {
+    // A scratch note nobody added was enough to refuse undoing a merge with "the worktree has
+    // changes", although `reset --hard` never touches a file git does not track.
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let trunk = repo.git(["rev-parse", "--abbrev-ref", "HEAD"]);
+    repo.git(["checkout", "-q", "-b", "side"]);
+    std::fs::write(repo.path().join("a.txt"), "2\n").unwrap();
+    repo.git(["commit", "-qam", "change a on the side"]);
+    repo.git(["checkout", "-q", &trunk]);
+    std::fs::write(repo.path().join("notes.txt"), "my own notes\n").unwrap();
+
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["merge", "-q", "--ff-only", "side"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+
+    loc.restore_refs(&runner, &before, &after, Restore::Worktree, "undo")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "1\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("notes.txt")).unwrap(),
+        "my own notes\n",
+        "the untracked file is left as it was"
+    );
+}
+
+#[tokio::test]
+async fn an_untracked_file_where_the_undo_puts_a_tracked_one_still_refuses() {
+    // `reset --hard` writes over an untracked file that the commit it lands on tracks, and that
+    // file's only copy is on disk.
+    let repo = TestRepo::new()
+        .write("a.txt", "1\n")
+        .write("gone.txt", "tracked\n")
+        .commit("base");
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["rm", "-q", "gone.txt"]);
+    repo.git(["commit", "-qm", "drop gone.txt"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    std::fs::write(repo.path().join("gone.txt"), "written since, by hand\n").unwrap();
+
+    let err = loc
+        .restore_refs(&runner, &before, &after, Restore::Worktree, "undo")
+        .await
+        .unwrap_err();
+
+    assert_eq!(err.code(), "refused");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("gone.txt")).unwrap(),
+        "written since, by hand\n"
+    );
+}
+
+#[tokio::test]
 async fn undoing_a_merge_still_matches_the_files_to_the_commit() {
     // The other half of the same decision. Nothing here may be softened by the change above:
     // a merge leaves files on disk that belong to the merge, and they have to go with it.
