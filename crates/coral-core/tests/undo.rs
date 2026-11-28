@@ -1043,3 +1043,42 @@ async fn a_pull_journalled_with_the_symbolic_ref_in_it_can_still_be_undone() {
     assert_eq!(here(&["rev-parse", "main"]), start);
     assert_eq!(here(&["rev-parse", "origin/main"]), start);
 }
+
+/// A local symbolic ref, `master` kept as another name for `main`, in a journal written before
+/// snapshots left them out. Read through, it moved with `main`; now it is not in a snapshot at
+/// all, and the undo was refused as though it had moved since.
+#[tokio::test]
+async fn an_old_entry_holding_a_symbolic_branch_can_still_be_undone() {
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let trunk = repo
+        .git(["rev-parse", "--abbrev-ref", "HEAD"])
+        .trim()
+        .to_owned();
+    let alias = if trunk == "master" { "main" } else { "master" };
+    repo.git([
+        "symbolic-ref",
+        &format!("refs/heads/{alias}"),
+        &format!("refs/heads/{trunk}"),
+    ]);
+    let (runner, loc) = open(&repo).await;
+    let start = repo.git(["rev-parse", "HEAD"]).trim().to_owned();
+
+    let mut before = loc.snapshot_refs(&runner).await.unwrap();
+    let repo = repo.write("a.txt", "2\n").commit("second");
+    let mut after = loc.snapshot_refs(&runner).await.unwrap();
+    for snapshot in [&mut before, &mut after] {
+        let at = snapshot.refs[&format!("refs/heads/{trunk}")].clone();
+        snapshot.refs.insert(format!("refs/heads/{alias}"), at);
+    }
+    loc.journal_change("commit", before, after, Restore::KeepChanges)
+        .unwrap();
+
+    loc.undo_step(&runner, true).await.unwrap();
+    assert_eq!(repo.git(["rev-parse", "HEAD"]).trim(), start);
+    assert_eq!(
+        repo.git(["symbolic-ref", &format!("refs/heads/{alias}")])
+            .trim(),
+        format!("refs/heads/{trunk}"),
+        "and the alias is still an alias"
+    );
+}

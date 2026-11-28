@@ -45,6 +45,11 @@ impl RefSnapshot {
             .collect()
     }
 
+    fn without(mut self, names: &[String]) -> Self {
+        self.refs.retain(|name, _| !names.contains(name));
+        self
+    }
+
     /// The snapshot less the remote-tracking refs, for a step that cannot move them. A fetch
     /// on the timer can land while a commit is made, and the commit's entry carried it: undoing
     /// the commit put the remote's branches back where they were before the fetch.
@@ -405,14 +410,9 @@ impl RepoLocation {
             self.nothing_in_the_way(runner, target, label).await?;
         }
 
-        // `diff` is called on the current state, so the second side is where to end up. A
-        // symbolic ref follows its target there; journals written before snapshots left them
-        // out still have them.
-        let symbolic = self.symbolic_refs(runner).await?;
+        // `diff` is called on the current state, so the second side is where to end up.
         for (name, now, then) in from.diff(target) {
-            if !symbolic.contains(&name) {
-                self.restore_ref(runner, &name, now, then, target).await?;
-            }
+            self.restore_ref(runner, &name, now, then, target).await?;
         }
 
         // HEAD last, so the checkout lands on refs that are already correct.
@@ -727,6 +727,10 @@ impl RepoLocation {
         // about the step being taken, and the user is looking at an Undo button, not at git.
         let now = self.snapshot_refs(runner).await?;
         let (from, target) = without_refetched(&now, from, target);
+        // A symbolic ref follows its target, and snapshots leave them out; journals written
+        // before that still carry them, read through, and they were taken for refs that moved.
+        let symbolic = self.symbolic_refs(runner).await?;
+        let (from, target) = (from.without(&symbolic), target.without(&symbolic));
         if let Some(name) = moved_since(&now, &from, &target) {
             return Err(CoralError::Refused {
                 label: verb,
