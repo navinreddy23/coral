@@ -94,16 +94,21 @@ fn without_refetched(
 /// does not tell `README.MD` from `README.md`, neither does this.
 fn same_place(tracked: &[u8], untracked: &[u8], fold_case: bool) -> bool {
     let untracked = untracked.strip_suffix(b"/").unwrap_or(untracked);
-    let (tracked, untracked) = if fold_case {
-        (tracked.to_ascii_lowercase(), untracked.to_ascii_lowercase())
-    } else {
-        (tracked.to_vec(), untracked.to_vec())
+    // Compared where they lie rather than copied: this runs for every pair of a tree's paths
+    // and the untracked ones, and copying both put seconds on an undo in a large tree.
+    let same = |a: &[u8], b: &[u8]| {
+        if fold_case {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
     };
-    tracked == untracked || inside(&tracked, &untracked) || inside(&untracked, &tracked)
-}
-
-fn inside(path: &[u8], folder: &[u8]) -> bool {
-    path.len() > folder.len() && path.starts_with(folder) && path[folder.len()] == b'/'
+    let inside = |path: &[u8], folder: &[u8]| {
+        path.len() > folder.len()
+            && path[folder.len()] == b'/'
+            && same(&path[..folder.len()], folder)
+    };
+    same(tracked, untracked) || inside(tracked, untracked) || inside(untracked, tracked)
 }
 
 /// Which copy of the tracked files a comparison is about.
