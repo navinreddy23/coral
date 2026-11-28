@@ -1587,13 +1587,11 @@
    *
    * Refs and status always, the graph only when a ref actually moved: rewalking 1.4M commits
    * after a stash that touched no ref would freeze the window for five seconds for nothing.
-   */
-  /**
-   * Runs one action and says how it went.
    *
    * `at` is the repository a step of something larger belongs to. A chain — stash, check out,
    * put back — took each step's repository from whichever tab was in front as it started, and
-   * another tab chosen meanwhile had the rest of the chain run in it.
+   * another tab chosen meanwhile had the rest of the chain run in it. Every read after an await
+   * asks again whether that repository is still the one in front.
    */
   async function act(action: Action, at: string | null = null): Promise<boolean> {
     const path = at ?? info?.path;
@@ -1605,7 +1603,8 @@
     // repository; the rest is left alone. Reading this repository again put its branches and
     // files into the window showing the other one, and a follow-up offered here — merge or
     // rebase after a pull that diverged — ran in whichever repository was showing.
-    const away = info?.path !== path;
+    const here = () => info?.path === path;
+    const away = !here();
     if (away) {
       // The status line names no repository, so the toast, which does, carries it alone.
       const report = actions.report;
@@ -1672,6 +1671,7 @@
       wasRejected(outcome.message)
     ) {
       await offerToForce(action, outcome.message, announced, path);
+      if (!here()) return true;
     }
 
     // Stashes always, not only when a ref moved. The stack is a reflog rather than a ref, so
@@ -1685,16 +1685,22 @@
       bisect.load(path),
       stashes.load(path),
     ]);
+    if (!here()) return true;
     if (outcome.stopped) merge.stoppedBy(outcome.message, outcome.conflicted);
     // A working tree added or removed moves no ref, so nothing below reloads the list, and the
     // watcher does not see it either: a new working tree from a commit's menu was in git and
     // nowhere in the window until something else happened to read the list again.
     if (action.kind === 'worktreeAdd' || action.kind === 'worktreeRemove') {
       await worktrees.load(path);
+      if (!here()) return true;
     }
     const after = refSignature();
     // Fetching more of a shallow clone's history moves no ref and makes the walk longer.
-    if (action.kind === 'deepen') info = await open(path).catch(() => info);
+    if (action.kind === 'deepen') {
+      const opened = await open(path).catch(() => null);
+      if (!here()) return true;
+      if (opened) info = opened;
+    }
     if (before !== after || action.kind === 'deepen') {
       // `forget` first, as the scope rewalk does and for the same reason: a ref moved, so the
       // rows on screen are a different set of commits rather than a stale copy of this one.
@@ -1704,6 +1710,7 @@
       // — and the only way anyone found to see the new commits was to close the tab.
       graph.forget();
       await graph.open(path);
+      if (!here()) return true;
       // Again, after the walk. The row a ref carries belongs to the walk it was read from,
       // and an action that moves a ref usually changes the shape of the walk as well — a
       // fetch that brings one commit in shifts every row below it by one. Read before the
@@ -1721,7 +1728,9 @@
     // A checkout moves HEAD, and leaving the view where it was is the commonest way to end up
     // reading the branch that was just left.
     if (action.kind === 'checkout') {
-      info = await open(path).catch(() => info);
+      const opened = await open(path).catch(() => null);
+      if (!here()) return true;
+      if (opened) info = opened;
       await focusHead();
     }
     return true;
@@ -4788,6 +4797,8 @@
    */
   async function dropRef(source: string, target: string) {
     const at = info?.path ?? null;
+    // Read before the question: after it, another tab may be the one in front.
+    const head = headName;
     // The same pair of names in the opposite order, which is the whole of the gesture.
     const sameBranch = withoutRemote(source) === withoutRemote(target);
     if (sameBranch && !isRemoteRef(source) && isRemoteRef(target)) {
@@ -4795,7 +4806,7 @@
       return;
     }
     if (sameBranch && isRemoteRef(source) && !isRemoteRef(target)) {
-      if (target !== headName) await act({ kind: 'checkout', rev: target }, at);
+      if (target !== head && !(await act({ kind: 'checkout', rev: target }, at))) return;
       await act({ kind: 'pull', remote: null, mode: 'ffOnly' }, at);
       return;
     }
@@ -4813,7 +4824,7 @@
     const { choice } = await ask({
       title: `Bring ${source} into ${target}?`,
       detail:
-        target === headName
+        target === head
           ? ''
           : `${target} will be checked out first, since that is the branch the work lands on.`,
       asksText: false,
@@ -4826,7 +4837,9 @@
       proposing = source;
       return;
     }
-    if (target !== headName) await act({ kind: 'checkout', rev: target }, at);
+    // Only onto the branch the checkout confirmed: merged into whatever HEAD was left on when
+    // it failed is the very thing checking it out first is for.
+    if (target !== head && !(await act({ kind: 'checkout', rev: target }, at))) return;
     if (choice === 'rebase') await act({ kind: 'rebase', onto: source }, at);
     else await act({ kind: 'merge', rev: source, mode: 'auto' }, at);
   }
@@ -5322,10 +5335,30 @@
     // What the tab is showing, which is the submodule when one is open inside it.
     const path = tabs.workingPath;
     if (path && path !== loadedPath) {
+      if (loadedPath !== '') untrack(leaveTheRepository);
       loadedPath = path;
       void load(path);
     }
   });
+
+  /**
+   * Puts away what was open about the repository being left: a question, and the panels
+   * about it. Each acts on whichever repository is in front when it is answered, so one left
+   * up over another tab — chosen from the keyboard under a question, or with the mouse beside
+   * a sheet — went on to delete, reset or check out there what had been asked about here.
+   */
+  function leaveTheRepository() {
+    question?.answer(null, '');
+    showRemotes = null;
+    showSubmodule = null;
+    showNewSubmodule = false;
+    showRecover = false;
+    showHostAccount = false;
+    cleanup = null;
+    reviewing = null;
+    proposing = null;
+    rebase.close();
+  }
 
   /**
    * Keeps the settings page on the repository the tab strip is showing.
@@ -5940,22 +5973,27 @@
 
   async function setSubmoduleUrl(url: string) {
     const at = showSubmodule?.path;
-    if (!info || at === undefined) return;
-    await act({ kind: 'submoduleSetUrl', path: at, url });
-    await refs.load(info.path);
+    const repo = info?.path;
+    if (repo === undefined || at === undefined) return;
+    await act({ kind: 'submoduleSetUrl', path: at, url }, repo);
+    if (info?.path !== repo) return;
+    await refs.load(repo);
     await refreshSubmodule();
   }
 
   async function setSubmoduleSshKey(key: string | null) {
     const at = showSubmodule?.path;
-    if (!info || at === undefined) return;
-    await act({ kind: 'submoduleSetSshKey', path: at, key });
+    const repo = info?.path;
+    if (repo === undefined || at === undefined) return;
+    await act({ kind: 'submoduleSetSshKey', path: at, key }, repo);
+    if (info?.path !== repo) return;
     await refreshSubmodule();
   }
 
   async function removeSubmodule() {
     const submodule = showSubmodule;
-    if (!info || !submodule) return;
+    const repo = info?.path;
+    if (repo === undefined || !submodule) return;
     const { choice } = await ask({
       title: `Delete the submodule ${submodule.path}?`,
       detail:
@@ -5971,11 +6009,12 @@
     if (choice === null) return;
     // Forced: a submodule with local edits refuses otherwise, and the user has just been told
     // exactly what is being removed.
-    await act({ kind: 'submoduleRemove', path: submodule.path, force: true });
+    await act({ kind: 'submoduleRemove', path: submodule.path, force: true }, repo);
+    if (info?.path !== repo) return;
     showSubmodule = null;
     submoduleAt = null;
     submoduleKey = null;
-    await Promise.all([refs.load(info.path), worktree.load(info.path)]);
+    await Promise.all([refs.load(repo), worktree.load(repo)]);
   }
 
   async function leaveSubmodule() {
