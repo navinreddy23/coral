@@ -566,7 +566,8 @@ impl RepoLocation {
     ///
     /// # Errors
     /// Propagates git failures, including a URL that cannot be reached: the first, once every
-    /// other submodule named has been tried.
+    /// other submodule named has been tried, and [`CoralError::Refused`] naming which were
+    /// updated when some were.
     pub async fn submodule_init(
         &self,
         runner: &GitRunner,
@@ -575,18 +576,20 @@ impl RepoLocation {
         remote: bool,
     ) -> Result<(), CoralError> {
         let inherited = self.own_key(runner).await?;
-        let mut failed = None;
+        let mut updated = Vec::new();
+        let mut failed = Vec::new();
         for (only, key) in self
             .update_runs(runner, paths, inherited.as_deref())
             .await?
         {
             let cmd = self.update_command(&only, recursive, remote, key.as_deref());
-            if let Err(e) = runner.output(cmd).await {
-                failed.get_or_insert(e);
+            match runner.output(cmd).await {
+                Ok(_) => updated.push(only),
+                Err(e) => failed.push((only, e)),
             }
         }
         self.record_keys(runner, inherited.as_deref()).await;
-        failed.map_or(Ok(()), Err)
+        partly(&updated, failed)
     }
 
     /// Each submodule to update, with the key that reaches it; every one when `paths` is empty.
@@ -815,6 +818,31 @@ fn module_dir(modules: &Path, path: &str) -> Option<PathBuf> {
     full.starts_with(modules)
         .then_some(full)
         .filter(|f| !f.components().any(|c| c == std::path::Component::ParentDir))
+}
+
+/// What updating several submodules comes to when some of them could not be.
+///
+/// git's reason names the one that failed and says nothing of the rest, and the window titles
+/// it with all of them: "update 2 submodules failed" read as neither having been, when one was.
+fn partly(updated: &[String], failed: Vec<(String, CoralError)>) -> Result<(), CoralError> {
+    let names: Vec<String> = failed.iter().map(|(path, _)| path.clone()).collect();
+    let Some((_, first)) = failed.into_iter().next() else {
+        return Ok(());
+    };
+    if updated.is_empty() {
+        return Err(first);
+    }
+    let verb = |n: usize| if n == 1 { "is" } else { "are" };
+    Err(CoralError::Refused {
+        label: "update every submodule",
+        detail: format!(
+            "{} {} updated, {} {} not: {first}",
+            updated.join(", "),
+            verb(updated.len()),
+            names.join(", "),
+            verb(names.len()),
+        ),
+    })
 }
 
 #[cfg(test)]

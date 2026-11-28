@@ -753,7 +753,16 @@ fn a_submodule_that_cannot_be_cloned_does_not_leave_the_others_empty() {
             .submodule_init(&runner, &paths, true, false)
             .await
             .unwrap_err();
-        assert_eq!(err.code(), "git_error", "the clone that failed is reported");
+        // "update 2 submodules failed" read as though neither had been, when one was.
+        let said = err.to_string();
+        assert!(
+            said.contains("external/dev-scripts is updated, vendor/tool is not"),
+            "{said}"
+        );
+        assert!(
+            said.contains("no-such-repository"),
+            "with git's reason: {said}"
+        );
     });
 
     assert!(
