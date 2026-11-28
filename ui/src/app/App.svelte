@@ -1588,7 +1588,7 @@
       if (actions.report) {
         const what = actions.report.what;
         const title = what === null ? 'Something went wrong' : `${what} failed`;
-        toasts.push('error', title, actions.report.text);
+        toasts.push('error', title, actions.report.text, path);
       }
       await afterFailure(path, before);
       return false;
@@ -1604,7 +1604,7 @@
       outcome.conflicted,
       outcome.stopped,
     );
-    const announced = toasts.push(said.kind, said.title, said.detail);
+    const announced = toasts.push(said.kind, said.title, said.detail, path);
     // An operation that stopped on conflicts says so until it is dismissed, which is right for
     // a failure nobody was watching and wrong once the window itself has settled it: the notice
     // sat in the corner through resolving that merge, committing it and everything after.
@@ -3795,11 +3795,12 @@
   }
 
   async function pruneRemote(remote: string) {
+    const path = info?.path ?? null;
     if (await remotes.edit({ kind: 'prune', name: remote })) {
-      toasts.push('ok', `Pruned ${remote}`);
+      toasts.push('ok', `Pruned ${remote}`, '', path);
       if (info) await refs.load(info.path);
     } else {
-      toasts.push('error', `Could not prune ${remote}`, remotes.error ?? '');
+      toasts.push('error', `Could not prune ${remote}`, remotes.error ?? '', path);
     }
   }
 
@@ -3985,12 +3986,13 @@
 
   /** Runs one LFS step and says how it went; tracking also changes `.gitattributes`. */
   async function lfsStep(step: Promise<string | null>, done: string) {
+    const path = info?.path ?? null;
     const refused = await step;
     if (refused !== null) {
-      toasts.push('error', 'Git LFS refused', refused);
+      toasts.push('error', 'Git LFS refused', refused, path);
       return;
     }
-    toasts.push('ok', done);
+    toasts.push('ok', done, '', path);
     if (info) await worktree.load(info.path);
   }
 
@@ -4011,12 +4013,13 @@
   /** A file in a commit's list: copy its path, or stop tracking it at the checked-out commit. */
   /** Runs one of the user's own actions and says how it went. */
   async function runAction(action: CustomAction, context: ActionContext) {
+    const path = info?.path ?? null;
     const ran = await tools.run(action.id, context);
     if (typeof ran === 'string') {
-      toasts.push('error', `Could not run ${action.name}`, ran);
+      toasts.push('error', `Could not run ${action.name}`, ran, path);
       return;
     }
-    toasts.push(ran.success ? 'ok' : 'error', ran.success ? `${action.name} finished` : `${action.name} failed`, ran.output);
+    toasts.push(ran.success ? 'ok' : 'error', ran.success ? `${action.name} finished` : `${action.name} failed`, ran.output, path);
   }
 
   /** A "Run" submenu of the actions about one kind of thing, or nothing when there are none. */
@@ -7006,7 +7009,7 @@
   />
 {/if}
 
-<Toasts {toasts} />
+<Toasts {toasts} here={onStart ? null : (info?.path ?? null)} />
 
 <style>
   :root { --refs-col: 190px; --graph-col: 170px; --strip: 40px; }

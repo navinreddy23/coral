@@ -7,6 +7,11 @@ export interface Toast {
   title: string;
   /** git's own words, when there are any. Shown under the title. */
   detail: string;
+  /**
+   * The repository it is about, or null for one about the window itself. A push left running
+   * in one tab can fail after another is in front, and a warning waits to be dismissed.
+   */
+  repo: string | null;
 }
 
 /** How long each kind stays before dismissing itself, in milliseconds. */
@@ -32,9 +37,9 @@ export class ToastsState {
   /** How many are shown at once. Older ones fall off the top rather than filling the window. */
   static readonly MAX = 5;
 
-  push(kind: ToastKind, title: string, detail = ''): number {
+  push(kind: ToastKind, title: string, detail = '', repo: string | null = null): number {
     const id = this.#next++;
-    this.items = [...this.items, { id, kind, title, detail }].slice(-ToastsState.MAX);
+    this.items = [...this.items, { id, kind, title, detail, repo }].slice(-ToastsState.MAX);
 
     const life = LIFETIME[kind];
     if (life > 0) {

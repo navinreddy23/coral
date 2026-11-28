@@ -538,8 +538,12 @@ toasts.push(
   "error",
   "Could not fetch upstream",
   "Host key verification failed.",
+  "/work/website",
 );
-mount(Toasts, { target: panel("Toasts", "190px"), props: { toasts } });
+mount(Toasts, {
+  target: panel("Toasts", "210px"),
+  props: { toasts, here: "/work/coral" },
+});
 
 mount(Menu, {
   target: panel("Context menu", "360px"),
