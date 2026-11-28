@@ -300,8 +300,10 @@ export class MergeState {
    * an empty list and nothing else.
    */
   stoppedBy(message: string, conflicted: boolean): void {
+    // Read the way a step's stop is, so the two ways in cannot say different things.
+    this.nothingToRecord = emptied(message);
     this.withoutConflicts = !conflicted;
-    this.stopped = conflicted ? '' : withoutHints(message);
+    this.stopped = conflicted ? '' : withoutHints(plainly(message));
   }
 
   /**

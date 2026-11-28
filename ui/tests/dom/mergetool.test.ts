@@ -89,6 +89,25 @@ describe("the merge tool", () => {
     expect(said).not.toContain("hint:");
   });
 
+  it("says a cherry-pick that stopped as already here has nothing to record", () => {
+    // Told by the action rather than by a step, it said "Nothing is conflicted. Continue when
+    // you are ready." with Continue offered, and continuing could only fail.
+    const merge = state([]);
+    merge.operation = { ...operation(), state: "cherry_pick" };
+    merge.stoppedBy(
+      "The previous cherry-pick is now empty, possibly due to conflict resolution.\n" +
+        "If you wish to commit it anyway, use:\n\n    git commit --allow-empty\n\n" +
+        "Otherwise, please use 'git cherry-pick --skip'",
+      false,
+    );
+    const { container } = render(MergeTool, { props: { merge, onDone: noop } });
+    const said = container.textContent ?? "";
+    expect(said).toContain("Nothing is left to record here.");
+    expect(said).not.toContain("allow-empty");
+    const go = [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Continue");
+    expect(go?.disabled).toBe(true);
+  });
+
   it("marks a file rerere resolved and keeps that answer rather than a side", async () => {
     const merge = state([conflicted({ recorded: true })]);
     const take = vi.spyOn(merge, "take").mockResolvedValue(true);
