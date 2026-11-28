@@ -321,8 +321,9 @@ export class MergeState {
       await this.#reload();
       return out.completed;
     } catch (e) {
-      this.error = messageOf(e);
+      // Read again first: the read clears the error, and a refusal set before it vanished.
       await this.#reload();
+      this.error = messageOf(e);
       return false;
     } finally {
       this.busy = false;

@@ -405,6 +405,18 @@ describe("stepping an operation on", () => {
     expect(merge.stopped).toContain("could not apply 91e605d");
   });
 
+  it("keeps a refusal on screen after reading the operation again", async () => {
+    // The read that follows a step clears the error, and the refusal was set before it: a
+    // Continue that the engine refused said nothing at all.
+    const merge = loaded();
+    vi.spyOn(commands, "operationStep").mockRejectedValue(
+      new Error("nothing is staged for this patch, so continuing has nothing to record"),
+    );
+
+    expect(await merge.step("continue")).toBe(false);
+    expect(merge.error).toContain("nothing is staged for this patch");
+  });
+
   it("drops it once the operation finishes", async () => {
     const merge = loaded();
     vi.spyOn(commands, "operationStep").mockResolvedValue({
