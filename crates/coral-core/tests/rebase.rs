@@ -344,10 +344,36 @@ fn an_edit_the_user_asked_for_still_stops() {
             .await
             .unwrap();
         assert!(!out.completed, "it must stop where the user asked it to");
+        // git exits 0 there and says why on stderr, where a success's words are not read.
+        assert!(out.message.contains("Stopped at"), "{:?}", out.message);
     });
 
     // The reword before it went through; the rebase is waiting at the edit.
     assert!(repo.git(["log", "--format=%s"]).contains("first, renamed"));
+    repo.git(["rebase", "--abort"]);
+}
+
+#[test]
+fn continuing_onto_the_next_edit_says_where_it_stopped() {
+    let repo = stack();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let runner = GitRunner::discover().await.unwrap();
+        let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+        let mut todo = loc.rebase_todo(&runner, "HEAD~3").await.unwrap();
+        todo.items[0].step = Step::Edit;
+        todo.items[2].step = Step::Edit;
+        let first = loc
+            .rebase_interactive(&runner, "HEAD~3", &todo, &coral_binary())
+            .await
+            .unwrap();
+        assert!(!first.completed);
+
+        let next = loc.op(&runner, OpAction::Continue).await.unwrap();
+        assert!(!next.completed, "the second edit stops it again");
+        assert!(next.message.contains("Stopped at"), "{:?}", next.message);
+        assert!(next.message.contains("commit c"), "{:?}", next.message);
+    });
     repo.git(["rebase", "--abort"]);
 }
 

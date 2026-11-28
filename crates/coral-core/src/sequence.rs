@@ -363,10 +363,7 @@ impl crate::repo::RepoLocation {
         let _ = std::fs::remove_file(&path);
 
         let mut outcome = match result {
-            Ok(out) => {
-                let msg = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                self.op_outcome(runner, msg).await?
-            }
+            Ok(out) => self.exited_cleanly(runner, &out).await?,
             Err(e) => {
                 let stopped = self
                     .op_outcome(runner, e.stderr().unwrap_or_default().to_owned())

@@ -899,12 +899,29 @@ impl RepoLocation {
         cmd: GitCommand,
     ) -> Result<OpOutcome, CoralError> {
         match runner.output(cmd).await {
-            Ok(out) => {
-                let msg = as_shown(&String::from_utf8_lossy(&out.stdout));
-                self.op_outcome(runner, msg).await
-            }
+            Ok(out) => self.exited_cleanly(runner, &out).await,
             Err(e) => self.stopped_or_failed(runner, e).await,
         }
+    }
+
+    /// The outcome of a run that exited 0, which is not always a finished one: git exits 0 at a
+    /// stop it was asked for, an interactive rebase's `edit` or `break`, and says why on
+    /// stderr, where a success's words are not read.
+    pub(crate) async fn exited_cleanly(
+        &self,
+        runner: &GitRunner,
+        out: &crate::process::GitOutput,
+    ) -> Result<OpOutcome, CoralError> {
+        let outcome = self
+            .op_outcome(runner, as_shown(&String::from_utf8_lossy(&out.stdout)))
+            .await?;
+        if outcome.completed || !outcome.message.is_empty() {
+            return Ok(outcome);
+        }
+        Ok(OpOutcome {
+            message: as_shown(&String::from_utf8_lossy(&out.stderr)),
+            ..outcome
+        })
     }
 
     /// Conflicts and a real failure both exit non-zero. Only the repository's own state tells
