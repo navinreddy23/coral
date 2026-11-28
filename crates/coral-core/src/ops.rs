@@ -846,8 +846,6 @@ impl RepoLocation {
         Ok(outcome)
     }
 
-    /// Whether the index matches HEAD and nothing in it is conflicted.
-    ///
     /// What a `git am` stopped on a patch that did not apply at all looks like: continuing it
     /// has nothing to commit, and git says so on stdout, which a stop is not read from.
     async fn nothing_staged(&self, runner: &GitRunner) -> Result<bool, CoralError> {

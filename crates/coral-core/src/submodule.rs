@@ -404,7 +404,6 @@ impl RepoLocation {
         Ok(())
     }
 
-    /// Whether `.gitmodules` on disk differs from the index.
     async fn gitmodules_unstaged(&self, runner: &GitRunner) -> Result<bool, CoralError> {
         let diff = GitCommand::read("diff", self.display_path()).args([
             "diff",
