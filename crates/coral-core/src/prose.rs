@@ -30,8 +30,26 @@ const MARKERS: &[&str] = &["fixup! ", "squash! ", "amend! "];
 /// The prose words of a message's first line.
 pub(crate) fn summary(text: &str) -> Vec<Word<'_>> {
     let mut words = Vec::new();
-    line(text, past_prefix(text), text.len(), &mut words);
+    line(text, past_prefix(text), merged_into(text), &mut words);
     words
+}
+
+/// Where the branch name starts in git's own merge summary, `Merge branch 'x' into main`, or
+/// the end of the text. git quotes what was merged but not the branch it went into, so that
+/// one was read as prose: `into rr-two` underlined "rr".
+fn merged_into(text: &str) -> usize {
+    let Some((head, branch)) = text.rsplit_once(" into ") else {
+        return text.len();
+    };
+    let gits_own = text.starts_with("Merge ")
+        && head.contains(['\'', '\u{2018}'])
+        && !branch.is_empty()
+        && !branch.contains(char::is_whitespace);
+    if gits_own {
+        head.len() + " into ".len()
+    } else {
+        text.len()
+    }
 }
 
 /// The prose words of everything after the first line.
@@ -318,11 +336,25 @@ mod tests {
             ("Set a=b or x+y", &["Set", "or"]),
             (
                 "Merge branch 'feature-x' into main",
-                &["Merge", "branch", "into", "main"],
+                &["Merge", "branch", "into"],
             ),
             (
                 "Merge branch \u{2018}topic\u{2019} into main",
-                &["Merge", "branch", "into", "main"],
+                &["Merge", "branch", "into"],
+            ),
+            (
+                "Merge branch 'rr-one' into rr-two",
+                &["Merge", "branch", "into"],
+            ),
+            (
+                "Merge remote-tracking branch 'origin/x' into wip-ab",
+                &["Merge", "remote", "tracking", "branch", "into"],
+            ),
+            // Only git's own form, which always quotes what it merged: a person's sentence
+            // that ends "into core" is still prose.
+            (
+                "Merge the parser into core",
+                &["Merge", "the", "parser", "into", "core"],
             ),
             ("e.g. this, i.e. that", &["this", "that"]),
         ];
