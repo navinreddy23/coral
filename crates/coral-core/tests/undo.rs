@@ -874,3 +874,93 @@ async fn undoes_a_mixed_reset_over_a_commit_that_added_a_file() {
     assert_eq!(repo.git(["rev-parse", "HEAD"]), tip);
     assert_eq!(repo.git(["status", "--porcelain"]), "");
 }
+
+/// A clone has `refs/remotes/origin/HEAD`, a symbolic ref to `origin/main`. Read through, it
+/// moves whenever `origin/main` does, and putting it back wrote through to `origin/main`.
+#[tokio::test]
+async fn a_pull_can_be_undone_straight_after_it() {
+    let upstream = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let holder = tempfile::tempdir().unwrap();
+    let clone = holder.path().join("clone");
+    upstream.git(["clone", "--quiet", ".", clone.to_str().unwrap()]);
+    let here = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&clone)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    assert_eq!(
+        here(&["symbolic-ref", "refs/remotes/origin/HEAD"]),
+        "refs/remotes/origin/main",
+        "the clone has the symbolic ref this is about"
+    );
+    let start = here(&["rev-parse", "HEAD"]);
+    let _upstream = upstream.write("a.txt", "2\n").commit("pulled");
+    let runner = GitRunner::discover().await.unwrap();
+    let loc = RepoLocation::discover(&runner, &clone).await.unwrap();
+
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    here(&["pull", "--quiet", "--ff-only"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("pull", before, after, Restore::Worktree)
+        .unwrap();
+
+    loc.undo_step(&runner, true).await.unwrap();
+    assert_eq!(here(&["rev-parse", "main"]), start, "the branch is back");
+    assert_eq!(
+        here(&["rev-parse", "origin/main"]),
+        start,
+        "and so is the remote's"
+    );
+    assert_eq!(
+        here(&["symbolic-ref", "refs/remotes/origin/HEAD"]),
+        "refs/remotes/origin/main",
+        "which is still a symbolic ref"
+    );
+}
+
+/// Journals written before snapshots left symbolic refs out still carry `origin/HEAD`.
+#[tokio::test]
+async fn a_pull_journalled_with_the_symbolic_ref_in_it_can_still_be_undone() {
+    let upstream = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let holder = tempfile::tempdir().unwrap();
+    let clone = holder.path().join("clone");
+    upstream.git(["clone", "--quiet", ".", clone.to_str().unwrap()]);
+    let here = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&clone)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let start = here(&["rev-parse", "HEAD"]);
+    let _upstream = upstream.write("a.txt", "2\n").commit("pulled");
+    let runner = GitRunner::discover().await.unwrap();
+    let loc = RepoLocation::discover(&runner, &clone).await.unwrap();
+
+    let mut before = loc.snapshot_refs(&runner).await.unwrap();
+    here(&["pull", "--quiet", "--ff-only"]);
+    let mut after = loc.snapshot_refs(&runner).await.unwrap();
+    for snapshot in [&mut before, &mut after] {
+        let main = snapshot.refs["refs/remotes/origin/main"].clone();
+        snapshot
+            .refs
+            .insert("refs/remotes/origin/HEAD".into(), main);
+    }
+    loc.journal_change("pull", before, after, Restore::Worktree)
+        .unwrap();
+
+    loc.undo_step(&runner, true).await.unwrap();
+    assert_eq!(here(&["rev-parse", "main"]), start);
+    assert_eq!(here(&["rev-parse", "origin/main"]), start);
+}

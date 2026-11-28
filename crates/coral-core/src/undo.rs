@@ -252,8 +252,8 @@ impl RepoLocation {
                 GitCommand::read("for-each-ref", self.display_path())
                     .arg("for-each-ref")
                     .arg(
-                        "--format=%(refname)%00%(objectname)%00%(upstream:remotename)%00\
-                         %(upstream:remoteref)",
+                        "--format=%(refname)%00%(objectname)%00%(symref)%00\
+                         %(upstream:remotename)%00%(upstream:remoteref)",
                     ),
             )
             .await?;
@@ -263,9 +263,16 @@ impl RepoLocation {
         for line in out.stdout.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
             let text = String::from_utf8_lossy(line);
             let mut fields = text.split('\0');
-            let (Some(name), Some(oid)) = (fields.next(), fields.next()) else {
+            let (Some(name), Some(oid), Some(symref)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
                 continue;
             };
+            // `refs/remotes/origin/HEAD` names `origin/main` and moves whenever it does. Kept,
+            // it was put back too, through to `origin/main`, and the undo failed on the lock.
+            if !symref.is_empty() {
+                continue;
+            }
             refs.insert(name.to_owned(), oid.to_owned());
             if let (Some(remote), Some(merge)) = (fields.next(), fields.next())
                 && !remote.is_empty()
@@ -383,9 +390,14 @@ impl RepoLocation {
             self.nothing_in_the_way(runner, target, label).await?;
         }
 
-        // `diff` is called on the current state, so the second side is where to end up.
+        // `diff` is called on the current state, so the second side is where to end up. A
+        // symbolic ref follows its target there; journals written before snapshots left them
+        // out still have them.
+        let symbolic = self.symbolic_refs(runner).await?;
         for (name, now, then) in from.diff(target) {
-            self.restore_ref(runner, &name, now, then, target).await?;
+            if !symbolic.contains(&name) {
+                self.restore_ref(runner, &name, now, then, target).await?;
+            }
         }
 
         // HEAD last, so the checkout lands on refs that are already correct.
@@ -411,6 +423,23 @@ impl RepoLocation {
             self.reset(runner, oid, mode).await?;
         }
         Ok(())
+    }
+
+    async fn symbolic_refs(&self, runner: &GitRunner) -> Result<Vec<String>, CoralError> {
+        let out = runner
+            .output(
+                GitCommand::read("for-each-ref", self.display_path())
+                    .args(["for-each-ref", "--format=%(symref)%00%(refname)"]),
+            )
+            .await?;
+        Ok(out
+            .stdout
+            .split(|b| *b == b'\n')
+            .filter_map(|line| {
+                let (target, name) = line.split_at(line.iter().position(|b| *b == 0)?);
+                (!target.is_empty()).then(|| String::from_utf8_lossy(&name[1..]).into_owned())
+            })
+            .collect())
     }
 
     /// Refuses when putting the files back would write over work that exists nowhere else.
