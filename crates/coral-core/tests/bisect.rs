@@ -256,3 +256,24 @@ async fn a_good_commit_beside_the_bad_one_is_no_mistake() {
     assert!(!state.mistaken, "{state:?}");
     assert_eq!(state.found.as_deref(), Some(bad.as_str()));
 }
+
+/// A bisect is not something an operation stops in. A cherry-pick that landed while one was
+/// running came back "not completed", and the window said it had stopped.
+#[tokio::test]
+async fn an_operation_that_lands_during_a_bisect_has_completed() {
+    let (repo, oids) = history();
+    repo.git(["checkout", "-q", "-b", "fix", &oids[0]]);
+    std::fs::write(repo.path().join("fix.txt"), "fixed\n").unwrap();
+    repo.git(["add", "fix.txt"]);
+    repo.git(["commit", "-qm", "the fix"]);
+    let fix = repo.git(["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git(["checkout", "-q", "-"]);
+    let (runner, loc) = open(&repo).await;
+    loc.bisect_mark(&runner, Verdict::Bad, None).await.unwrap();
+    assert_eq!(loc.op_state(), OpState::Bisect);
+
+    let outcome = loc.cherry_pick(&runner, &[&fix], true, None).await.unwrap();
+
+    assert!(outcome.completed, "{outcome:?}");
+    assert_eq!(outcome.state, OpState::Bisect, "and the bisect goes on");
+}

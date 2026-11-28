@@ -598,8 +598,14 @@ impl RepoLocation {
         let status = self.status(runner).await?;
         let conflicts: Vec<String> = status.conflicted().map(|e| e.path.to_string()).collect();
         let state = self.op_state();
+        // A bisect is the one state an operation is run inside rather than stopped in: a
+        // cherry-pick that lands while one is going on has finished.
+        let settled = matches!(
+            state,
+            crate::repo::OpState::Clean | crate::repo::OpState::Bisect
+        );
         Ok(OpOutcome {
-            completed: conflicts.is_empty() && state == crate::repo::OpState::Clean,
+            completed: conflicts.is_empty() && settled,
             state,
             conflicts,
             message,
