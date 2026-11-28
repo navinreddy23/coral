@@ -2814,5 +2814,7 @@ describe('an action that finishes after another tab is in front', () => {
     const after = calls.slice(switched).filter(([, path]) => path === REPO);
     expect(after.map(([cmd]) => cmd)).not.toContain('repo_refs');
     expect(after.map(([cmd]) => cmd)).not.toContain('repo_status');
+    // Nor in the status line, which says nothing of which repository it is about.
+    expect(view.container.querySelector('.report')).toBeNull();
   });
 });

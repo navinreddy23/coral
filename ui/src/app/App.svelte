@@ -1594,12 +1594,15 @@
     // files into the window showing the other one, and a follow-up offered here — merge or
     // rebase after a pull that diverged — ran in whichever repository was showing.
     const away = info?.path !== path;
+    if (away) {
+      // The status line names no repository, so the toast, which does, carries it alone.
+      const report = actions.report;
+      actions.clear();
+      if (!outcome && report) toasts.push('error', failedTitle(report.what), report.text, path);
+      if (!outcome) return false;
+    }
     if (!outcome) {
       failure = actions.report?.text ?? null;
-      if (away) {
-        if (actions.report) toasts.push('error', failedTitle(actions.report.what), actions.report.text, path);
-        return false;
-      }
       // A pull that cannot fast-forward is not a failure, it is a question. Answering it with
       // git's own four lines of hints, in a toast, was the worst of both.
       if (action.kind === 'pull' && action.mode === 'ffOnly' && hasDiverged(actions.report?.text)) {
