@@ -520,3 +520,35 @@ describe("why an operation stopped", () => {
     expect(merge.stopped).toBe("");
   });
 });
+
+describe("reading two repositories in turn", () => {
+  it("keeps the one asked for last, whichever answers last", async () => {
+    // Another tab chosen while a read of the first was still out: the first answered last and
+    // its operation was shown over the second repository.
+    const merge = new MergeState();
+    const answers: Record<string, (value: unknown) => void> = {};
+    vi.spyOn(commands, "repoOperation").mockImplementation(
+      (path: string) => new Promise((resolve) => (answers[path] = resolve)) as never,
+    );
+    vi.spyOn(commands, "repoConflicts").mockResolvedValue([]);
+    const first = merge.load("/first");
+    const second = merge.load("/second");
+    const op = (state: string) => ({
+      state,
+      labels: { ours: "a", theirs: "b", swapped: false },
+      progress: null,
+      headName: null,
+      stoppedAt: null,
+      interactive: false,
+      resumable: true,
+      applying: false,
+      prepared: null,
+    });
+    await vi.waitFor(() => expect(Object.keys(answers)).toHaveLength(2));
+    answers["/second"]?.(op("clean"));
+    await second;
+    answers["/first"]?.(op("merge"));
+    await first;
+    expect(merge.operation?.state).toBe("clean");
+  });
+});

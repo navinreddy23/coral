@@ -141,6 +141,8 @@ export class MergeState {
     this.error = null;
     try {
       const [operation, files] = await Promise.all([repoOperation(path), repoConflicts(path)]);
+      // A later read, of another tab's repository, may have answered first.
+      if (this.#path !== path) return;
       this.operation = operation;
       this.files = files;
       if (operation.state === 'clean' || identity(operation) !== this.#stoppedFor) {
@@ -150,7 +152,7 @@ export class MergeState {
       }
       if (this.active !== null && !files.some((f) => f.path === this.active)) this.close();
     } catch (e) {
-      this.error = messageOf(e);
+      if (this.#path === path) this.error = messageOf(e);
       return;
     }
 

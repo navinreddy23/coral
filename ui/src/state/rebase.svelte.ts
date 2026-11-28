@@ -26,6 +26,11 @@ export class RebaseState {
 
   #path = '';
 
+  /** The repository the list was read from, which a stop it ends in belongs to. */
+  get path(): string {
+    return this.#path;
+  }
+
   open = $derived(this.onto !== null);
 
   /**

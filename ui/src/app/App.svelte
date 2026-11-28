@@ -1120,13 +1120,22 @@
     }
   }
 
-  /** Reloads everything after an operation finished, since it may have moved any of it. */
-  /** An interactive rebase that stopped: the merge tool takes it from here, told why. */
+  /**
+   * An interactive rebase that stopped: the merge tool takes it from here, told why.
+   *
+   * Told before the walk, which takes seconds on a large repository, so the tool does not say
+   * "Every file is resolved" until it ends; and only while the rebase's tab is in front.
+   */
   async function rebaseStopped(message: string, conflicted: boolean) {
-    await reloadAll();
+    const path = rebase.path;
+    if (info?.path !== path) return;
+    await merge.load(path);
+    if (info?.path !== path) return;
     merge.stoppedBy(message, conflicted);
+    await reloadAll();
   }
 
+  /** Reloads everything after an operation finished, since it may have moved any of it. */
   async function reloadAll() {
     if (!info) return;
     // The line along the bottom describes the action that stopped. Continuing or aborting ends
