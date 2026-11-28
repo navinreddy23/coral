@@ -2817,4 +2817,118 @@ describe('an action that finishes after another tab is in front', () => {
     // Nor in the status line, which says nothing of which repository it is about.
     expect(view.container.querySelector('.report')).toBeNull();
   });
+
+  /**
+   * Taking work along is three actions — stash, check out, put back — and each took the
+   * repository of whichever tab was in front when it started. Another tab chosen during the
+   * checkout had the stash put back into it, and the work stayed stashed where it was made.
+   */
+  it('finishes a chain of steps in the repository it started in', async () => {
+    const other = '/srv/other';
+    const both = {
+      tabs: [
+        { id: 1, path: REPO, group: null },
+        { id: 2, path: other, group: null },
+      ],
+      groups: [],
+    };
+    const base = answers();
+    const table = answers({
+      session_get: { ...both, active: 1 },
+      tab_open: { ...both, active: 1 },
+      tab_activate: { ...both, active: 2 },
+      open_repo: (args: { path: string }) => ({
+        ...(base.open_repo as object),
+        path: args.path,
+        gitDir: `${args.path}/.git`,
+      }),
+      repo_refs: [
+        {
+          name: 'refs/heads/topic',
+          short: 'topic',
+          kind: { kind: 'local_branch' },
+          target: frameOids[0] ?? 'a'.repeat(40),
+          peeled: null,
+          upstream: null,
+          ahead: 0,
+          behind: 0,
+          row: 0,
+        },
+      ],
+    });
+    let stashed = false;
+    let finish: (value: unknown) => void = () => undefined;
+    const sent: Array<[string, string | undefined]> = [];
+    invoke.mockImplementation(
+      async (cmd: string, args: { path?: string; action?: { kind: string } } = {}) => {
+        if (cmd === 'repo_action') {
+          const kind = args.action?.kind ?? '';
+          sent.push([kind, args.path]);
+          if (kind === 'stashPush') stashed = true;
+          if (kind === 'checkout' && !stashed) {
+            throw new Error(
+              'git checkout exited with 1: error: Your local changes to the following files ' +
+                'would be overwritten by checkout:\n\tCHANGES.md\nPlease commit your changes or ' +
+                'stash them before you switch branches.\nAborting',
+            );
+          }
+          if (kind === 'checkout') {
+            return new Promise((resolve) => {
+              finish = resolve;
+            });
+          }
+          return { what: kind, conflicted: false, message: '', stopped: false };
+        }
+        if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+        const answer = table[cmd];
+        return typeof answer === 'function' ? answer(args) : answer;
+      },
+    );
+
+    const view = render(App);
+    const container = view.container;
+    await waitFor(() => {
+      if (container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    const dots = await waitFor(() => {
+      const found = container.querySelector('[title="What can be done with topic"]');
+      if (!found) throw new Error('no topic yet');
+      return found as HTMLElement;
+    });
+    await fireEvent.click(dots);
+    const checkout = await waitFor(() => {
+      const found = [...container.querySelectorAll('.menu .label')].find(
+        (e) => e.textContent?.trim() === 'Checkout topic',
+      );
+      if (!found) throw new Error('no checkout yet');
+      return found.closest('button') as HTMLButtonElement;
+    });
+    await fireEvent.click(checkout);
+    const dialog = await waitFor(() => {
+      const found = container.querySelector('[role="dialog"]');
+      if (!found) throw new Error('no question yet');
+      return found as HTMLElement;
+    });
+    const take = [...dialog.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Take them along',
+    );
+    await fireEvent.click(take as HTMLElement);
+    await waitFor(() => {
+      if (sent.filter(([kind]) => kind === 'checkout').length < 2) throw new Error('not yet');
+    });
+
+    const tabs = [...container.querySelectorAll('nav.bar .tab .pick')];
+    await fireEvent.click(tabs[1] as HTMLElement);
+    await waitFor(() => {
+      const loaded = invoke.mock.calls.some(
+        ([cmd, a]) => cmd === 'repo_refs' && (a as { path?: string }).path === other,
+      );
+      if (!loaded) throw new Error('the second tab has not loaded');
+    });
+    finish({ what: 'checkout topic', message: '', conflicted: false, stopped: false });
+    await waitFor(() => {
+      if (sent.at(-1)?.[0] !== 'stashApply') throw new Error('not put back yet');
+    });
+    expect(sent.map(([, path]) => path)).toEqual([REPO, REPO, REPO, REPO]);
+  });
 });

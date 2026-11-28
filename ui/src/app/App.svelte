@@ -1128,7 +1128,12 @@
    */
   async function rebaseStopped(message: string, conflicted: boolean) {
     const path = rebase.path;
-    if (info?.path !== path) return;
+    if (info?.path !== path) {
+      // Another tab in front: said, and named, as an action that stopped there is.
+      const said = outcomeToast('rebase', 'rebase', message, conflicted, true);
+      toasts.push(said.kind, said.title, said.detail, path);
+      return;
+    }
     await merge.load(path);
     if (info?.path !== path) return;
     merge.stoppedBy(message, conflicted);
@@ -1583,9 +1588,16 @@
    * Refs and status always, the graph only when a ref actually moved: rewalking 1.4M commits
    * after a stash that touched no ref would freeze the window for five seconds for nothing.
    */
-  async function act(action: Action): Promise<boolean> {
-    if (!info) return false;
-    const path = info.path;
+  /**
+   * Runs one action and says how it went.
+   *
+   * `at` is the repository a step of something larger belongs to. A chain — stash, check out,
+   * put back — took each step's repository from whichever tab was in front as it started, and
+   * another tab chosen meanwhile had the rest of the chain run in it.
+   */
+  async function act(action: Action, at: string | null = null): Promise<boolean> {
+    const path = at ?? info?.path;
+    if (path === undefined) return false;
     const before = refSignature();
     failure = null;
     const outcome = await actions.run(path, action);
@@ -1606,17 +1618,17 @@
       // A pull that cannot fast-forward is not a failure, it is a question. Answering it with
       // git's own four lines of hints, in a toast, was the worst of both.
       if (action.kind === 'pull' && action.mode === 'ffOnly' && hasDiverged(actions.report?.text)) {
-        await offerToIntegrate(action);
+        await offerToIntegrate(action, path);
         return false;
       }
       if (action.kind === 'pull' && action.autostash !== true) {
         const files = inTheWay(actions.report?.text);
-        if (files !== null) return offerToStashAround(action, files);
-        if (refusedToRebase(actions.report?.text)) return offerToStashAround(action, null);
+        if (files !== null) return offerToStashAround(action, files, path);
+        if (refusedToRebase(actions.report?.text)) return offerToStashAround(action, null, path);
       }
       if (action.kind === 'checkout' || (action.kind === 'branchCreate' && action.checkout)) {
         const files = inTheWay(actions.report?.text);
-        if (files !== null) return offerToCarry(action, files);
+        if (files !== null) return offerToCarry(action, files, path);
       }
       // `actions` keeps the message for the status line; the toast is what carries it to
       // someone who is not looking at the bottom of the window.
@@ -1645,8 +1657,9 @@
     // An operation that stopped on conflicts says so until it is dismissed, which is right for
     // a failure nobody was watching and wrong once the window itself has settled it: the notice
     // sat in the corner through resolving that merge, committing it and everything after.
-    if (outcome.conflicted || outcome.stopped) stoppedToast = announced;
+    // Only for the tab in front: its dismissal follows this tab's merge state.
     if (away) return true;
+    if (outcome.conflicted || outcome.stopped) stoppedToast = announced;
 
     // Not for a deletion. A refused delete is refused because the remote will not part with
     // that branch — it is protected, or it is the default one — and neither pulling it nor
@@ -1658,7 +1671,7 @@
       !action.delete &&
       wasRejected(outcome.message)
     ) {
-      await offerToForce(action, outcome.message, announced);
+      await offerToForce(action, outcome.message, announced, path);
     }
 
     // Stashes always, not only when a ref moved. The stack is a reflog rather than a ref, so
@@ -1765,9 +1778,9 @@
    * and the two things that can actually be done from here are already on this button's own
    * caret. This is the same courtesy a refused push has always had.
    */
-  async function offerToIntegrate(action: Extract<Action, { kind: 'pull' }>) {
+  async function offerToIntegrate(action: Extract<Action, { kind: 'pull' }>, at: string) {
     const branch = headName ?? 'This branch';
-    const merged = info !== null ? await unpushedMerges(info.path).catch(() => false) : false;
+    const merged = await unpushedMerges(at).catch(() => false);
     const { choice } = await ask({
       title: `${branch} and the remote have both moved`,
       detail:
@@ -1784,8 +1797,8 @@
         { id: 'rebase', label: 'Pull, rebasing' },
       ],
     });
-    if (choice === 'merge') await act({ ...action, mode: 'merge' });
-    else if (choice === 'rebase') await act({ ...action, mode: 'rebase' });
+    if (choice === 'merge') await act({ ...action, mode: 'merge' }, at);
+    else if (choice === 'rebase') await act({ ...action, mode: 'rebase' }, at);
   }
 
   /**
@@ -1797,6 +1810,7 @@
   async function offerToStashAround(
     action: Extract<Action, { kind: 'pull' }>,
     files: string[] | null,
+    at: string,
   ): Promise<boolean> {
     // null is a rebase, which git refuses over any uncommitted work and names no file for.
     const named = files === null ? null : files.length === 1 ? files[0] : `${files.length} files`;
@@ -1815,7 +1829,7 @@
       initial: '',
       choices: [{ id: 'stash', label: 'Stash, pull and put back', primary: true }],
     });
-    return choice === 'stash' ? act({ ...action, autostash: true }) : false;
+    return choice === 'stash' ? act({ ...action, autostash: true }, at) : false;
   }
 
   /**
@@ -1828,6 +1842,7 @@
   async function offerToCarry(
     action: Extract<Action, { kind: 'checkout' } | { kind: 'branchCreate' }>,
     files: string[],
+    at: string,
   ): Promise<boolean> {
     const target = action.kind === 'checkout' ? action.rev : action.name;
     const named = files.length === 1 ? files[0] : `${files.length} files`;
@@ -1847,15 +1862,15 @@
       ],
     });
     if (choice !== 'carry' && choice !== 'leave') return false;
-    if (!(await act({ kind: 'stashPush', message: `before checking out ${target}` }))) return false;
-    if (!(await act(action))) {
+    if (!(await act({ kind: 'stashPush', message: `before checking out ${target}` }, at))) return false;
+    if (!(await act(action, at))) {
       // Back where they were, on the branch they were made on, rather than left in a stash
       // nobody asked for.
-      await act({ kind: 'stashApply', index: 0, pop: true });
+      await act({ kind: 'stashApply', index: 0, pop: true }, at);
       return false;
     }
     if (choice === 'leave') return true;
-    return act({ kind: 'stashApply', index: 0, pop: true });
+    return act({ kind: 'stashApply', index: 0, pop: true }, at);
   }
 
   function wasRejected(message: string): boolean {
@@ -1877,6 +1892,7 @@
     action: Extract<Action, { kind: 'push' }>,
     message: string,
     notice: number,
+    at: string,
   ) {
     // A tag is not a branch, and neither the explanation nor the way out is the same. Pulling
     // brings a branch's missing commits in; it does nothing whatever about a tag the remote
@@ -1887,7 +1903,7 @@
     // so with a merge here the pull that keeps it leads. A failure reads as no merge, which
     // is the offer this made before it asked.
     const merged =
-      !tag && info !== null ? await unpushedMerges(info.path).catch(() => false) : false;
+      !tag && (await unpushedMerges(at).catch(() => false));
     const pulls = [
       { id: 'rebase', label: 'Pull and rebase', primary: !merged },
       { id: 'merge', label: 'Pull and merge', primary: merged },
@@ -1914,10 +1930,10 @@
         : [...(merged ? pulls.reverse() : pulls), { id: 'force', label: 'Force push' }],
     });
     if (choice === 'rebase' || choice === 'merge') {
-      if (await act({ kind: 'pull', remote: action.remote, mode: choice })) toasts.dismiss(notice);
+      if (await act({ kind: 'pull', remote: action.remote, mode: choice }, at)) toasts.dismiss(notice);
       return;
     }
-    if (choice === 'force' && (await act({ ...action, forceWithLease: true }))) {
+    if (choice === 'force' && (await act({ ...action, forceWithLease: true }, at))) {
       toasts.dismiss(notice);
     }
   }
@@ -2549,14 +2565,15 @@
   }
 
   async function goTo(ref: PlacedRef) {
+    const at = info?.path ?? null;
     const name = withoutRemote(ref.short);
     if (ref.kind.kind !== 'remote_branch' || name === '') {
-      await act({ kind: 'checkout', rev: ref.short });
+      await act({ kind: 'checkout', rev: ref.short }, at);
       return;
     }
     const local = refs.groups.local.find((r) => r.short === name);
     if (!local || local.target === ref.target) {
-      await act({ kind: 'checkout', rev: name });
+      await act({ kind: 'checkout', rev: name }, at);
       return;
     }
 
@@ -2577,8 +2594,8 @@
     // The reset only ever runs on a branch the checkout confirmed we are on. Ordering it the
     // other way, or running it regardless, resets whatever HEAD was left on when the checkout
     // failed — which is the one outcome nobody asked for.
-    if (!(await act({ kind: 'checkout', rev: name })) || choice !== 'reset') return;
-    await act({ kind: 'reset', rev: ref.short, mode: 'hard' });
+    if (!(await act({ kind: 'checkout', rev: name }, at)) || choice !== 'reset') return;
+    await act({ kind: 'reset', rev: ref.short, mode: 'hard' }, at);
   }
 
   /** How the local branch and its remote differ, in the words the reset dialog needs. */
@@ -4770,15 +4787,16 @@
    * a transfer, and which way round it is decides whether that is a push or a pull.
    */
   async function dropRef(source: string, target: string) {
+    const at = info?.path ?? null;
     // The same pair of names in the opposite order, which is the whole of the gesture.
     const sameBranch = withoutRemote(source) === withoutRemote(target);
     if (sameBranch && !isRemoteRef(source) && isRemoteRef(target)) {
-      await act({ kind: 'push', remote: null, setUpstream: true, refspec: null, tags: false, forceWithLease: false, delete: false });
+      await act({ kind: 'push', remote: null, setUpstream: true, refspec: null, tags: false, forceWithLease: false, delete: false }, at);
       return;
     }
     if (sameBranch && isRemoteRef(source) && !isRemoteRef(target)) {
-      if (target !== headName) await act({ kind: 'checkout', rev: target });
-      await act({ kind: 'pull', remote: null, mode: 'ffOnly' });
+      if (target !== headName) await act({ kind: 'checkout', rev: target }, at);
+      await act({ kind: 'pull', remote: null, mode: 'ffOnly' }, at);
       return;
     }
 
@@ -4808,9 +4826,9 @@
       proposing = source;
       return;
     }
-    if (target !== headName) await act({ kind: 'checkout', rev: target });
-    if (choice === 'rebase') await act({ kind: 'rebase', onto: source });
-    else await act({ kind: 'merge', rev: source, mode: 'auto' });
+    if (target !== headName) await act({ kind: 'checkout', rev: target }, at);
+    if (choice === 'rebase') await act({ kind: 'rebase', onto: source }, at);
+    else await act({ kind: 'merge', rev: source, mode: 'auto' }, at);
   }
 
   /** The toolbar's seven buttons, each the commonest form of its action. */
@@ -5848,6 +5866,7 @@
    * nowhere else: the commits stay in the repository whatever happens to the tree.
    */
   async function removeWorktree(tree: Worktree) {
+    const at = info?.path ?? null;
     if (!info) return;
     const { choice } = await ask({
       title: `Remove the working tree at ${tree.path}?`,
@@ -5861,7 +5880,7 @@
     });
     if (choice === null) return;
     const before = new Set(toasts.items.map((t) => t.id));
-    let done = await act({ kind: 'worktreeRemove', path: tree.path, force: false });
+    let done = await act({ kind: 'worktreeRemove', path: tree.path, force: false }, at);
     // Only git's refusal over changes is worth the second question. Any other failure, a
     // locked tree say, is not something throwing changes away would fix.
     if (!done && /modified or untracked files/u.test(actions.report?.text ?? '')) {
@@ -5877,7 +5896,7 @@
         choices: [{ id: 'go', label: 'Throw them away', danger: true }],
       });
       if (anyway === null) return;
-      done = await act({ kind: 'worktreeRemove', path: tree.path, force: true });
+      done = await act({ kind: 'worktreeRemove', path: tree.path, force: true }, at);
       // The refusal's notice was answered by the question above, and it is gone now: left up,
       // it went on saying the removal failed beside a list that no longer had the tree in it.
       if (done) {
