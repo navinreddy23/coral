@@ -4,7 +4,8 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../src/ipc/invoke", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
-const { MergeState, hasMarkers, plainly, render } = await import("../src/state/merge.svelte");
+const { MergeState, hasMarkers, render } = await import("../src/state/merge.svelte");
+const { plainly } = await import("../src/state/toasts.svelte");
 const commands = await import("../src/ipc/commands");
 import type { Block } from "../src/ipc/types";
 

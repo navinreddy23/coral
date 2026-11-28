@@ -191,3 +191,30 @@ describe('what to call an outcome that did not complete', () => {
     expect(outcomeToast('pull', 'pull', 'Already up to date.', false).kind).toBe('info');
   });
 });
+
+describe('a stop git explains with commands to type', () => {
+  it('is said the way the merge tool beside it says it', () => {
+    const empty = outcomeToast(
+      'cherryPick',
+      'cherry-pick db25fa9d',
+      'The previous cherry-pick is now empty, possibly due to conflict resolution.\n' +
+        'If you wish to commit it anyway, use:\n\n    git commit --allow-empty\n\n' +
+        "Otherwise, please use 'git cherry-pick --skip'",
+      false,
+      true,
+    );
+    expect(empty.title).toBe('cherry-pick db25fa9d stopped');
+    expect(empty.detail).toContain('nothing left to record');
+    expect(empty.detail).not.toContain('allow-empty');
+
+    const edit = outcomeToast(
+      'rebase',
+      'rebase',
+      'Stopped at 2e18675...  third\nYou can amend the commit now, with\n\n  git commit --amend\n',
+      false,
+      true,
+    );
+    expect(edit.detail).toContain('Stopped at 2e18675 third, as asked');
+    expect(edit.detail).not.toContain('git commit --amend');
+  });
+});

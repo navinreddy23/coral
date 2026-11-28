@@ -8,7 +8,7 @@ import {
 } from '../ipc/commands';
 import type { Block, Blocks, ConflictedFile, Operation } from '../ipc/types';
 import { messageOf } from '../ipc/error';
-import { withoutHints } from './toasts.svelte';
+import { emptied, plainly, withoutHints } from './toasts.svelte';
 
 /** Which side a conflicting region can take. */
 export type Side = 'ours' | 'theirs' | 'base';
@@ -410,36 +410,6 @@ export function sideOf(block: Block & { kind: 'conflict' }, side: Side): readonl
 }
 
 /**
- * A cherry-pick or revert whose change is already here ends up with nothing to record.
- *
- * git answers that with two commands to type — `git commit --allow-empty` to keep an empty
- * commit, or `--skip` to move on. This window has a button for the second, a button for
- * abandoning the whole thing, and no terminal in the way, so the advice names the one thing
- * the reader cannot do here and hides the two they can.
- */
-export function plainly(message: string): string {
-  if (/is now empty/iu.test(message)) {
-    return (
-      'There is nothing left to record: this change is already here. Skip commit moves past ' +
-      'it, and Abort undoes the whole thing.'
-    );
-  }
-  // A rebase at an `edit` the user asked for, where git's advice is two commands to type.
-  const edit = /Stopped at ([0-9a-f]{4,})\.{3}\s+([^\n]*)\n\s*You can amend the commit now/u.exec(
-    message,
-  );
-  if (edit !== null) {
-    const [, oid = '', summary = ''] = edit;
-    return (
-      `Stopped at ${oid} ${summary.trim()}, as asked, so it can be changed. Commit with ` +
-      '\u201cAmend the previous commit\u201d ticked to change it, or commit after it to add to ' +
-      'it, then Continue.'
-    );
-  }
-  return message;
-}
-
-/**
  * Tells one stopped operation from another that took its place with no clean read between,
  * which is what an abort in a terminal followed at once by something else looks like: the
  * first one's reason, nothing left to record, was shown over the second.
@@ -448,9 +418,4 @@ function identity(operation: Operation | null): string {
   if (operation === null) return '';
   const { state, labels, stoppedAt, progress } = operation;
   return [state, labels.theirs, stoppedAt ?? '', progress?.current ?? ''].join('\0');
-}
-
-/** True when the stop is one that continuing cannot answer. */
-export function emptied(message: string): boolean {
-  return /is now empty/iu.test(message);
 }
