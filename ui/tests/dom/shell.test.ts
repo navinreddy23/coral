@@ -336,6 +336,28 @@ describe('the shell', () => {
     });
   });
 
+  it('reads the LFS locks again after a fetch', async () => {
+    // Locks live on the server, and somebody else taking one was seen only on reopening the
+    // repository. A fetch is the moment the window asks the server what is new.
+    await shell({ repo_action: { what: 'fetch', message: '', conflicted: false } });
+    invoke.mockClear();
+    await fireEvent.keyDown(window, { key: 'l', ctrlKey: true });
+    await waitFor(() => {
+      if (!invoke.mock.calls.some((c) => c[0] === 'lfs_locks')) throw new Error('not read again');
+    });
+  });
+
+  it('does not read them again after a fetch that failed', async () => {
+    await shell({ repo_action: new Error('Could not resolve host') });
+    invoke.mockClear();
+    await fireEvent.keyDown(window, { key: 'l', ctrlKey: true });
+    await waitFor(() => {
+      if (!invoke.mock.calls.some((c) => c[0] === 'repo_action')) throw new Error('no fetch yet');
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(invoke.mock.calls.some((c) => c[0] === 'lfs_locks')).toBe(false);
+  });
+
   it('opens Preferences on Ctrl+comma, as every desktop application does', async () => {
     const { container } = await shell();
     expect(container.querySelector('.prefs')).toBeNull();

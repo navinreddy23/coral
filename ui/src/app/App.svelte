@@ -587,8 +587,8 @@
   /**
    * Git LFS: whether the program is here at all, and the locks of the repository open.
    *
-   * Locks are read when a repository opens, and only for one that keeps something in LFS;
-   * see `LfsState`.
+   * Locks are read when a repository opens and after each fetch, and only for one that keeps
+   * something in LFS; see `LfsState`.
    */
   const lfs = new LfsState();
   let lfsInstalled = $state(false);
@@ -1600,8 +1600,12 @@
       return false;
     }
 
-    // The user's own fetch is as fresh as one on the timer, so the timer counts from it.
-    if (action.kind === 'fetch' || action.kind === 'pull') autoFetch.fetched(path);
+    // The user's own fetch is as fresh as one on the timer, so the timer counts from it. The
+    // locks live on the server too, and a fetch is when the window asks it what is new.
+    if (action.kind === 'fetch' || action.kind === 'pull') {
+      autoFetch.fetched(path);
+      if (info?.path === path) void lfs.load(path);
+    }
 
     const said = outcomeToast(
       action.kind,
@@ -5414,7 +5418,10 @@
     if (transfer.running.some((t) => t.key === path)) return;
     try {
       const done = await actions.quietly(path, { kind: 'fetch', remote: null, background: true });
-      if (done !== null) autoFetch.settled(null);
+      if (done !== null) {
+        autoFetch.settled(null);
+        if (info?.path === path) void lfs.load(path);
+      }
     } catch (e) {
       // Stopped from the bar is somebody's decision, not a failure to report back to them.
       if (codeOf(e) === 'cancelled') return;
