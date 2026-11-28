@@ -1526,7 +1526,10 @@
 
   /** Every ref and where it points, as one string, to tell whether an action moved anything. */
   function refSignature(): string {
-    return refs.all.map((r) => `${r.name}@${r.target}`).join('\u0000');
+    // The stash stack too: the graph draws all of it, and it is a reflog, so dropping a stash
+    // below the top moves no ref and left the dropped one drawn.
+    const stack = stashes.list.map((s) => `stash@${s.oid}`);
+    return [...refs.all.map((r) => `${r.name}@${r.target}`), ...stack].join('\u0000');
   }
 
   /**

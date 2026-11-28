@@ -1916,6 +1916,37 @@ describe('what an action leaves behind', () => {
     });
     expect(invoke.mock.calls.some(([cmd]) => cmd === 'graph_rewalk')).toBe(false);
   });
+
+  /**
+   * The graph draws every stash on the stack, and dropping one below the top moves no ref.
+   * Left at "did a ref move", the dropped stash stayed drawn.
+   */
+  it('rewalks when the stash stack changed, though no ref moved', async () => {
+    const stash = (index: number, oid: string) => ({
+      index,
+      oid,
+      branch: 'master',
+      message: `stash ${index}`,
+      time: 1_756_000_000,
+      automatic: false,
+      name: `stash ${index}`,
+      row: null,
+    });
+    const two = [stash(0, 'a'.repeat(40)), stash(1, 'b'.repeat(40))];
+    const { container } = await shell({ ...fetched, repo_refs: spikeOn(1), repo_stashes: two });
+    wire({ ...fetched, repo_refs: spikeOn(1), repo_stashes: [two[0]] });
+    invoke.mockClear();
+
+    await fireEvent.click(
+      [...container.querySelectorAll('button.action')].find(
+        (b) => b.getAttribute('aria-label') === 'Fetch',
+      ) as HTMLButtonElement,
+    );
+
+    await waitFor(() => {
+      if (!invoke.mock.calls.some(([cmd]) => cmd === 'graph_rewalk')) throw new Error('no rewalk');
+    });
+  });
 });
 
 describe('the labels a row cannot fit', () => {
