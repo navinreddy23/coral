@@ -207,16 +207,22 @@ impl GixCommitStream {
             if excluded.contains(name.as_str()) || crate::refs::is_note(&name) {
                 continue;
             }
+            // A stash git cannot read whole is its bookkeeping gone missing, not a branch: left
+            // out rather than refused, as the older ones walked from its reflog below are.
+            let stash = name == "refs/stash";
             let Ok(id) = reference.peel_to_id() else {
-                unreadable.push(name);
+                if !stash {
+                    unreadable.push(name);
+                }
                 continue;
             };
             let id = id.detach();
             match repo.find_header(id) {
                 // A tag that peels to a tree or a blob is not a mistake; the kernel has them.
                 Ok(header) if header.kind() != gix::object::Kind::Commit => {}
-                Ok(_) if name == "refs/stash" && !Self::whole(repo, id) => {}
+                Ok(_) if stash && !Self::whole(repo, id) => {}
                 Ok(_) => tips.push(id),
+                Err(_) if stash => {}
                 Err(_) => unreadable.push(name),
             }
         }

@@ -371,6 +371,31 @@ async fn a_stash_with_a_missing_object_is_left_out_and_the_rest_drawn() {
     assert!(!drawn.contains(&older), "the one it cannot is left out");
 }
 
+#[tokio::test]
+async fn the_newest_stash_gone_altogether_is_left_out_too() {
+    let repo = TestRepo::new().write("a.txt", "one\n").commit("first");
+    for word in ["older", "newer"] {
+        std::fs::write(repo.path().join("a.txt"), format!("{word}\n")).unwrap();
+        repo.git(["stash", "push", "--message", word]);
+    }
+    let older = repo.git(["rev-parse", "stash@{1}"]).trim().to_owned();
+    let newer = repo.git(["rev-parse", "stash@{0}"]).trim().to_owned();
+    let loose = repo
+        .path()
+        .join(".git/objects")
+        .join(&newer[..2])
+        .join(&newer[2..]);
+    std::fs::remove_file(&loose).unwrap();
+
+    let (gix, _) = streams(repo.path()).await;
+    let drawn: HashSet<String> = collect(&gix, &StreamOpts::default())
+        .iter()
+        .map(|node| node.id.to_string())
+        .collect();
+    assert!(drawn.contains(&older), "the stash git can read is drawn");
+    assert!(!drawn.contains(&newer));
+}
+
 /// The set of commits a walk emitted, for comparing selections against each other.
 fn ids(stream: &dyn CommitStream, tips: Tips) -> HashSet<gix::ObjectId> {
     let opts = StreamOpts {
