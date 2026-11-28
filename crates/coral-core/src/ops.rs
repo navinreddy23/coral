@@ -851,8 +851,10 @@ impl RepoLocation {
     /// What a `git am` stopped on a patch that did not apply at all looks like: continuing it
     /// has nothing to commit, and git says so on stdout, which a stop is not read from.
     async fn nothing_staged(&self, runner: &GitRunner) -> Result<bool, CoralError> {
+        // No commit named: against HEAD, or against nothing on a branch with no commits yet,
+        // where naming HEAD failed.
         let diff = GitCommand::read("diff", self.display_path())
-            .args(["diff", "--cached", "--quiet", "HEAD", "--"]);
+            .args(["diff", "--cached", "--quiet", "--"]);
         Ok(runner.output_allowing(diff, &[1]).await?.code == 0)
     }
 

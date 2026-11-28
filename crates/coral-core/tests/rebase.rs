@@ -509,6 +509,41 @@ async fn a_patch_with_nothing_to_apply_to_stops_and_says_why_continuing_cannot()
     assert_eq!(there.op_state(), coral_core::repo::OpState::Clean);
 }
 
+/// The same stop on a branch with no commits yet, where asking whether anything was staged
+/// against HEAD failed on HEAD itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_patch_on_an_empty_history_continues_once_the_fix_is_staged() {
+    let runner = GitRunner::discover().await.unwrap();
+    let source = TestRepo::new()
+        .write("b.txt", "only in the source\n")
+        .commit("add b");
+    let source = source.write("b.txt", "changed there\n").commit("change b");
+    let out = tempfile::tempdir().unwrap();
+    let loc = RepoLocation::discover(&runner, source.path())
+        .await
+        .unwrap();
+    let files = loc.format_patch(&runner, "HEAD", out.path()).await.unwrap();
+
+    let target = TestRepo::new();
+    let there = RepoLocation::discover(&runner, target.path())
+        .await
+        .unwrap();
+    let outcome = there
+        .apply_patches(&runner, &files, PatchLanding::Commit)
+        .await
+        .unwrap();
+    assert!(!outcome.completed, "nothing was applied, so it has stopped");
+
+    let refused = there.op(&runner, OpAction::Continue).await.unwrap_err();
+    assert_eq!(refused.code(), "refused", "{refused}");
+
+    std::fs::write(target.path().join("b.txt"), "changed there\n").unwrap();
+    target.git(["add", "b.txt"]);
+    let outcome = there.op(&runner, OpAction::Continue).await.unwrap();
+    assert!(outcome.completed, "{outcome:?}");
+    assert_eq!(target.git(["log", "--format=%s"]).trim(), "change b");
+}
+
 /// Applying the same series twice is the ordinary result of a re-sent mail, and must not stop
 /// halfway through asking a question the window has no way to answer.
 #[tokio::test(flavor = "multi_thread")]
