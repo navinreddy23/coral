@@ -70,6 +70,25 @@ describe("the merge tool", () => {
     expect(open).toHaveBeenCalledWith("b.txt");
   });
 
+  it("says a patch that stopped with nothing conflicted did not apply, and why", () => {
+    // It said "Every file is resolved. Continue when you are ready." over an empty list, and
+    // Continue could only fail: nothing had been applied to resolve.
+    const merge = state([]);
+    merge.operation = { ...operation(), state: "rebase", applying: true };
+    merge.stoppedBy(
+      "error: Repository lacks necessary blobs to fall back on 3-way merge.\n" +
+        'hint: When you have resolved this problem, run "git am --continue".\n' +
+        "Patch failed at 0001 art: make the square blue",
+      false,
+    );
+    const { container } = render(MergeTool, { props: { merge, onDone: noop } });
+    const said = container.textContent ?? "";
+    expect(said).not.toContain("Every file is resolved");
+    expect(said).toContain("This patch did not apply");
+    expect(said).toContain("lacks necessary blobs");
+    expect(said).not.toContain("hint:");
+  });
+
   it("marks a file rerere resolved and keeps that answer rather than a side", async () => {
     const merge = state([conflicted({ recorded: true })]);
     const take = vi.spyOn(merge, "take").mockResolvedValue(true);

@@ -8,6 +8,7 @@ import {
 } from '../ipc/commands';
 import type { Block, Blocks, ConflictedFile, Operation } from '../ipc/types';
 import { messageOf } from '../ipc/error';
+import { withoutHints } from './toasts.svelte';
 
 /** Which side a conflicting region can take. */
 export type Side = 'ours' | 'theirs' | 'base';
@@ -72,6 +73,13 @@ export class MergeState {
    */
   nothingToRecord = $state(false);
 
+  /**
+   * True when the operation stopped with no file conflicted: a patch that did not apply at all,
+   * or a rebase waiting at an `edit`. The file list is empty either way, and "every file is
+   * resolved" is not true of a stop that never had a conflict in it.
+   */
+  withoutConflicts = $state(false);
+
   #path = '';
 
   /**
@@ -135,6 +143,7 @@ export class MergeState {
       if (operation.state === 'clean') {
         this.stopped = '';
         this.nothingToRecord = false;
+        this.withoutConflicts = false;
       }
       if (this.active !== null && !files.some((f) => f.path === this.active)) this.close();
     } catch (e) {
@@ -284,6 +293,18 @@ export class MergeState {
   }
 
   /**
+   * Takes in a stop that the action which caused it reported, rather than a step.
+   *
+   * A stop on conflicts is told by its files, which open on their own. One with none has only
+   * git's words to say what happened, and they were dropped: a patch that did not apply showed
+   * an empty list and nothing else.
+   */
+  stoppedBy(message: string, conflicted: boolean): void {
+    this.withoutConflicts = !conflicted;
+    this.stopped = conflicted ? '' : withoutHints(message);
+  }
+
+  /**
    * Continues, aborts, or skips the operation.
    *
    * `message` is one edited in the commit box while the operation waited, which continuing
@@ -295,6 +316,7 @@ export class MergeState {
     try {
       const out = await operationStep(this.#path, step, step === 'continue' ? message : null);
       this.nothingToRecord = !out.completed && emptied(out.message);
+      this.withoutConflicts = !out.completed && out.conflicts.length === 0;
       this.stopped = out.completed ? '' : plainly(out.message);
       await this.#reload();
       return out.completed;

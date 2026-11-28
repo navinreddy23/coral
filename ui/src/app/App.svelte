@@ -1597,12 +1597,18 @@
     // The user's own fetch is as fresh as one on the timer, so the timer counts from it.
     if (action.kind === 'fetch' || action.kind === 'pull') autoFetch.fetched(path);
 
-    const said = outcomeToast(action.kind, outcome.what, outcome.message, outcome.conflicted);
+    const said = outcomeToast(
+      action.kind,
+      outcome.what,
+      outcome.message,
+      outcome.conflicted,
+      outcome.stopped,
+    );
     const announced = toasts.push(said.kind, said.title, said.detail);
     // An operation that stopped on conflicts says so until it is dismissed, which is right for
     // a failure nobody was watching and wrong once the window itself has settled it: the notice
     // sat in the corner through resolving that merge, committing it and everything after.
-    if (outcome.conflicted) stoppedToast = announced;
+    if (outcome.conflicted || outcome.stopped) stoppedToast = announced;
 
     // Not for a deletion. A refused delete is refused because the remote will not part with
     // that branch — it is protected, or it is the default one — and neither pulling it nor
@@ -1628,6 +1634,7 @@
       bisect.load(path),
       stashes.load(path),
     ]);
+    if (outcome.stopped) merge.stoppedBy(outcome.message, outcome.conflicted);
     // A working tree added or removed moves no ref, so nothing below reloads the list, and the
     // watcher does not see it either: a new working tree from a commit's menu was in git and
     // nowhere in the window until something else happened to read the list again.

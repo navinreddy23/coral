@@ -465,6 +465,50 @@ async fn a_conflicting_patch_stops_and_is_settled_as_an_am() {
     );
 }
 
+/// A patch for a file this repository never had cannot be merged at all, so it stops with no
+/// file conflicted. Continuing then has nothing to record, and git's own answer to that goes
+/// to stdout, where nothing read it: what was left was four lines of hints.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_patch_with_nothing_to_apply_to_stops_and_says_why_continuing_cannot() {
+    let runner = GitRunner::discover().await.unwrap();
+    let source = TestRepo::new().write("a.txt", "one\n").commit("base");
+    // Not the content of a.txt: --3way finds a blob by its id, and the target having the same
+    // bytes under another name would let the patch apply.
+    let source = source
+        .write("b.txt", "only in the source\n")
+        .commit("add b");
+    let source = source.write("b.txt", "changed there\n").commit("change b");
+    let out = tempfile::tempdir().unwrap();
+    let loc = RepoLocation::discover(&runner, source.path())
+        .await
+        .unwrap();
+    let files = loc.format_patch(&runner, "HEAD", out.path()).await.unwrap();
+
+    let target = TestRepo::new().write("a.txt", "one\n").commit("base");
+    let there = RepoLocation::discover(&runner, target.path())
+        .await
+        .unwrap();
+    let outcome = there
+        .apply_patches(&runner, &files, PatchLanding::Commit)
+        .await
+        .unwrap();
+
+    assert!(!outcome.completed, "nothing was applied, so it has stopped");
+    assert!(outcome.conflicts.is_empty(), "{:?}", outcome.conflicts);
+    assert!(outcome.message.contains("b.txt"), "{}", outcome.message);
+
+    let refused = there.op(&runner, OpAction::Continue).await.unwrap_err();
+    assert_eq!(refused.code(), "refused");
+    assert!(
+        refused
+            .to_string()
+            .contains("nothing is staged for this patch"),
+        "{refused}"
+    );
+    there.op(&runner, OpAction::Abort).await.unwrap();
+    assert_eq!(there.op_state(), coral_core::repo::OpState::Clean);
+}
+
 /// Applying the same series twice is the ordinary result of a re-sent mail, and must not stop
 /// halfway through asking a question the window has no way to answer.
 #[tokio::test(flavor = "multi_thread")]

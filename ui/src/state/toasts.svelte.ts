@@ -73,8 +73,15 @@ export function describe(
   what: string,
   message: string,
   conflicted: boolean,
+  /** It stopped with nothing conflicted: a patch that did not apply, a rebase at an `edit`. */
+  stopped = false,
 ): { kind: ToastKind; title: string; detail: string } {
   const text = message.trim();
+  if (stopped && !conflicted) {
+    // Called complete, in green, over git's error, for a patch that had not applied at all.
+    // Here git's error lines are the reason, so only the hints go.
+    return { kind: 'warn', title: `${what} stopped`, detail: withoutHints(text) };
+  }
   if (conflicted) {
     // A push that comes back rejected has not conflicted with anything: the branch moved on
     // the remote while this one was being written, and the answer is to fetch, not to resolve.
@@ -107,6 +114,7 @@ export function outcomeToast(
   what: string,
   message: string,
   conflicted: boolean,
+  stopped = false,
 ): { kind: ToastKind; title: string; detail: string } {
   if (action === 'undo' || action === 'redo') {
     return { kind: 'ok', title: what, detail: '' };
@@ -116,7 +124,16 @@ export function outcomeToast(
   if (action === 'bisectMark' && message !== '') {
     return { kind: 'ok', title: message, detail: '' };
   }
-  return describe(what, message, conflicted);
+  return describe(what, message, conflicted, stopped);
+}
+
+/** git's account without the lines that tell somebody at a terminal which command to type. */
+export function withoutHints(text: string): string {
+  return text
+    .split('\n')
+    .filter((line) => !/^\s*hint:/iu.test(line))
+    .join('\n')
+    .trim();
 }
 
 /**

@@ -295,6 +295,9 @@ pub struct ActionOutcome {
     pub what: String,
     /// The operation stopped with conflicts and the worktree needs attention.
     pub conflicted: bool,
+    /// The operation is still in progress, conflicted or not. A patch that did not apply at
+    /// all stops with no file conflicted, and was reported as complete.
+    pub stopped: bool,
     /// git's own words about what happened, when there are any.
     ///
     /// Carried because "Already up to date." is a different answer from a pull that brought
@@ -305,6 +308,7 @@ pub struct ActionOutcome {
 /// What running one action produced, before it is phrased for the window.
 struct Done {
     conflicted: bool,
+    stopped: bool,
     message: String,
 }
 
@@ -312,6 +316,7 @@ impl Done {
     fn quiet() -> Self {
         Self {
             conflicted: false,
+            stopped: false,
             message: String::new(),
         }
     }
@@ -319,6 +324,7 @@ impl Done {
     fn from(outcome: &coral_core::ops::OpOutcome) -> Self {
         Self {
             conflicted: !outcome.conflicts.is_empty(),
+            stopped: !outcome.completed,
             message: outcome.message.clone(),
         }
     }
@@ -694,6 +700,7 @@ async fn act(
         return Ok(ActionOutcome {
             what,
             conflicted: false,
+            stopped: false,
             message: String::new(),
         });
     }
@@ -703,6 +710,7 @@ async fn act(
         return Ok(ActionOutcome {
             what: label.to_owned(),
             conflicted: done.conflicted,
+            stopped: done.stopped,
             message: done.message,
         });
     }
@@ -739,6 +747,7 @@ async fn act(
     Ok(ActionOutcome {
         what: label.to_owned(),
         conflicted: done.conflicted,
+        stopped: done.stopped,
         message: done.message,
     })
 }
@@ -865,6 +874,7 @@ async fn run_remote(
                 .join("\n");
             Ok(Done {
                 conflicted: results.iter().any(|r| r.flag.is_failure()),
+                stopped: false,
                 message,
             })
         }
@@ -877,6 +887,7 @@ async fn run_remote(
             let quoted = proposal.quoted();
             Ok(Done {
                 conflicted: false,
+                stopped: false,
                 message: match did {
                     CheckedOut::Created => format!("{quoted} is checked out as {branch}"),
                     CheckedOut::Updated => format!("{branch} is brought up to {quoted}"),
@@ -988,6 +999,7 @@ async fn run_tree(
             let state = loc.bisect_mark(runner, verdict, rev.as_deref()).await?;
             return Ok(Done {
                 conflicted: false,
+                stopped: false,
                 message: bisect_news(state.as_ref()),
             });
         }
@@ -1042,6 +1054,7 @@ async fn run_tree(
             // user's to write, and the toast is where they learn there is one to write.
             return Ok(Done {
                 conflicted: false,
+                stopped: false,
                 message: format!("Commit .gitmodules and {} to record it.", added.path),
             });
         }
@@ -1138,6 +1151,7 @@ pub async fn rebase_start(
     Ok(ActionOutcome {
         what,
         conflicted: !outcome.conflicts.is_empty(),
+        stopped: !outcome.completed,
         message: outcome.message,
     })
 }

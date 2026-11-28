@@ -68,7 +68,13 @@ export class ActionsState {
       // The same wording as the toast, from the module that owns it. Phrased here as well,
       // the line said "push v1.0 stopped on conflicts" for a rejected push while the toast
       // beside it said "was rejected", which is what actually happened.
-      const said = outcomeToast(action.kind, outcome.what, outcome.message, outcome.conflicted);
+      const said = outcomeToast(
+        action.kind,
+        outcome.what,
+        outcome.message,
+        outcome.conflicted,
+        outcome.stopped,
+      );
       this.report = { text: said.title, tone: toneOf(said.kind), what: null };
       return outcome;
     } catch (e) {

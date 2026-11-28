@@ -805,6 +805,17 @@ impl RepoLocation {
         if matches!(action, OpAction::Continue) && subcommand == "rebase" {
             self.settle_reword(runner).await?;
         }
+        if matches!(action, OpAction::Continue)
+            && subcommand == "am"
+            && self.nothing_staged(runner).await?
+        {
+            return Err(CoralError::Refused {
+                label: "continue",
+                detail: "nothing is staged for this patch, so continuing has nothing to record; \
+                         skip it, or abort to put the branch back as it was"
+                    .to_owned(),
+            });
+        }
 
         // `--continue` must not open an editor for the message git has already written. The
         // runner sets GIT_EDITOR=":" on every command, so it accepts the existing message.
@@ -827,6 +838,16 @@ impl RepoLocation {
             self.forget_rewords();
         }
         Ok(outcome)
+    }
+
+    /// Whether the index matches HEAD and nothing in it is conflicted.
+    ///
+    /// What a `git am` stopped on a patch that did not apply at all looks like: continuing it
+    /// has nothing to commit, and git says so on stdout, which a stop is not read from.
+    async fn nothing_staged(&self, runner: &GitRunner) -> Result<bool, CoralError> {
+        let diff = GitCommand::read("diff", self.display_path())
+            .args(["diff", "--cached", "--quiet", "HEAD", "--"]);
+        Ok(runner.output_allowing(diff, &[1]).await?.code == 0)
     }
 
     /// Runs a command that may legitimately stop for conflicts.

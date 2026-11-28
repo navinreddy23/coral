@@ -104,6 +104,25 @@ describe('what to call an outcome that did not complete', () => {
     expect(said.kind).toBe('warn');
   });
 
+  it('calls a stop with nothing conflicted stopped, and keeps git\'s reason', () => {
+    // A patch for a file this repository never had cannot be merged at all. It stopped with
+    // no file conflicted, and the toast said "apply a patch complete" in green over the error.
+    const said = phrase(
+      'apply a patch',
+      "error: invalid object 100644 0247d8f6 for 'img.png'\n" +
+        'error: Repository lacks necessary blobs to fall back on 3-way merge.\n' +
+        'hint: When you have resolved this problem, run "git am --continue".\n' +
+        'Patch failed at 0001 art: make the square blue',
+      false,
+      true,
+    );
+    expect(said.kind).toBe('warn');
+    expect(said.title).toBe('apply a patch stopped');
+    expect(said.detail).toContain('lacks necessary blobs');
+    expect(said.detail).toContain('Patch failed at 0001');
+    expect(said.detail).not.toContain('hint:');
+  });
+
   it('still calls a stopped rebase a conflict', () => {
     const said = phrase('rebase onto main', 'error: could not apply 1a2b3c4', true);
     expect(said.title).toBe('rebase onto main stopped on conflicts');
