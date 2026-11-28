@@ -80,6 +80,9 @@ export class MergeState {
    */
   withoutConflicts = $state(false);
 
+  /** The operation those three were said about; see [`identity`](#identity). */
+  #stoppedFor = '';
+
   #path = '';
 
   /**
@@ -140,7 +143,7 @@ export class MergeState {
       const [operation, files] = await Promise.all([repoOperation(path), repoConflicts(path)]);
       this.operation = operation;
       this.files = files;
-      if (operation.state === 'clean') {
+      if (operation.state === 'clean' || identity(operation) !== this.#stoppedFor) {
         this.stopped = '';
         this.nothingToRecord = false;
         this.withoutConflicts = false;
@@ -304,6 +307,7 @@ export class MergeState {
     this.nothingToRecord = emptied(message);
     this.withoutConflicts = !conflicted;
     this.stopped = conflicted ? '' : withoutHints(plainly(message));
+    this.#stoppedFor = identity(this.operation);
   }
 
   /**
@@ -317,10 +321,12 @@ export class MergeState {
     this.error = null;
     try {
       const out = await operationStep(this.#path, step, step === 'continue' ? message : null);
+      // Read first, so what is said is tied to the operation as it now stands.
+      await this.#reload();
       this.nothingToRecord = !out.completed && emptied(out.message);
       this.withoutConflicts = !out.completed && out.conflicts.length === 0;
       this.stopped = out.completed ? '' : plainly(out.message);
-      await this.#reload();
+      this.#stoppedFor = identity(this.operation);
       return out.completed;
     } catch (e) {
       // Read again first: the read clears the error, and a refusal set before it vanished.
@@ -431,6 +437,17 @@ export function plainly(message: string): string {
     );
   }
   return message;
+}
+
+/**
+ * Tells one stopped operation from another that took its place with no clean read between,
+ * which is what an abort in a terminal followed at once by something else looks like: the
+ * first one's reason, nothing left to record, was shown over the second.
+ */
+function identity(operation: Operation | null): string {
+  if (operation === null) return '';
+  const { state, labels, stoppedAt, progress } = operation;
+  return [state, labels.theirs, stoppedAt ?? '', progress?.current ?? ''].join('\0');
 }
 
 /** True when the stop is one that continuing cannot answer. */

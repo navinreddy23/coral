@@ -477,3 +477,45 @@ describe("a rebase stopped at an edit", () => {
     );
   });
 });
+
+describe("why an operation stopped", () => {
+  const operation = (state: "cherry_pick" | "merge", theirs: string) => ({
+    state,
+    labels: { ours: "main", theirs, swapped: false },
+    progress: null,
+    headName: null,
+    stoppedAt: null,
+    interactive: false,
+    resumable: true,
+    applying: false,
+    prepared: null,
+  });
+
+  it("is kept while the same operation is read again", async () => {
+    const merge = new MergeState();
+    vi.spyOn(commands, "repoConflicts").mockResolvedValue([]);
+    vi.spyOn(commands, "repoOperation").mockResolvedValue(operation("cherry_pick", "fix"));
+    await merge.load("/repo");
+    merge.stoppedBy("The previous cherry-pick is now empty", false);
+
+    await merge.load("/repo");
+    expect(merge.nothingToRecord).toBe(true);
+    expect(merge.stopped).toContain("nothing left to record");
+  });
+
+  it("goes when a different one has taken its place", async () => {
+    // Aborted in a terminal and a merge started there before the window read the repository
+    // clean: the merge was shown as having nothing to record, with Continue held back.
+    const merge = new MergeState();
+    vi.spyOn(commands, "repoConflicts").mockResolvedValue([]);
+    vi.spyOn(commands, "repoOperation").mockResolvedValue(operation("cherry_pick", "fix"));
+    await merge.load("/repo");
+    merge.stoppedBy("The previous cherry-pick is now empty", false);
+
+    vi.spyOn(commands, "repoOperation").mockResolvedValue(operation("merge", "feature"));
+    await merge.load("/repo");
+    expect(merge.nothingToRecord).toBe(false);
+    expect(merge.withoutConflicts).toBe(false);
+    expect(merge.stopped).toBe("");
+  });
+});
