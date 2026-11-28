@@ -120,6 +120,32 @@ fn a_second_root_starts_a_line_of_its_own() {
     insta::assert_snapshot!(picture(dag, &["a", "root-1", "b (orphan)", "root-2"]));
 }
 
+/// A tip coming straight under a root does not take the root's lane. In the window the two
+/// stack into one column of nodes with a two-pixel gap between them, in the lane's one colour,
+/// and an orphan `gh-pages` above an unrelated branch read as one branch of both.
+#[test]
+fn a_tip_right_under_a_root_does_not_take_its_lane() {
+    for dag in [
+        &[&[1][..], &[], &[3], &[]][..],
+        &[&[3], &[2], &[], &[4], &[]],
+        &[&[2], &[], &[3], &[]],
+    ] {
+        let (rows, _) = lay_out(dag);
+        assert_drawable(dag, &rows, true);
+        for i in 1..dag.len() {
+            let root_above = dag[i - 1].is_empty();
+            let a_tip = !dag[..i].iter().any(|p| p.contains(&i));
+            if root_above && a_tip {
+                assert_ne!(
+                    rows[i].lane,
+                    rows[i - 1].lane,
+                    "{dag:?}: row {i} took the lane of the root above it"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn two_orphan_branches_side_by_side_end_at_their_own_roots() {
     let dag: &[&[usize]] = &[&[2], &[3], &[4], &[5], &[], &[]];

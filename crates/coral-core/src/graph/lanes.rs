@@ -127,6 +127,13 @@ pub struct LaneAssigner<K> {
     /// a full column, joined seven lines and opened the rest, and its last seven parents were
     /// handed the lanes of the seven it had joined.
     used_this_row: u32,
+    /// The lane the row above ended in when it was a root: no new line starts in it on this
+    /// row.
+    ///
+    /// A tip taking it stacked straight under the root, in the one lane colour with only the
+    /// gap between rows between them, and an orphan `gh-pages` above an unrelated branch read as
+    /// one branch of both.
+    root_above: Option<u16>,
     /// The commit lane 0 is kept for until it is placed; see [`Self::keep_left`].
     trunk: Option<K>,
     max_width: u16,
@@ -149,6 +156,7 @@ impl<K: Eq + std::hash::Hash + Clone> LaneAssigner<K> {
             freed_this_row: SmallVec::new(),
             evicted_this_row: 0,
             used_this_row: 0,
+            root_above: None,
             trunk: None,
             max_width: 0,
         }
@@ -242,6 +250,7 @@ impl<K: Eq + std::hash::Hash + Clone> LaneAssigner<K> {
             parent_lanes.push(pl);
         }
         self.trim();
+        self.root_above = parents.is_empty().then_some(lane);
 
         // The row is drawn in `lane` even when that lane dies here — a root — and its joins
         // reach across it, so width must cover both, not just the lanes still live after the
@@ -277,7 +286,12 @@ impl<K: Eq + std::hash::Hash + Clone> LaneAssigner<K> {
         } else {
             waiting.iter().min().copied()
         }) else {
-            return (self.alloc().unwrap_or(SPILL), 0);
+            // Under a root, anywhere but its lane; in it only when the column has no other.
+            let lane = self
+                .root_above
+                .and_then(|root| self.alloc_skipping(root))
+                .or_else(|| self.alloc());
+            return (lane.unwrap_or(SPILL), 0);
         };
         let mut joins = 0_u32;
         for &w in &waiting {
@@ -351,6 +365,15 @@ impl<K: Eq + std::hash::Hash + Clone> LaneAssigner<K> {
         self.alloc_from(0, true)
     }
 
+    /// As [`Self::alloc`], passing over `skip` and taking nothing back: `None` when `skip` was
+    /// the only lane free.
+    fn alloc_skipping(&mut self, skip: u16) -> Option<u16> {
+        self.freed_this_row.push(skip);
+        let lane = self.alloc_from(0, false);
+        self.freed_this_row.retain(|l| *l != skip);
+        lane
+    }
+
     /// Leftmost free lane to the right of `lane`, falling back to anywhere.
     ///
     /// Preferred for a parent so that branch lines only ever bend one way. When the right is
@@ -381,7 +404,8 @@ impl<K: Eq + std::hash::Hash + Clone> LaneAssigner<K> {
         while u16::try_from(self.lanes.len()).unwrap_or(u16::MAX) < SPILL {
             self.lanes.push(None);
             let lane = u16::try_from(self.lanes.len() - 1).ok()?;
-            if lane >= first {
+            // A lane trimmed off the end on this row is still one freed on it.
+            if lane >= first && !self.freed_this_row.contains(&lane) {
                 return Some(lane);
             }
         }
