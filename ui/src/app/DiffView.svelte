@@ -52,12 +52,18 @@
   /**
    * What to say about a file the panel has no lines for.
    *
-   * Three different things end here — a rename that moved nothing, a file added with nothing
-   * in it, a change that touched only the mode — and "No line changes." was all three.
+   * Four different things end here — a rename that moved nothing, a file added with nothing
+   * in it, a change that touched only the mode, and one that touched only whitespace while ¶
+   * leaves whitespace out — and "No line changes." was all four.
    */
   function emptyDiffSays(file: FileDiff): string {
     if (file.oldPath) return `Renamed from ${file.oldPath}.`;
     if (file.change === 'added') return 'A new file with nothing in it.';
+    if (diff.ignoreWhitespace) {
+      return file.mode
+        ? 'No line changes once whitespace is left out.'
+        : 'Only whitespace changed, and ¶ is leaving whitespace out.';
+    }
     return 'No line changes.';
   }
 
