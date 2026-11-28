@@ -1,4 +1,4 @@
-import { rebaseStart, rebaseTodo } from '../ipc/commands';
+import { rebaseStart, rebaseTodo, type ActionOutcome } from '../ipc/commands';
 import type { Step, Todo, TodoItem } from '../ipc/types';
 import { messageOf } from '../ipc/error';
 
@@ -118,24 +118,24 @@ export class RebaseState {
   }
 
   /**
-   * Starts the rebase. Returns whether it finished without stopping.
+   * Starts the rebase. Returns how it went, or null when it did not start.
    *
    * Refuses a list git would fail partway through, which would leave a rebase to abort rather
    * than the branch where it was.
    */
-  async start(): Promise<boolean> {
+  async start(): Promise<ActionOutcome | null> {
     const onto = this.onto;
-    if (onto === null || this.invalid) return false;
+    if (onto === null || this.invalid) return null;
     this.busy = true;
     this.error = null;
     try {
       const todo: Todo = { items: this.items };
       const outcome = await rebaseStart(this.#path, onto, todo);
       this.close();
-      return !outcome.conflicted;
+      return outcome;
     } catch (e) {
       this.error = messageOf(e);
-      return false;
+      return null;
     } finally {
       this.busy = false;
     }

@@ -236,7 +236,7 @@ rebase.items = [
 ];
 mount(RebasePicker, {
   target: panel("Interactive rebase", "340px"),
-  props: { rebase, onDone: () => {} },
+  props: { rebase, onDone: () => {}, onStopped: () => {} },
 });
 
 mount(Palette, {

@@ -1121,6 +1121,12 @@
   }
 
   /** Reloads everything after an operation finished, since it may have moved any of it. */
+  /** An interactive rebase that stopped: the merge tool takes it from here, told why. */
+  async function rebaseStopped(message: string, conflicted: boolean) {
+    await reloadAll();
+    merge.stoppedBy(message, conflicted);
+  }
+
   async function reloadAll() {
     if (!info) return;
     // The line along the bottom describes the action that stopped. Continuing or aborting ends
@@ -6967,7 +6973,7 @@
 {/if}
 
 {#if rebase.open}
-  <RebasePicker {rebase} onDone={reloadAll} />
+  <RebasePicker {rebase} onDone={reloadAll} onStopped={rebaseStopped} />
 {/if}
 
 {#if showPalette}

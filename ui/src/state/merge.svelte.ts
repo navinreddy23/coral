@@ -412,11 +412,25 @@ export function sideOf(block: Block & { kind: 'conflict' }, side: Side): readonl
  * the reader cannot do here and hides the two they can.
  */
 export function plainly(message: string): string {
-  if (!/is now empty/iu.test(message)) return message;
-  return (
-    'There is nothing left to record: this change is already here. Skip commit moves past it, ' +
-    'and Abort undoes the whole thing.'
+  if (/is now empty/iu.test(message)) {
+    return (
+      'There is nothing left to record: this change is already here. Skip commit moves past ' +
+      'it, and Abort undoes the whole thing.'
+    );
+  }
+  // A rebase at an `edit` the user asked for, where git's advice is two commands to type.
+  const edit = /Stopped at ([0-9a-f]{4,})\.{3}\s+([^\n]*)\n\s*You can amend the commit now/u.exec(
+    message,
   );
+  if (edit !== null) {
+    const [, oid = '', summary = ''] = edit;
+    return (
+      `Stopped at ${oid} ${summary.trim()}, as asked, so it can be changed. Commit with ` +
+      '\u201cAmend the previous commit\u201d ticked to change it, or commit after it to add to ' +
+      'it, then Continue.'
+    );
+  }
+  return message;
 }
 
 /** True when the stop is one that continuing cannot answer. */

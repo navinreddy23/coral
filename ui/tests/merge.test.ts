@@ -4,7 +4,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../src/ipc/invoke", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
-const { MergeState, hasMarkers, render } = await import("../src/state/merge.svelte");
+const { MergeState, hasMarkers, plainly, render } = await import("../src/state/merge.svelte");
 const commands = await import("../src/ipc/commands");
 import type { Block } from "../src/ipc/types";
 
@@ -461,5 +461,19 @@ describe('a resolution typed by hand', () => {
 
     merge.edited = 'top\nmine\n';
     expect(merge.settled).toBe(true);
+  });
+});
+
+describe("a rebase stopped at an edit", () => {
+  it("says what it is waiting for without git's commands to type", () => {
+    const said = plainly(
+      "Rebasing (2/3)\rStopped at 1a2b3c4...  tidy the parser\nYou can amend the commit now, with\n\n" +
+        "  git commit --amend \n\nOnce you are satisfied with your changes, run\n\n  git rebase --continue\n",
+    );
+    expect(said).toBe(
+      "Stopped at 1a2b3c4 tidy the parser, as asked, so it can be changed. Commit with " +
+        "\u201cAmend the previous commit\u201d ticked to change it, or commit after it to add " +
+        "to it, then Continue.",
+    );
   });
 });
