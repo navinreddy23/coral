@@ -2534,6 +2534,57 @@ describe('moving down the list with the keyboard', () => {
     expect(labels).not.toContain('Discard its changes');
   });
 
+  it('calls a new folder a folder, and says everything in it goes', async () => {
+    // git lists a directory nobody has added as one entry, `build/`. Its menu offered to
+    // "Delete the file", and the question said "The file is removed" about a folder and
+    // everything inside it.
+    const { container } = await shell({
+      repo_status: {
+        entries: [{ path: 'build/', index: 'unmodified', worktree: 'untracked' }],
+        conflicted: [],
+      },
+    });
+
+    const wip = await waitFor(() => {
+      const found = container.querySelector('button.row.wip');
+      if (!found) throw new Error('no WIP row yet');
+      return found as HTMLButtonElement;
+    });
+    await fireEvent.click(wip);
+
+    const row = await waitFor(() => {
+      const found = [...container.querySelectorAll('aside li')].find(
+        (li) => li.querySelector('div.row') !== null && li.textContent?.includes('build/'),
+      );
+      if (!found) throw new Error('no staging row yet');
+      return found as HTMLElement;
+    });
+    await fireEvent.contextMenu(row.querySelector('div.row') as HTMLElement);
+
+    const labels = await waitFor(() => {
+      const found = [...document.querySelectorAll('.menu .label')].map((e) =>
+        e.textContent?.trim(),
+      );
+      if (found.length === 0) throw new Error('no menu yet');
+      return found;
+    });
+    expect(labels).toContain('Delete the folder');
+    expect(labels).toContain('Stash this folder');
+    expect(labels).not.toContain('Delete the file');
+
+    const item = [...document.querySelectorAll('.menu .label')]
+      .find((e) => e.textContent?.trim() === 'Delete the folder')
+      ?.closest('button') as HTMLButtonElement;
+    await fireEvent.click(item);
+    const dialog = await waitFor(() => {
+      const found = document.querySelector('[role="dialog"]');
+      if (!found) throw new Error('no question yet');
+      return found as HTMLElement;
+    });
+    expect(dialog.textContent).toContain('everything in it');
+    expect(dialog.textContent).not.toContain('The file');
+  });
+
   it('does not promise a last commit for a file that is only staged', async () => {
     // Staged as added is in the index and in no commit. The question said the last commit
     // still had it, which is the sentence for a file that has been committed once.

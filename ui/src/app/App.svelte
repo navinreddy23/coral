@@ -4145,6 +4145,8 @@
     // A new file can be put in LFS before its first commit, which is the best time to; only a
     // file the repository already has can be locked.
     const lfsPart = await lfsItems(entry.path, entry.worktree !== 'untracked');
+    // git lists a directory nobody has added as one entry, `build/`, rather than its files.
+    const thing = entry.path.endsWith('/') ? 'folder' : 'file';
     const items: MenuItem[] = [
       {
         kind: 'item',
@@ -4173,7 +4175,7 @@
       { kind: 'separator' },
       {
         kind: 'item',
-        label: 'Stash this file',
+        label: `Stash this ${thing}`,
         // git finds a file to stash by its name on disk or in the index, and a staged deletion
         // is in neither: it refuses with a message about pathspecs that says nothing useful.
         // Nor can anything be stashed before the first commit, as the toolbar already says.
@@ -4254,7 +4256,7 @@
           ]),
       {
         kind: 'item',
-        label: 'Delete the file',
+        label: `Delete the ${thing}`,
         disabled: busy,
         danger: true,
         run: () => void confirmDelete(entry),
@@ -4340,13 +4342,18 @@
     // commit still having it is not true of one: staging a new file and then deleting it was
     // reassured about a copy that does not exist.
     const inACommit = !untracked && entry.index !== 'added';
+    // Only a folder git has never seen is listed as one entry, so it is never in a commit.
+    const folder = entry.path.endsWith('/');
     const { choice } = await ask({
       title: `Delete ${entry.path}?`,
-      detail: inACommit
-        ? 'The file is removed from the working tree and its deletion staged. Committing that ' +
-          'makes it permanent; until then the last commit still has it.'
-        : 'The file is removed from the working tree. It is in no commit, so there is nothing ' +
-          'to bring it back from.',
+      detail: folder
+        ? 'The folder and everything in it are removed from the working tree. None of it is in ' +
+          'any commit, so there is nothing to bring it back from.'
+        : inACommit
+          ? 'The file is removed from the working tree and its deletion staged. Committing ' +
+            'that makes it permanent; until then the last commit still has it.'
+          : 'The file is removed from the working tree. It is in no commit, so there is ' +
+            'nothing to bring it back from.',
       asksText: false,
       placeholder: '',
       initial: '',
