@@ -219,6 +219,12 @@ impl GixCommitStream {
             });
         }
 
+        // Every stash, not only the one `refs/stash` names: the rest of the stack is in its
+        // reflog, and a walk from the refs alone drew the newest however many there were.
+        if !excluded.contains("refs/stash") {
+            tips.extend(Self::stash_plumbing(repo).0);
+        }
+
         // Hiding the branch you are on hides it: HEAD names the same commit, so leaving HEAD
         // in would put every one of those commits back and the eye would appear to do nothing.
         let head_hidden = repo

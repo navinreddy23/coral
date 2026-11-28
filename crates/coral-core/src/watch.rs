@@ -180,9 +180,13 @@ impl RepoLocation {
         // Where a shallow clone's history stops, since deepening it changes the walk without
         // moving any ref: kept out, the cached walk stayed the short one.
         let shallow = std::fs::read(self.common_dir.join("shallow")).unwrap_or_default();
+        // The stash stack, which the walk draws whole and which is a reflog rather than refs:
+        // dropping one below the top moves nothing for-each-ref can see.
+        let stashes = std::fs::read(self.common_dir.join("logs/refs/stash")).unwrap_or_default();
         let mut both = refs.stdout;
         both.extend_from_slice(&head);
         both.extend_from_slice(&shallow);
+        both.extend_from_slice(&stashes);
         Ok(hash(&both))
     }
 

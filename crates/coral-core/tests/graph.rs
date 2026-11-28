@@ -311,6 +311,37 @@ async fn a_stash_is_one_row_and_not_its_bookkeeping() {
     );
 }
 
+/// Every stash, not only the newest. `refs/stash` names the top of the stack and the rest
+/// live only in its reflog, so a walk from the refs drew one stash however many there were,
+/// and the older ones could not be opened from the list beside the graph.
+#[tokio::test]
+async fn every_stash_on_the_stack_is_drawn() {
+    let repo = TestRepo::new().write("a.txt", "one\n").commit("first");
+    let mut stashed = Vec::new();
+    for word in ["older", "middle", "newest"] {
+        std::fs::write(repo.path().join("a.txt"), format!("{word}\n")).unwrap();
+        repo.git(["stash", "push", "--message", word]);
+        stashed.push(repo.git(["rev-parse", "stash@{0}"]).trim().to_owned());
+    }
+
+    let (gix, _) = streams(repo.path()).await;
+    let drawn: HashSet<String> = collect(&gix, &StreamOpts::default())
+        .iter()
+        .map(|node| node.id.to_string())
+        .collect();
+    for (word, oid) in ["older", "middle", "newest"].iter().zip(&stashed) {
+        assert!(drawn.contains(oid), "the {word} stash is missing");
+    }
+    assert_eq!(drawn.len(), 4, "the commit and three stashes: {drawn:?}");
+
+    // And hiding the stash hides all of it.
+    let opts = StreamOpts {
+        tips: Tips::Except(vec!["refs/stash".to_owned()]),
+        ..StreamOpts::default()
+    };
+    assert_eq!(collect(&gix, &opts).len(), 1);
+}
+
 /// The set of commits a walk emitted, for comparing selections against each other.
 fn ids(stream: &dyn CommitStream, tips: Tips) -> HashSet<gix::ObjectId> {
     let opts = StreamOpts {
