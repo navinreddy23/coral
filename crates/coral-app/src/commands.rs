@@ -483,6 +483,12 @@ pub async fn commit_staged(
         }
     }
     let after = loc.snapshot_refs(&runner).await?;
+    // A commit moves no remote's branches; a fetch on the timer that landed while it was made
+    // did, and undoing the commit put them back where they were before the fetch.
+    let (before, after) = (
+        before.without_remote_tracking(),
+        after.without_remote_tracking(),
+    );
     if let Err(e) = loc.journal_change(label, before, after, coral_core::undo::Restore::KeepChanges)
     {
         // The commit is made and correct. Losing the ability to undo it is worth reporting and

@@ -44,6 +44,16 @@ impl RefSnapshot {
             })
             .collect()
     }
+
+    /// The snapshot less the remote-tracking refs, for a step that cannot move them. A fetch
+    /// on the timer can land while a commit is made, and the commit's entry carried it: undoing
+    /// the commit put the remote's branches back where they were before the fetch.
+    #[must_use]
+    pub fn without_remote_tracking(mut self) -> Self {
+        self.refs
+            .retain(|name, _| !name.starts_with("refs/remotes/"));
+        self
+    }
 }
 
 /// The first ref the step would move that is no longer where the journal left it.

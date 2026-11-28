@@ -875,6 +875,85 @@ async fn undoes_a_mixed_reset_over_a_commit_that_added_a_file() {
     assert_eq!(repo.git(["status", "--porcelain"]), "");
 }
 
+/// A fetch on the timer can land while a commit is being made. The commit's entry then carried
+/// the fetch with it, and undoing the commit put the remote's branches back where they were
+/// before it, as though the server had gone backwards.
+#[tokio::test]
+async fn undoing_a_commit_leaves_what_a_fetch_during_it_brought() {
+    let upstream = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let holder = tempfile::tempdir().unwrap();
+    let clone = holder.path().join("clone");
+    upstream.git(["clone", "--quiet", ".", clone.to_str().unwrap()]);
+    let here = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&clone)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let start = here(&["rev-parse", "HEAD"]);
+    let _upstream = upstream.write("b.txt", "theirs\n").commit("theirs");
+    let runner = GitRunner::discover().await.unwrap();
+    let loc = RepoLocation::discover(&runner, &clone).await.unwrap();
+
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    here(&["fetch", "--quiet"]);
+    let fetched = here(&["rev-parse", "origin/main"]);
+    std::fs::write(clone.join("a.txt"), "mine\n").unwrap();
+    here(&[
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-qam",
+        "mine",
+    ]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change(
+        "commit",
+        before.without_remote_tracking(),
+        after.without_remote_tracking(),
+        Restore::KeepChanges,
+    )
+    .unwrap();
+
+    loc.undo_step(&runner, true).await.unwrap();
+    assert_eq!(here(&["rev-parse", "main"]), start, "the commit is undone");
+    assert_eq!(
+        here(&["rev-parse", "origin/main"]),
+        fetched,
+        "and the remote's branch stays where the fetch put it"
+    );
+}
+
+#[tokio::test]
+async fn a_snapshot_without_remote_tracking_keeps_the_rest() {
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    repo.git(["branch", "feature"]);
+    repo.git(["tag", "v1"]);
+    repo.git(["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let (runner, loc) = open(&repo).await;
+
+    let all = loc.snapshot_refs(&runner).await.unwrap();
+    let local = all.clone().without_remote_tracking();
+
+    let names: Vec<&str> = local.refs.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        ["refs/heads/feature", "refs/heads/main", "refs/tags/v1"]
+    );
+    assert_eq!(local.head_branch, all.head_branch);
+    assert_eq!(local.head_oid, all.head_oid);
+}
+
 /// A clone has `refs/remotes/origin/HEAD`, a symbolic ref to `origin/main`. Read through, it
 /// moves whenever `origin/main` does, and putting it back wrote through to `origin/main`.
 #[tokio::test]
