@@ -824,9 +824,19 @@ fn module_dir(modules: &Path, path: &str) -> Option<PathBuf> {
 ///
 /// git's reason names the one that failed and says nothing of the rest, and the window titles
 /// it with all of them: "update 2 submodules failed" read as neither having been, when one was.
+///
+/// A host nobody has trusted yet is handed back as it is, whatever else was updated: the
+/// window asks about its key and goes again, and wrapped, the key was lost and nothing asked.
 fn partly(updated: &[String], failed: Vec<(String, CoralError)>) -> Result<(), CoralError> {
     let names: Vec<String> = failed.iter().map(|(path, _)| path.clone()).collect();
-    let Some((_, first)) = failed.into_iter().next() else {
+    let mut errors: Vec<CoralError> = failed.into_iter().map(|(_, e)| e).collect();
+    if let Some(at) = errors
+        .iter()
+        .position(|e| matches!(e, CoralError::UnknownHostKey { .. }))
+    {
+        return Err(errors.swap_remove(at));
+    }
+    let Some(first) = errors.into_iter().next() else {
         return Ok(());
     };
     if updated.is_empty() {
@@ -847,7 +857,46 @@ fn partly(updated: &[String], failed: Vec<(String, CoralError)>) -> Result<(), C
 
 #[cfg(test)]
 mod tests {
-    use super::{Path, PathBuf, add_command, key_setting, module_dir, ssh_env};
+    use super::{Path, PathBuf, add_command, key_setting, module_dir, partly, ssh_env};
+
+    fn unknown_host() -> crate::CoralError {
+        let prompt = "The authenticity of host 'git.example.invalid (192.0.2.1)' can't be \
+                      established.\nED25519 key fingerprint is \
+                      SHA256:mVPwvezndPv/ARoIadVY98vAC0g+P/5633yTC4d/wXE.\nAre you sure you want \
+                      to continue connecting (yes/no/[fingerprint])?";
+        crate::CoralError::UnknownHostKey {
+            label: "submodule",
+            argv: Vec::new(),
+            host_key: crate::hostkey::HostKey::asked_about(prompt).expect("a prompt ssh writes"),
+            stderr: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_partial_update_still_asks_about_a_host_nobody_has_trusted() {
+        // Wrapped as a refusal, the key was dropped and the window never asked; trusting it and
+        // going again is how the rest gets updated.
+        let err = partly(
+            &["lib".to_owned()],
+            vec![("tool".to_owned(), unknown_host())],
+        )
+        .expect_err("tool was not updated");
+        assert_eq!(err.code(), "unknown_host_key");
+    }
+
+    #[test]
+    fn a_partial_update_names_what_was_and_was_not_updated() {
+        let failed = crate::CoralError::Refused {
+            label: "submodule",
+            detail: "no such repository".to_owned(),
+        };
+        let err = partly(&["lib".to_owned()], vec![("tool".to_owned(), failed)])
+            .expect_err("tool was not updated");
+        assert!(
+            err.to_string().contains("lib is updated, tool is not"),
+            "{err}"
+        );
+    }
 
     fn after_git(cmd: &crate::process::GitCommand) -> Vec<String> {
         let argv = cmd.redacted_argv(Path::new("git"));
