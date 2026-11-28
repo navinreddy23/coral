@@ -342,6 +342,35 @@ async fn every_stash_on_the_stack_is_drawn() {
     assert_eq!(collect(&gix, &opts).len(), 1);
 }
 
+/// A stash whose bookkeeping git can no longer read, with an object pruned or an alternate gone,
+/// is left out rather than taking the whole graph with it, as walking every stash made it.
+#[tokio::test]
+async fn a_stash_with_a_missing_object_is_left_out_and_the_rest_drawn() {
+    let repo = TestRepo::new().write("a.txt", "one\n").commit("first");
+    for word in ["older", "newer"] {
+        std::fs::write(repo.path().join("a.txt"), format!("{word}\n")).unwrap();
+        std::fs::write(repo.path().join(format!("{word}.new")), "untracked\n").unwrap();
+        repo.git(["stash", "push", "--include-untracked", "--message", word]);
+    }
+    let older = repo.git(["rev-parse", "stash@{1}"]).trim().to_owned();
+    let newer = repo.git(["rev-parse", "stash@{0}"]).trim().to_owned();
+    let untracked = repo.git(["rev-parse", "stash@{1}^3"]).trim().to_owned();
+    let loose = repo
+        .path()
+        .join(".git/objects")
+        .join(&untracked[..2])
+        .join(&untracked[2..]);
+    std::fs::remove_file(&loose).unwrap();
+
+    let (gix, _) = streams(repo.path()).await;
+    let drawn: HashSet<String> = collect(&gix, &StreamOpts::default())
+        .iter()
+        .map(|node| node.id.to_string())
+        .collect();
+    assert!(drawn.contains(&newer), "the stash git can read is drawn");
+    assert!(!drawn.contains(&older), "the one it cannot is left out");
+}
+
 /// The set of commits a walk emitted, for comparing selections against each other.
 fn ids(stream: &dyn CommitStream, tips: Tips) -> HashSet<gix::ObjectId> {
     let opts = StreamOpts {

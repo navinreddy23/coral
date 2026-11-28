@@ -131,6 +131,20 @@ impl GixCommitStream {
         (stashes, hidden)
     }
 
+    /// Whether a stash and the commits git keeps beside it can all be read.
+    ///
+    /// The walk reads its index and untracked-files commits on the way past, and one gone, to a
+    /// prune or an alternate taken away, failed the whole graph. A stash is git's bookkeeping
+    /// of a moment's work, so one it cannot read is left out of the graph rather than refused.
+    fn whole(repo: &gix::Repository, id: ObjectId) -> bool {
+        let Ok(commit) = repo.find_commit(id) else {
+            return false;
+        };
+        commit
+            .parent_ids()
+            .all(|parent| repo.find_header(parent.detach()).is_ok())
+    }
+
     /// The commits a walk starts from, for whichever selection was asked for.
     fn tips_for(repo: &gix::Repository, tips: &Tips) -> Result<Vec<ObjectId>, CoralError> {
         let mut out = match tips {
@@ -201,6 +215,7 @@ impl GixCommitStream {
             match repo.find_header(id) {
                 // A tag that peels to a tree or a blob is not a mistake; the kernel has them.
                 Ok(header) if header.kind() != gix::object::Kind::Commit => {}
+                Ok(_) if name == "refs/stash" && !Self::whole(repo, id) => {}
                 Ok(_) => tips.push(id),
                 Err(_) => unreadable.push(name),
             }
@@ -222,7 +237,8 @@ impl GixCommitStream {
         // Every stash, not only the one `refs/stash` names: the rest of the stack is in its
         // reflog, and a walk from the refs alone drew the newest however many there were.
         if !excluded.contains("refs/stash") {
-            tips.extend(Self::stash_plumbing(repo).0);
+            let stashes = Self::stash_plumbing(repo).0;
+            tips.extend(stashes.into_iter().filter(|id| Self::whole(repo, *id)));
         }
 
         // Hiding the branch you are on hides it: HEAD names the same commit, so leaving HEAD
