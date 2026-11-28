@@ -1147,16 +1147,45 @@ pub async fn rebase_start(
 /// The same self-invocation the credential helper uses: a packaged application cannot assume
 /// the CLI is installed, let alone on the PATH.
 fn coral_binary() -> Result<std::path::PathBuf, coral_core::CoralError> {
-    std::env::current_exe().map_err(|e| coral_core::CoralError::Protocol {
-        label: "rebase",
-        detail: format!("could not locate the running binary: {e}"),
-    })
+    std::env::current_exe()
+        .map(still_installed)
+        .map_err(|e| coral_core::CoralError::Protocol {
+            label: "rebase",
+            detail: format!("could not locate the running binary: {e}"),
+        })
+}
+
+/// The path a binary was started from, once a package upgrade has replaced the file.
+///
+/// Linux reads the running executable from `/proc/self/exe`, which names a replaced file
+/// `<path> (deleted)`; git cannot run that, and the new binary at the old path answers the
+/// sequence editor's call the same way.
+fn still_installed(path: std::path::PathBuf) -> std::path::PathBuf {
+    match path.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+        Some(live) => std::path::PathBuf::from(live),
+        None => path,
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, ResetKind, bisect_news, named};
+    use super::{Action, ResetKind, bisect_news, named, still_installed};
     use coral_core::bisect::Bisection;
+    use std::path::Path;
+
+    #[test]
+    fn a_binary_upgraded_in_place_is_run_from_its_own_path() {
+        // Linux names a running executable whose file was replaced "<path> (deleted)", and
+        // handing git that as the sequence editor failed every rebase until a restart.
+        assert_eq!(
+            still_installed(Path::new("/usr/bin/coral-app (deleted)").to_path_buf()),
+            Path::new("/usr/bin/coral-app")
+        );
+        assert_eq!(
+            still_installed(Path::new("/opt/Coral/coral-app").to_path_buf()),
+            Path::new("/opt/Coral/coral-app")
+        );
+    }
 
     fn testing(steps: u32) -> Bisection {
         Bisection {
