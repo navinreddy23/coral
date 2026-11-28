@@ -78,6 +78,24 @@ fn without_refetched(
     (from, target)
 }
 
+/// Whether a file the commit has and an untracked path are one place on disk, or one holds the
+/// other. `reset --hard` writes a file over a folder of untracked files, and a folder over an
+/// untracked file, as readily as a file over a file. Where `core.ignorecase` says the disk
+/// does not tell `README.MD` from `README.md`, neither does this.
+fn same_place(tracked: &[u8], untracked: &[u8], fold_case: bool) -> bool {
+    let untracked = untracked.strip_suffix(b"/").unwrap_or(untracked);
+    let (tracked, untracked) = if fold_case {
+        (tracked.to_ascii_lowercase(), untracked.to_ascii_lowercase())
+    } else {
+        (tracked.to_vec(), untracked.to_vec())
+    };
+    tracked == untracked || inside(&tracked, &untracked) || inside(&untracked, &tracked)
+}
+
+fn inside(path: &[u8], folder: &[u8]) -> bool {
+    path.len() > folder.len() && path.starts_with(folder) && path[folder.len()] == b'/'
+}
+
 /// Which copy of the tracked files a comparison is about.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {
@@ -362,31 +380,7 @@ impl RepoLocation {
         // nothing, so refusing over a dirty worktree there would refuse the one case where
         // undoing is always safe.
         if restore == Restore::Worktree {
-            let status = self.status(runner).await?;
-            // A file git does not track is left alone by `reset --hard`, unless the commit it
-            // lands on has one at the same path: then it is written over, and that was its only
-            // copy.
-            let (untracked, tracked): (Vec<&StatusEntry>, Vec<&StatusEntry>) = status
-                .entries
-                .iter()
-                .partition(|e| e.worktree == Change::Untracked);
-            if !tracked.is_empty() && !self.already_holds(runner, target).await? {
-                return Err(CoralError::Refused {
-                    label,
-                    detail: "the worktree has changes; commit or stash them first".to_owned(),
-                });
-            }
-            if self
-                .overwrites_untracked(runner, target, &untracked)
-                .await?
-            {
-                return Err(CoralError::Refused {
-                    label,
-                    detail: "a file git does not track is where this puts one back; move it or \
-                             commit it first"
-                        .to_owned(),
-                });
-            }
+            self.nothing_in_the_way(runner, target, label).await?;
         }
 
         // `diff` is called on the current state, so the second side is where to end up.
@@ -415,6 +409,40 @@ impl RepoLocation {
                 Restore::KeepWorktree => crate::ops::ResetMode::Mixed,
             };
             self.reset(runner, oid, mode).await?;
+        }
+        Ok(())
+    }
+
+    /// Refuses when putting the files back would write over work that exists nowhere else.
+    async fn nothing_in_the_way(
+        &self,
+        runner: &GitRunner,
+        target: &RefSnapshot,
+        label: &'static str,
+    ) -> Result<(), CoralError> {
+        let status = self.status(runner).await?;
+        // A file git does not track is left alone by `reset --hard`, unless the commit it lands
+        // on has something at that place: then it is written over, and that was its only copy.
+        let (untracked, tracked): (Vec<&StatusEntry>, Vec<&StatusEntry>) = status
+            .entries
+            .iter()
+            .partition(|e| e.worktree == Change::Untracked);
+        if !tracked.is_empty() && !self.already_holds(runner, target).await? {
+            return Err(CoralError::Refused {
+                label,
+                detail: "the worktree has changes; commit or stash them first".to_owned(),
+            });
+        }
+        if self
+            .overwrites_untracked(runner, target, &untracked)
+            .await?
+        {
+            return Err(CoralError::Refused {
+                label,
+                detail: "a file git does not track is where this puts one back; move it or \
+                         commit it first"
+                    .to_owned(),
+            });
         }
         Ok(())
     }
@@ -457,9 +485,9 @@ impl RepoLocation {
     }
 
     /// Whether landing on the commit `target` leaves HEAD on would write over an untracked file
-    /// with something else: the commit has a file at that path, or under that untracked folder,
-    /// and what is on disk there is not it. A file a mixed reset just took out of the index is
-    /// untracked with the commit's own content, and writing that back loses nothing.
+    /// with something else: the commit has a file in the same place, and what is on disk there
+    /// is not it. A file a mixed reset just took out of the index is untracked with the
+    /// commit's own content, and writing that back loses nothing.
     ///
     /// The whole tree is listed and matched here rather than handed to `ls-tree` as paths,
     /// which it reads as patterns: a file called `[id].tsx` would match `d.tsx`.
@@ -484,17 +512,16 @@ impl RepoLocation {
                 oid,
             ]))
             .await?;
-        let under_untracked = |t: &&[u8]| {
-            untracked.iter().any(|entry| {
-                let path: &[u8] = entry.path.as_ref();
-                if path.ends_with(b"/") {
-                    t.starts_with(path)
-                } else {
-                    *t == path
-                }
-            })
+        let fold_case = self
+            .config_get(runner, crate::config::Scope::Repository, "core.ignorecase")
+            .await?
+            .is_some_and(|v| crate::config::truthy(&v));
+        let in_the_way = |t: &&[u8]| {
+            untracked
+                .iter()
+                .any(|entry| same_place(t, entry.path.as_ref(), fold_case))
         };
-        for path in listed.stdout.split(|b| *b == 0).filter(under_untracked) {
+        for path in listed.stdout.split(|b| *b == 0).filter(in_the_way) {
             if !self
                 .on_disk_as(runner, oid, &String::from_utf8_lossy(path))
                 .await?

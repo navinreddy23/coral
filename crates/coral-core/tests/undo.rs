@@ -567,6 +567,102 @@ async fn an_untracked_file_where_the_undo_puts_a_tracked_one_still_refuses() {
     );
 }
 
+/// Undoes a commit that took `tracked` away, after `make` has put untracked work in its
+/// place, and says whether the undo went ahead.
+async fn undo_over(tracked: &str, make: impl FnOnce(&std::path::Path)) -> (TestRepo, bool) {
+    let repo = TestRepo::new()
+        .write("a.txt", "1\n")
+        .write(tracked, "tracked\n")
+        .commit("base");
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["rm", "-q", "-r", tracked]);
+    repo.git(["commit", "-qm", "take it away"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    make(repo.path());
+
+    let went = loc
+        .restore_refs(&runner, &before, &after, Restore::Worktree, "undo")
+        .await;
+    if let Err(e) = &went {
+        assert_eq!(e.code(), "refused", "{e}");
+    }
+    (repo, went.is_ok())
+}
+
+#[tokio::test]
+async fn an_untracked_folder_where_the_undo_puts_a_file_refuses() {
+    // `reset --hard` writes the file `notes` over the folder, and the files in it are gone.
+    let (repo, went) = undo_over("notes", |root| {
+        std::fs::remove_file(root.join("notes")).ok();
+        std::fs::create_dir(root.join("notes")).unwrap();
+        std::fs::write(root.join("notes/todo.txt"), "mine\n").unwrap();
+    })
+    .await;
+    assert!(!went, "refused");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("notes/todo.txt")).unwrap(),
+        "mine\n"
+    );
+}
+
+#[tokio::test]
+async fn an_untracked_file_where_the_undo_puts_a_folder_refuses() {
+    let (repo, went) = undo_over("docs/guide.md", |root| {
+        std::fs::write(root.join("docs"), "a file of my own\n").unwrap();
+    })
+    .await;
+    assert!(!went, "refused");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("docs")).unwrap(),
+        "a file of my own\n"
+    );
+}
+
+#[tokio::test]
+async fn an_untracked_file_inside_where_the_undo_puts_a_file_refuses() {
+    // An untracked file in a folder whose name the commit gives to a file.
+    let (repo, went) = undo_over("build", |root| {
+        std::fs::create_dir_all(root.join("build/out")).unwrap();
+        std::fs::write(root.join("build/out/app"), "built\n").unwrap();
+    })
+    .await;
+    assert!(!went, "refused");
+    assert!(repo.path().join("build/out/app").is_file());
+}
+
+#[tokio::test]
+async fn on_a_disk_that_ignores_case_a_name_differing_only_in_case_refuses() {
+    let (repo, went) = undo_over("README.md", |root| {
+        std::process::Command::new("git")
+            .args(["config", "core.ignorecase", "true"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        std::fs::write(root.join("README.MD"), "mine\n").unwrap();
+    })
+    .await;
+    assert!(!went, "refused, as git would write README.md over it there");
+    assert!(repo.path().join("README.MD").is_file());
+}
+
+#[tokio::test]
+async fn an_untracked_file_beside_where_the_undo_puts_one_does_not_refuse() {
+    // `notes.txt` is not inside `notes`, nor `notes` inside it.
+    let (repo, went) = undo_over("notes", |root| {
+        std::fs::write(root.join("notes.txt"), "mine\n").unwrap();
+        std::fs::create_dir(root.join("notes-old")).unwrap();
+        std::fs::write(root.join("notes-old/a"), "mine\n").unwrap();
+    })
+    .await;
+    assert!(went, "nothing of mine is in the way");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("notes")).unwrap(),
+        "tracked\n"
+    );
+    assert!(repo.path().join("notes.txt").is_file());
+}
+
 #[tokio::test]
 async fn undoing_a_merge_still_matches_the_files_to_the_commit() {
     // The other half of the same decision. Nothing here may be softened by the change above:
