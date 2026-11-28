@@ -373,6 +373,7 @@ impl RepoLocation {
         path: &str,
         url: &str,
     ) -> Result<(), CoralError> {
+        let edited_by_hand = self.gitmodules_unstaged(runner).await?;
         runner
             .output(
                 GitCommand::write("submodule", self.display_path())
@@ -387,8 +388,31 @@ impl RepoLocation {
                     .args(["submodule", "sync", "--"])
                     .arg(path),
             )
-            .await
-            .map(|_| ())
+            .await?;
+        // `set-url` writes the file and stages nothing, unlike `submodule add` and `rm`; left
+        // so, the next `rm` refuses. Staging is skipped only when that would sweep up a change
+        // made by hand, the same line git's own add and rm draw.
+        if !edited_by_hand {
+            runner
+                .output(GitCommand::write("add", self.display_path()).args([
+                    "add",
+                    "--",
+                    ".gitmodules",
+                ]))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Whether `.gitmodules` on disk differs from the index.
+    async fn gitmodules_unstaged(&self, runner: &GitRunner) -> Result<bool, CoralError> {
+        let diff = GitCommand::read("diff", self.display_path()).args([
+            "diff",
+            "--quiet",
+            "--",
+            ".gitmodules",
+        ]);
+        Ok(runner.output_allowing(diff, &[1]).await?.code == 1)
     }
 
     /// Removes a submodule: its working copy, its configuration, and its clone.
@@ -398,15 +422,25 @@ impl RepoLocation {
     /// clone under `.git/modules` is left by both, and leaving it behind is what makes adding a
     /// submodule back at the same path fail with "already exists in the index".
     ///
+    /// `rm` is asked first with `--dry-run`, because `deinit` has already emptied the working
+    /// copy by the time the real `rm` runs: when `rm` refused then, over a `.gitmodules` with
+    /// unstaged changes, the submodule was left half deleted.
+    ///
     /// # Errors
     /// Propagates git failures, including uncommitted changes inside the submodule without
-    /// `force`.
+    /// `force` and unstaged changes to `.gitmodules`.
     pub async fn submodule_remove(
         &self,
         runner: &GitRunner,
         path: &str,
         force: bool,
     ) -> Result<(), CoralError> {
+        let mut ask = GitCommand::write("rm", self.display_path()).args(["rm", "--dry-run"]);
+        if force {
+            ask = ask.arg("--force");
+        }
+        runner.output(ask.arg("--").arg(path)).await?;
+
         let mut deinit =
             GitCommand::write("submodule", self.display_path()).args(["submodule", "deinit"]);
         if force {
