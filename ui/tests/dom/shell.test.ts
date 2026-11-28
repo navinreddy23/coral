@@ -2682,3 +2682,137 @@ describe('moving down the list with the keyboard', () => {
     expect(dialog.textContent).not.toContain('last commit still has it');
   });
 });
+
+describe('an action that finishes after another tab is in front', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  /**
+   * Every read keeps whichever load was asked for last. A fetch left running in one tab and
+   * finishing once another was in front read the first repository's branches and files again,
+   * into the window showing the second.
+   */
+  it('does not read its own repository into the one now showing', async () => {
+    const other = '/srv/other';
+    const both = {
+      tabs: [
+        { id: 1, path: REPO, group: null },
+        { id: 2, path: other, group: null },
+      ],
+      groups: [],
+    };
+    const base = answers();
+    const table = answers({
+      session_get: { ...both, active: 1 },
+      tab_open: { ...both, active: 1 },
+      tab_activate: { ...both, active: 2 },
+      open_repo: (args: { path: string }) => ({
+        ...(base.open_repo as object),
+        path: args.path,
+        gitDir: `${args.path}/.git`,
+      }),
+    });
+    let finish: (value: unknown) => void = () => undefined;
+    const calls: Array<[string, string | undefined]> = [];
+    invoke.mockImplementation(async (cmd: string, args: { path?: string } = {}) => {
+      calls.push([cmd, args.path]);
+      if (cmd === 'repo_action') {
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      }
+      if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+      const answer = table[cmd];
+      return typeof answer === 'function' ? answer(args) : answer;
+    });
+
+    const view = render(App);
+    await waitFor(() => {
+      if (view.container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await fireEvent.keyDown(window, { key: 'l', ctrlKey: true });
+    await waitFor(() => {
+      if (!calls.some(([cmd]) => cmd === 'repo_action')) throw new Error('no fetch yet');
+    });
+
+    const tabs = [...view.container.querySelectorAll('nav.bar .tab .pick')];
+    await fireEvent.click(tabs[1] as HTMLElement);
+    await waitFor(() => {
+      if (!calls.some(([cmd, path]) => cmd === 'repo_refs' && path === other)) {
+        throw new Error('the second tab has not loaded');
+      }
+    });
+    const switched = calls.length;
+
+    finish({ what: 'fetch', message: '', conflicted: false, stopped: false });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    const after = calls.slice(switched).filter(([, path]) => path === REPO);
+    expect(after.map(([cmd]) => cmd)).not.toContain('repo_refs');
+    expect(after.map(([cmd]) => cmd)).not.toContain('repo_status');
+  });
+
+  it('says a failure there, naming the repository, and reads nothing of it', async () => {
+    const other = '/srv/other';
+    const both = {
+      tabs: [
+        { id: 1, path: REPO, group: null },
+        { id: 2, path: other, group: null },
+      ],
+      groups: [],
+    };
+    const base = answers();
+    const table = answers({
+      session_get: { ...both, active: 1 },
+      tab_open: { ...both, active: 1 },
+      tab_activate: { ...both, active: 2 },
+      open_repo: (args: { path: string }) => ({
+        ...(base.open_repo as object),
+        path: args.path,
+        gitDir: `${args.path}/.git`,
+      }),
+    });
+    let fail: (reason: unknown) => void = () => undefined;
+    const calls: Array<[string, string | undefined]> = [];
+    invoke.mockImplementation(async (cmd: string, args: { path?: string } = {}) => {
+      calls.push([cmd, args.path]);
+      if (cmd === 'repo_action') {
+        return new Promise((_, reject) => {
+          fail = reject;
+        });
+      }
+      if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+      const answer = table[cmd];
+      return typeof answer === 'function' ? answer(args) : answer;
+    });
+
+    const view = render(App);
+    await waitFor(() => {
+      if (view.container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await fireEvent.keyDown(window, { key: 'l', ctrlKey: true });
+    await waitFor(() => {
+      if (!calls.some(([cmd]) => cmd === 'repo_action')) throw new Error('no fetch yet');
+    });
+    const tabs = [...view.container.querySelectorAll('nav.bar .tab .pick')];
+    await fireEvent.click(tabs[1] as HTMLElement);
+    await waitFor(() => {
+      if (!calls.some(([cmd, path]) => cmd === 'repo_refs' && path === other)) {
+        throw new Error('the second tab has not loaded');
+      }
+    });
+    const switched = calls.length;
+
+    fail({ code: 'git_error', message: 'Could not read from remote repository.', what: 'fetch' });
+    await waitFor(() => {
+      const toast = view.container.querySelector('.toast');
+      if (!toast?.textContent?.includes('fetch failed')) throw new Error('no toast yet');
+      expect(toast.querySelector('.where')?.textContent).toBe(REPO.split('/').at(-1));
+    });
+    const after = calls.slice(switched).filter(([, path]) => path === REPO);
+    expect(after.map(([cmd]) => cmd)).not.toContain('repo_refs');
+    expect(after.map(([cmd]) => cmd)).not.toContain('repo_status');
+  });
+});

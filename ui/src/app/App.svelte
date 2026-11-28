@@ -1533,6 +1533,15 @@
   }
 
   /**
+   * A failure titled with the name the engine gave the operation, so it reads as the
+   * counterpart of the success it would have been — "tag v1.0 failed" against "tag v1.0
+   * complete". Only one that belongs to no named operation says nothing in particular.
+   */
+  function failedTitle(what: string | null): string {
+    return what === null ? 'Something went wrong' : `${what} failed`;
+  }
+
+  /**
    * Reads again what a failed action can still have moved.
    *
    * A cleanup refused on its third branch has deleted the first two, and the engine journals
@@ -1571,8 +1580,17 @@
     const before = refSignature();
     failure = null;
     const outcome = await actions.run(path, action);
+    // Another tab came to the front while this ran. Its toast says how it went and names the
+    // repository; the rest is left alone. Reading this repository again put its branches and
+    // files into the window showing the other one, and a follow-up offered here — merge or
+    // rebase after a pull that diverged — ran in whichever repository was showing.
+    const away = info?.path !== path;
     if (!outcome) {
       failure = actions.report?.text ?? null;
+      if (away) {
+        if (actions.report) toasts.push('error', failedTitle(actions.report.what), actions.report.text, path);
+        return false;
+      }
       // A pull that cannot fast-forward is not a failure, it is a question. Answering it with
       // git's own four lines of hints, in a toast, was the worst of both.
       if (action.kind === 'pull' && action.mode === 'ffOnly' && hasDiverged(actions.report?.text)) {
@@ -1590,14 +1608,8 @@
       }
       // `actions` keeps the message for the status line; the toast is what carries it to
       // someone who is not looking at the bottom of the window.
-      //
-      // Titled with the name the engine gave the operation, so it reads as the counterpart of
-      // the success it would have been — "tag v1.0 failed" against "tag v1.0 complete". Only a
-      // failure that belongs to no named operation falls back to saying nothing in particular.
       if (actions.report) {
-        const what = actions.report.what;
-        const title = what === null ? 'Something went wrong' : `${what} failed`;
-        toasts.push('error', title, actions.report.text, path);
+        toasts.push('error', failedTitle(actions.report.what), actions.report.text, path);
       }
       await afterFailure(path, before);
       return false;
@@ -1622,6 +1634,7 @@
     // a failure nobody was watching and wrong once the window itself has settled it: the notice
     // sat in the corner through resolving that merge, committing it and everything after.
     if (outcome.conflicted || outcome.stopped) stoppedToast = announced;
+    if (away) return true;
 
     // Not for a deletion. A refused delete is refused because the remote will not part with
     // that branch — it is protected, or it is the default one — and neither pulling it nor
