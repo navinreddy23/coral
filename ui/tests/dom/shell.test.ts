@@ -2840,11 +2840,15 @@ describe('an action that finishes after another tab is in front', () => {
       ],
       groups: [],
     };
+    let active = 1;
     const base = answers();
     const table = answers({
-      session_get: { ...both, active: 1 },
-      tab_open: { ...both, active: 1 },
-      tab_activate: { ...both, active: 2 },
+      session_get: () => ({ ...both, active }),
+      tab_open: () => ({ ...both, active }),
+      tab_activate: (args: { id: number }) => {
+        active = args.id;
+        return { ...both, active };
+      },
       open_repo: (args: { path: string }) => ({
         ...(base.open_repo as object),
         path: args.path,
@@ -3084,5 +3088,122 @@ describe('an action that finishes after another tab is in front', () => {
       if (sent.at(-1)?.[0] !== 'stashApply') throw new Error('not put back yet');
     });
     expect(sent.map(([, path]) => path)).toEqual([REPO, REPO, REPO, REPO]);
+  });
+});
+
+describe('a reload that finishes after another tab is in front', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  const OTHER_TAB = '/srv/other';
+
+  function branch(short: string) {
+    return {
+      name: `refs/heads/${short}`,
+      short,
+      kind: { kind: 'local_branch' },
+      target: frameOids[0] ?? 'a'.repeat(40),
+      peeled: null,
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      row: 0,
+    };
+  }
+
+  function twoTabsHeld(over: Record<string, unknown>, hook: (cmd: string, args: Record<string, unknown>) => Promise<unknown> | undefined) {
+    const both = {
+      tabs: [
+        { id: 1, path: REPO, group: null },
+        { id: 2, path: OTHER_TAB, group: null },
+      ],
+      groups: [],
+    };
+    let active = 1;
+    const base = answers();
+    const table = answers({
+      session_get: () => ({ ...both, active }),
+      tab_open: () => ({ ...both, active }),
+      tab_activate: (a: { id: number }) => { active = a.id; return { ...both, active }; },
+      open_repo: (args: { path: string }) => ({
+        ...(base.open_repo as object),
+        path: args.path,
+        gitDir: `${args.path}/.git`,
+      }),
+      repo_refs: (args: { path: string }) => [branch(args.path === REPO ? 'only-in-one' : 'only-in-two')],
+      repo_action: (a: { action: { kind: string } }) => ({ what: a.action.kind, conflicted: false, message: '', stopped: false }),
+      ...over,
+    });
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      const held = hook(cmd, args);
+      if (held) await held;
+      if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+      const answer = table[cmd];
+      if (answer instanceof Error) throw answer;
+      return typeof answer === 'function' ? (answer as (a: unknown) => unknown)(args) : answer;
+    });
+  }
+
+  /**
+   * A commit reads everything again afterwards, the graph included, which on a large
+   * repository takes seconds. Another tab chosen during it had the first repository's branches
+   * and undo land under the second tab's name, and a branch deleted from that list was deleted
+   * in the second repository.
+   */
+  it('keeps a commit\'s reload out of a tab chosen during it', async () => {
+    let committed = false;
+    let release: () => void = () => undefined;
+    const hold = new Promise<void>((r) => { release = r; });
+    twoTabsHeld(
+      {
+        repo_status: {
+          entries: [{ path: 'a.txt', staged: 'modified', worktree: null, conflict: null }],
+          conflicted: [],
+        },
+        commit_staged: { entries: [], conflicted: [] },
+      },
+      (cmd, args) => {
+        if (cmd === 'commit_staged') committed = true;
+        if (cmd === 'repo_status' && args.path === REPO && committed) return hold;
+        return undefined;
+      },
+    );
+    const { container } = render(App);
+    await waitFor(() => {
+      if (!container.querySelector('button.row.wip')) throw new Error('no wip');
+    });
+    await fireEvent.click(container.querySelector('button.row.wip') as HTMLButtonElement);
+    await waitFor(() => {
+      if (!container.querySelector('input.summary')) throw new Error('no staging panel yet');
+    });
+    const summary = container.querySelector('input.summary') as HTMLInputElement;
+    summary.value = 'msg';
+    await fireEvent.input(summary);
+    await fireEvent.keyDown(summary, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => { if (!committed) throw new Error('no commit'); });
+    await new Promise((r) => setTimeout(r, 20));
+    await fireEvent.keyDown(document.body, { key: 'Tab', code: 'Tab', ctrlKey: true });
+    await waitFor(() => {
+      const loaded = invoke.mock.calls.some(
+        ([cmd, a]) => cmd === 'repo_refs' && (a as { path?: string }).path === OTHER_TAB,
+      );
+      if (!loaded) throw new Error('the second tab has not loaded');
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    const mark = invoke.mock.calls.length;
+    release();
+    await new Promise((r) => setTimeout(r, 400));
+    const later = invoke.mock.calls
+      .slice(mark)
+      .filter(([, a]) => (a as { path?: string } | undefined)?.path === REPO)
+      .map(([cmd]) => cmd as string);
+    expect(later).not.toContain('repo_refs');
+    expect(later).not.toContain('repo_journal');
+    const names = [...container.querySelectorAll('[title^="What can be done with"]')].map((e) =>
+      e.getAttribute('title'),
+    );
+    expect(names).toEqual(['What can be done with only-in-two']);
   });
 });

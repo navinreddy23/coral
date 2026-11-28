@@ -1110,14 +1110,25 @@
    */
   let journal = $state<JournalView>({ undo: null, redo: null });
 
+  /**
+   * Whether `path` is still the repository in front. Asked after every wait in a reload: one
+   * that answered after another tab was chosen put the first repository's branches, graph or
+   * undo under the second tab's name, and what was done to them next went to the second.
+   */
+  function inFront(path: string | undefined): boolean {
+    return path !== undefined && info?.path === path;
+  }
+
   async function readJournal(path: string) {
+    let read: typeof journal;
     try {
-      journal = await repoJournal(path);
+      read = await repoJournal(path);
     } catch {
       // A repository that cannot be read has no journal to offer; the buttons stay off rather
       // than the window carrying an error nobody asked about.
-      journal = { undo: null, redo: null };
+      read = { undo: null, redo: null };
     }
+    if (inFront(path)) journal = read;
   }
 
   /**
@@ -1149,6 +1160,7 @@
     actions.clear();
     const path = info.path;
     await Promise.all([worktree.load(path), merge.load(path), bisect.load(path)]);
+    if (!inFront(path)) return;
     // The walk first, then the refs and stashes that are placed on it, which is the order the
     // watcher and the transfer path both take and for the same reason: a ref carries the row
     // it sits on, and an operation that records a commit renumbers every row under it. Loaded
@@ -1157,6 +1169,7 @@
     // else's commit, and it stayed wrong until something else happened to reload them.
     graph.forget();
     await graph.open(path);
+    if (!inFront(path)) return;
     await Promise.all([refs.load(path), stashes.load(path), worktrees.load(path)]);
     void readJournal(path);
     // The session re-checks every tab's directory whenever it is read, so this is what takes
@@ -1565,9 +1578,11 @@
    */
   async function afterFailure(path: string, before: string) {
     await Promise.all([refs.load(path), worktree.load(path)]);
+    if (!inFront(path)) return;
     if (refSignature() !== before) {
       graph.forget();
       await graph.open(path);
+      if (!inFront(path)) return;
       await Promise.all([refs.load(path), stashes.load(path)]);
     }
     void readJournal(path);
@@ -2060,7 +2075,10 @@
     const head = headName ?? 'HEAD';
     const current = ref.short === headName;
     const busy = actions.busy || worktree.busy;
+    const repo = info?.path;
     const where = ref.kind.kind === 'stash' ? 'diverged' : await standingOf(ref.short);
+    // Its items act on the tab in front, and one chosen during the wait is not this ref's.
+    if (!inFront(repo)) return;
     const items: MenuItem[] = [];
 
     if (ref.row !== null) {
@@ -2609,11 +2627,14 @@
 
   /** How the local branch and its remote differ, in the words the reset dialog needs. */
   async function deleteBranch(name: string) {
+    const at = info?.path;
     // Coral deletes with `-D`, so git's own refusal never arrives and this question is the
     // only thing between a misclick and an orphaned commit. It said the same alarming
     // sentence either way, which is wrong twice over: a branch this one already contains
     // loses nothing at all, and a warning that always fires is one nobody reads.
     const where = await standingOf(name);
+    // The question belongs to the tab it was asked about; one chosen meanwhile is not it.
+    if (!inFront(at)) return;
     const contained = where === 'behind' || where === 'same';
     const { choice } = await ask({
       title: `Delete ${name}?`,
@@ -2629,7 +2650,7 @@
       choices: [{ id: 'delete', label: `Delete ${name}`, danger: true }],
     });
     if (choice !== 'delete') return;
-    await act({ kind: 'branchDelete', name, force: true });
+    await act({ kind: 'branchDelete', name, force: true }, at);
   }
 
   async function deleteTag(name: string) {
@@ -2846,7 +2867,10 @@
     const branch = headName ?? 'HEAD';
     const summary = visibleMeta.get(row)?.summary ?? '';
     const at = { x: event.clientX, y: event.clientY };
+    const repo = info?.path;
     const where = await standingOf(oid);
+    // Its items act on the tab in front, and one chosen during the wait is not this commit's.
+    if (!inFront(repo)) return;
     // A rewrite replays the branch from this commit up, so it has to be on the branch. The
     // engine refuses one that is not, but only after a new message has been typed for it.
     const offBranch = where === 'same' || where === 'behind' ? null : `not on ${branch}`;
@@ -5349,6 +5373,7 @@
    */
   function leaveTheRepository() {
     question?.answer(null, '');
+    menu = null;
     showRemotes = null;
     showSubmodule = null;
     showNewSubmodule = false;
@@ -5437,6 +5462,7 @@
 
     if (change.index || change.worktree) {
       await worktree.load(path);
+      if (!inFront(path)) return;
       // A submodule cloned or emptied from a terminal, or a `.gitmodules` edited by hand, is a
       // change to the files and moves no ref; without this the window went on saying a
       // submodule had no working copy after one had been made.
@@ -5444,17 +5470,22 @@
       // The diff on screen is of a file in that working tree, and a diff of what a file used
       // to say is worse than no diff at all.
       await reloadDiff(path);
+      if (!inFront(path)) return;
     }
     if (change.ops) await Promise.all([merge.load(path), bisect.load(path)]);
     if (!change.refs && !change.graph) return;
+    if (!inFront(path)) return;
 
-    info = await open(path).catch(() => info);
+    const opened = await open(path).catch(() => null);
+    if (!inFront(path)) return;
+    if (opened) info = opened;
     // Before the walk, and awaited, unlike on open. A ref change is how a soloed branch stops
     // existing — deleted from a terminal, or by another client — and the engine walks by the
     // name it was given. Reading the scope is what prunes a name the repository no longer has,
     // so doing it after the walk left an empty graph under a banner naming a branch that had
     // just been deleted, with the walk already done against the dead name.
     if (change.refs) await scope.load(path);
+    if (!inFront(path)) return;
     // The walk first, then the things that are placed on it. Refs and stashes are resolved to
     // the row they sit on by the graph store, so loading them against the previous walk left
     // anything new — a stash above all, whose commit no branch reaches — with no row and a row
@@ -5464,9 +5495,11 @@
       // As above: a ref that moved outside the window means the rows mean something else.
       graph.forget();
       await graph.open(path);
+      if (!inFront(path)) return;
     }
     await refs.load(path);
     await stashes.load(path);
+    if (!inFront(path)) return;
     // A working tree is added and removed under .git, so the watcher is what notices one
     // appearing or going away.
     void worktrees.load(path);
