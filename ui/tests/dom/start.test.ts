@@ -438,6 +438,44 @@ describe('choosing which ssh key clones', () => {
     });
   });
 
+  it("follows the profile's key when it changes with the page open", async () => {
+    // The Start page stays mounted behind a profile switch; the form kept the old profile's
+    // key on show while the new one's was what everything else used.
+    const { view } = await page({}, '/home/someone/Work', async () => null, KEYS[0]?.path ?? '');
+    await fireEvent.click(view.getByText('Clone'));
+    await fireEvent.input(view.getByPlaceholderText('https://host/team/thing.git'), {
+      target: { value: 'git@host:team/thing.git' },
+    });
+    await fireEvent.click(view.getByText('Choose…'));
+    const picker = () => view.container.querySelector('.sshkey select') as HTMLSelectElement;
+    await waitFor(() => {
+      if (picker().value !== KEYS[0]?.path) throw new Error(`on ${picker().value}`);
+    });
+
+    await view.rerender({ defaultSshKey: KEYS[1]?.path ?? '' });
+    await waitFor(() => {
+      if (picker().value !== KEYS[1]?.path) throw new Error(`still on ${picker().value}`);
+    });
+  });
+
+  it('keeps a key picked by hand while the profile stays the same', async () => {
+    const { view } = await page({}, '/home/someone/Work', async () => null, KEYS[0]?.path ?? '');
+    await fireEvent.click(view.getByText('Clone'));
+    await fireEvent.input(view.getByPlaceholderText('https://host/team/thing.git'), {
+      target: { value: 'git@host:team/thing.git' },
+    });
+    await fireEvent.click(view.getByText('Choose…'));
+    const picker = () => view.container.querySelector('.sshkey select') as HTMLSelectElement;
+    await waitFor(() => {
+      if (!view.container.querySelector('.sshkey')) throw new Error('no key row yet');
+    });
+    picker().value = KEYS[1]?.path ?? '';
+    await fireEvent.change(picker());
+
+    await view.rerender({ defaultSshKey: KEYS[0]?.path ?? '' });
+    expect(picker().value).toBe(KEYS[1]?.path);
+  });
+
   it('says why a chosen file cannot be used, and keeps the key it had', async () => {
     const { view } = await page(
       {},
