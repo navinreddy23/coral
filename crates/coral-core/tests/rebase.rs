@@ -353,6 +353,38 @@ fn an_edit_the_user_asked_for_still_stops() {
     repo.git(["rebase", "--abort"]);
 }
 
+/// git writes to stdout as well when it commits a change made at a stop, or puts work aside
+/// with --autostash, and the stop's own words on stderr were dropped whenever stdout had any.
+#[test]
+fn a_stop_after_output_of_its_own_still_says_where_it_stopped() {
+    let repo = stack();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let runner = GitRunner::discover().await.unwrap();
+        let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+        // Work left in the tree: --autostash says "Created autostash" on stdout.
+        std::fs::write(repo.path().join("base.txt"), "changed, not committed\n").unwrap();
+        let mut todo = loc.rebase_todo(&runner, "HEAD~3").await.unwrap();
+        todo.items[0].step = Step::Edit;
+        todo.items[2].step = Step::Edit;
+        let first = loc
+            .rebase_interactive(&runner, "HEAD~3", &todo, &coral_binary())
+            .await
+            .unwrap();
+        assert!(!first.completed);
+        assert!(first.message.contains("Stopped at"), "{:?}", first.message);
+
+        // A change made at the stop: continuing commits it, on stdout, then stops again.
+        std::fs::write(repo.path().join("a.txt"), "a, edited\n").unwrap();
+        repo.git(["add", "a.txt"]);
+        let next = loc.op(&runner, OpAction::Continue).await.unwrap();
+        assert!(!next.completed);
+        assert!(next.message.contains("Stopped at"), "{:?}", next.message);
+        assert!(next.message.contains("commit c"), "{:?}", next.message);
+    });
+    repo.git(["rebase", "--abort"]);
+}
+
 #[test]
 fn continuing_onto_the_next_edit_says_where_it_stopped() {
     let repo = stack();

@@ -906,22 +906,26 @@ impl RepoLocation {
 
     /// The outcome of a run that exited 0, which is not always a finished one: git exits 0 at a
     /// stop it was asked for, an interactive rebase's `edit` or `break`, and says why on
-    /// stderr, where a success's words are not read.
+    /// stderr, where a success's words are not read. Both are kept for a stop, since stdout
+    /// can hold something of its own first: the commit a change made at the last stop became,
+    /// or "Created autostash".
     pub(crate) async fn exited_cleanly(
         &self,
         runner: &GitRunner,
         out: &crate::process::GitOutput,
     ) -> Result<OpOutcome, CoralError> {
-        let outcome = self
-            .op_outcome(runner, as_shown(&String::from_utf8_lossy(&out.stdout)))
-            .await?;
-        if outcome.completed || !outcome.message.is_empty() {
+        let said = as_shown(&String::from_utf8_lossy(&out.stdout));
+        let outcome = self.op_outcome(runner, said).await?;
+        if outcome.completed {
             return Ok(outcome);
         }
-        Ok(OpOutcome {
-            message: as_shown(&String::from_utf8_lossy(&out.stderr)),
-            ..outcome
-        })
+        let why = as_shown(&String::from_utf8_lossy(&out.stderr));
+        let message = [outcome.message.as_str(), why.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok(OpOutcome { message, ..outcome })
     }
 
     /// Conflicts and a real failure both exit non-zero. Only the repository's own state tells

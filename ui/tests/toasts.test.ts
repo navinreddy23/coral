@@ -216,5 +216,16 @@ describe('a stop git explains with commands to type', () => {
     );
     expect(edit.detail).toContain('Stopped at 2e18675 third, as asked');
     expect(edit.detail).not.toContain('git commit --amend');
+
+    // With git's own output first: the commit a change made at the last stop became.
+    const after = outcomeToast(
+      'rebase',
+      'rebase',
+      '[detached HEAD cff7b32] commit b\n 1 file changed, 1 insertion(+)\n' +
+        'Stopped at 2e18675...  third\nYou can amend the commit now, with\n',
+      false,
+      true,
+    );
+    expect(after.detail).toContain('Stopped at 2e18675 third, as asked');
   });
 });
