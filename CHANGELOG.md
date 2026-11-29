@@ -1,5 +1,71 @@
 # Changelog
 
+## 1.9.1
+
+### Changed
+
+- **Every stash on the stack is drawn in the graph**, beside the commit it was taken on, so any
+  of them opens there and its changes can be read. Only the newest was drawn; the older ones sat
+  in the sidebar greyed out, "not in the loaded graph". A stash git can no longer read whole is
+  left out rather than stopping the graph.
+- **LFS locks are read again after each fetch**, yours or the timer's, so a file somebody else
+  locked shows as locked without reopening the repository.
+- **A notice about another tab's repository names it.** A push left running in one tab can fail
+  after another is in front, and the failure waits to be dismissed; it now says which repository
+  it is about whenever the window is showing a different one, the Start page included.
+
+### Fixed
+
+- **What is started in one tab stays in that tab.** An action left running in one tab — a push,
+  a fetch, a checkout — that finished after another was chosen read its repository into the
+  window showing the other one; the steps of something larger, such as taking changes along to
+  another branch (stash, check out, put back), ran their later steps in whichever repository was
+  in front; and a question or a panel left open over another tab, chosen from the keyboard or
+  beside a sheet, deleted, reset or checked out there what had been asked about in the first.
+  Each now finishes where it began, the toast naming its repository, and choosing another tab
+  puts away a question and the panels about the one being left.
+- **Undo no longer refuses over a file git does not track**, such as a scratch note, unless
+  putting the files back would write over it: the commit it lands on has something at the same
+  place, a file where an untracked folder now is or the reverse included.
+- **A pull can be undone straight after it.** In a clone, `origin/HEAD` names `origin/main`, and
+  putting both back failed with git's "cannot lock ref"; it worked only once a later fetch had
+  moved `origin/main` again. A local branch kept as another name for one is passed over too.
+- **Undoing a commit leaves the remote's branches where a fetch during it put them.** A fetch on
+  the timer that landed while a commit was made, or a merge or rebase continued, was undone with
+  it.
+- **A patch that does not apply says it stopped, and why**, rather than "complete" over an empty
+  list, and Continue with nothing staged says so instead of git's hints, on a branch with no
+  commits yet as well.
+- **A refused Continue, Skip or Abort says why.** The message was set and then cleared by the
+  read that followed.
+- **A cherry-pick of a change already on the branch says there is nothing left to record**, with
+  Continue held back, rather than "Nothing is conflicted. Continue when you are ready." The
+  notice says it the same way, without git's commands to type.
+- **An interactive rebase that stops at an `edit` says where it stopped and what comes next**,
+  rather than "Every file is resolved", and the window reloads for it — with work put aside by
+  autostash, and after a change made at the stop before, as well.
+- **During a bisect, a cherry-pick, merge or pull that lands has finished.** It was reported as
+  not completed, and a merge git refused there was shown as stopped rather than failed.
+- **Deleting a submodule after giving it a new URL deletes it.** The URL change left
+  `.gitmodules` unstaged, so the delete emptied the submodule and then refused to remove it.
+- **A submodule update that partly failed says which were updated** and which were not, rather
+  than "update 2 submodules failed" when one of them was; a host nobody has trusted yet is still
+  asked about.
+- **A rebase still runs after Coral is upgraded in place.** The sequence editor was named after
+  the replaced binary, "coral-app (deleted)", until a restart.
+- **A tab after a tab group stays after it** across a restart, rather than moving in front of it.
+- **"Add a remote…" opens the form that adds one**, not the first remote's details.
+- **A new folder's menu and its delete question say folder**, and that everything in it goes.
+- **A diff with no lines says why**: only whitespace changed while ¶ leaves it out, or an empty
+  file was deleted, rather than "No line changes."
+- **The clone form follows a profile's key** when it changes with the Start page open.
+- **The spell-checker leaves the branch name in git's own merge summary alone**, as it does the
+  quoted one: `into rr-two` underlined "rr".
+- **A branch tip right under a root commit starts in a lane of its own**, so an orphan branch
+  and the branch above it no longer read as one line.
+- **`coral --version` and `coral --help` succeed.** They exited 2 and answered `"ok": false`
+  under `--json`, as though they had been typed wrong.
+
 ## 1.9.0
 
 ### Changed
