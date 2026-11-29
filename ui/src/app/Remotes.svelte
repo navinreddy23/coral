@@ -7,7 +7,7 @@
 
   const { remotes, focus, onClose, onChanged }: {
     remotes: RemotesState;
-    /** Which remote to open on, when the panel was reached from one in the sidebar. */
+    /** Which remote to open on, or `null` for the add form: what "Add a remote…" asks for. */
     focus: string | null;
     onClose: () => void;
     /** Called after any edit, so the sidebar and graph can be reloaded. */
@@ -23,14 +23,11 @@
   let pushUrl = $state('');
 
   /**
-   * Opens on the remote the panel was reached from, on the first one otherwise, and on the add
-   * form only when there are none.
+   * Opens on the remote the panel was reached from, and on the add form otherwise: every other
+   * way in is "Add a remote…", which once opened on the first remote's details instead.
    *
-   * Reached from the section header rather than from a remote, it used to open on nothing at
-   * all and show the line meant for a repository with no remotes, beside a list of two.
-   *
-   * Not before the list has been read: it is fetched asynchronously, and an empty list means
-   * something different before the answer arrives. Once after that, not on every change: the
+   * Not before the list has been read: it is fetched asynchronously, and the add form offers
+   * "origin" as the name only when there are none. Once after that, not on every change: the
    * user is driving by then, and reasserting the opening choice would drag them back to it.
    */
   let opened = $state(false);
@@ -38,7 +35,6 @@
     if (opened || !remotes.read) return;
     opened = true;
     if (focus !== null) startEdit(focus);
-    else if (remotes.list[0]) startEdit(remotes.list[0].name);
     else startAdd();
   });
 

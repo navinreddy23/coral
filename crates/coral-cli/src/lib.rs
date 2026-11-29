@@ -669,6 +669,25 @@ fn trusted_host_key(value: &str) -> Result<(String, coral_core::hostkey::Fingerp
 pub async fn run(argv: Vec<OsString>) -> output::Rendered {
     let cli = match Cli::try_parse_from(argv) {
         Ok(c) => c,
+        // clap hands the help and the version back as errors, and they were reported as a
+        // usage mistake: exit 2 and `"ok": false` for `coral --version`.
+        Err(e)
+            if matches!(
+                e.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) =>
+        {
+            let text = e.to_string();
+            return output::Rendered {
+                json: serde_json::json!({
+                    "schema": output::SCHEMA,
+                    "ok": true,
+                    "data": { "text": text },
+                }),
+                text: text.trim_end().to_owned(),
+                code: ExitCode::SUCCESS,
+            };
+        }
         Err(e) => {
             let value = serde_json::json!({
                 "schema": output::SCHEMA,

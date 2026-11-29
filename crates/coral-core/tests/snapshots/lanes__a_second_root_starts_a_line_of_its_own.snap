@@ -2,10 +2,10 @@
 source: crates/coral-core/tests/lanes.rs
 expression: "picture(dag, &[\"a\", \"root-1\", \"b (orphan)\", \"root-2\"])"
 ---
-●  a
+●    a
 │
-●  root-1
+●    root-1
 
-●  b (orphan)
-│
-●  root-2
+  ●  b (orphan)
+  │
+  ●  root-2

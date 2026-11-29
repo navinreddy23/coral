@@ -509,6 +509,161 @@ async fn undoing_a_commit_is_allowed_over_later_edits() {
 }
 
 #[tokio::test]
+async fn a_file_git_does_not_track_does_not_stand_in_the_way_of_an_undo() {
+    // A scratch note nobody added was enough to refuse undoing a merge with "the worktree has
+    // changes", although `reset --hard` never touches a file git does not track.
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let trunk = repo.git(["rev-parse", "--abbrev-ref", "HEAD"]);
+    repo.git(["checkout", "-q", "-b", "side"]);
+    std::fs::write(repo.path().join("a.txt"), "2\n").unwrap();
+    repo.git(["commit", "-qam", "change a on the side"]);
+    repo.git(["checkout", "-q", &trunk]);
+    std::fs::write(repo.path().join("notes.txt"), "my own notes\n").unwrap();
+
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["merge", "-q", "--ff-only", "side"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+
+    loc.restore_refs(&runner, &before, &after, Restore::Worktree, "undo")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "1\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("notes.txt")).unwrap(),
+        "my own notes\n",
+        "the untracked file is left as it was"
+    );
+}
+
+#[tokio::test]
+async fn an_untracked_file_where_the_undo_puts_a_tracked_one_still_refuses() {
+    // `reset --hard` writes over an untracked file that the commit it lands on tracks, and that
+    // file's only copy is on disk.
+    let repo = TestRepo::new()
+        .write("a.txt", "1\n")
+        .write("gone.txt", "tracked\n")
+        .commit("base");
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["rm", "-q", "gone.txt"]);
+    repo.git(["commit", "-qm", "drop gone.txt"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    std::fs::write(repo.path().join("gone.txt"), "written since, by hand\n").unwrap();
+
+    let err = loc
+        .restore_refs(&runner, &before, &after, Restore::Worktree, "undo")
+        .await
+        .unwrap_err();
+
+    assert_eq!(err.code(), "refused");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("gone.txt")).unwrap(),
+        "written since, by hand\n"
+    );
+}
+
+/// Undoes a commit that took `tracked` away, after `make` has put untracked work in its
+/// place, and says whether the undo went ahead.
+async fn undo_over(tracked: &str, make: impl FnOnce(&std::path::Path)) -> (TestRepo, bool) {
+    let repo = TestRepo::new()
+        .write("a.txt", "1\n")
+        .write(tracked, "tracked\n")
+        .commit("base");
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["rm", "-q", "-r", tracked]);
+    repo.git(["commit", "-qm", "take it away"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    make(repo.path());
+
+    let went = loc
+        .restore_refs(&runner, &before, &after, Restore::Worktree, "undo")
+        .await;
+    if let Err(e) = &went {
+        assert_eq!(e.code(), "refused", "{e}");
+    }
+    (repo, went.is_ok())
+}
+
+#[tokio::test]
+async fn an_untracked_folder_where_the_undo_puts_a_file_refuses() {
+    // `reset --hard` writes the file `notes` over the folder, and the files in it are gone.
+    let (repo, went) = undo_over("notes", |root| {
+        std::fs::remove_file(root.join("notes")).ok();
+        std::fs::create_dir(root.join("notes")).unwrap();
+        std::fs::write(root.join("notes/todo.txt"), "mine\n").unwrap();
+    })
+    .await;
+    assert!(!went, "refused");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("notes/todo.txt")).unwrap(),
+        "mine\n"
+    );
+}
+
+#[tokio::test]
+async fn an_untracked_file_where_the_undo_puts_a_folder_refuses() {
+    let (repo, went) = undo_over("docs/guide.md", |root| {
+        std::fs::write(root.join("docs"), "a file of my own\n").unwrap();
+    })
+    .await;
+    assert!(!went, "refused");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("docs")).unwrap(),
+        "a file of my own\n"
+    );
+}
+
+#[tokio::test]
+async fn an_untracked_file_inside_where_the_undo_puts_a_file_refuses() {
+    // An untracked file in a folder whose name the commit gives to a file.
+    let (repo, went) = undo_over("build", |root| {
+        std::fs::create_dir_all(root.join("build/out")).unwrap();
+        std::fs::write(root.join("build/out/app"), "built\n").unwrap();
+    })
+    .await;
+    assert!(!went, "refused");
+    assert!(repo.path().join("build/out/app").is_file());
+}
+
+#[tokio::test]
+async fn on_a_disk_that_ignores_case_a_name_differing_only_in_case_refuses() {
+    let (repo, went) = undo_over("README.md", |root| {
+        std::process::Command::new("git")
+            .args(["config", "core.ignorecase", "true"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        std::fs::write(root.join("README.MD"), "mine\n").unwrap();
+    })
+    .await;
+    assert!(!went, "refused, as git would write README.md over it there");
+    assert!(repo.path().join("README.MD").is_file());
+}
+
+#[tokio::test]
+async fn an_untracked_file_beside_where_the_undo_puts_one_does_not_refuse() {
+    // `notes.txt` is not inside `notes`, nor `notes` inside it.
+    let (repo, went) = undo_over("notes", |root| {
+        std::fs::write(root.join("notes.txt"), "mine\n").unwrap();
+        std::fs::create_dir(root.join("notes-old")).unwrap();
+        std::fs::write(root.join("notes-old/a"), "mine\n").unwrap();
+    })
+    .await;
+    assert!(went, "nothing of mine is in the way");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("notes")).unwrap(),
+        "tracked\n"
+    );
+    assert!(repo.path().join("notes.txt").is_file());
+}
+
+#[tokio::test]
 async fn undoing_a_merge_still_matches_the_files_to_the_commit() {
     // The other half of the same decision. Nothing here may be softened by the change above:
     // a merge leaves files on disk that belong to the merge, and they have to go with it.
@@ -718,4 +873,212 @@ async fn undoes_a_mixed_reset_over_a_commit_that_added_a_file() {
     loc.undo_step(&runner, true).await.unwrap();
     assert_eq!(repo.git(["rev-parse", "HEAD"]), tip);
     assert_eq!(repo.git(["status", "--porcelain"]), "");
+}
+
+/// A fetch on the timer can land while a commit is being made. The commit's entry then carried
+/// the fetch with it, and undoing the commit put the remote's branches back where they were
+/// before it, as though the server had gone backwards.
+#[tokio::test]
+async fn undoing_a_commit_leaves_what_a_fetch_during_it_brought() {
+    let upstream = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let holder = tempfile::tempdir().unwrap();
+    let clone = holder.path().join("clone");
+    upstream.git(["clone", "--quiet", ".", clone.to_str().unwrap()]);
+    let here = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&clone)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let start = here(&["rev-parse", "HEAD"]);
+    let _upstream = upstream.write("b.txt", "theirs\n").commit("theirs");
+    let runner = GitRunner::discover().await.unwrap();
+    let loc = RepoLocation::discover(&runner, &clone).await.unwrap();
+
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    here(&["fetch", "--quiet"]);
+    let fetched = here(&["rev-parse", "origin/main"]);
+    std::fs::write(clone.join("a.txt"), "mine\n").unwrap();
+    here(&[
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-qam",
+        "mine",
+    ]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change(
+        "commit",
+        before.without_remote_tracking(),
+        after.without_remote_tracking(),
+        Restore::KeepChanges,
+    )
+    .unwrap();
+
+    loc.undo_step(&runner, true).await.unwrap();
+    assert_eq!(here(&["rev-parse", "main"]), start, "the commit is undone");
+    assert_eq!(
+        here(&["rev-parse", "origin/main"]),
+        fetched,
+        "and the remote's branch stays where the fetch put it"
+    );
+}
+
+#[tokio::test]
+async fn a_snapshot_without_remote_tracking_keeps_the_rest() {
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    repo.git(["branch", "feature"]);
+    repo.git(["tag", "v1"]);
+    repo.git(["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let (runner, loc) = open(&repo).await;
+
+    let all = loc.snapshot_refs(&runner).await.unwrap();
+    let local = all.clone().without_remote_tracking();
+
+    let names: Vec<&str> = local.refs.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        ["refs/heads/feature", "refs/heads/main", "refs/tags/v1"]
+    );
+    assert_eq!(local.head_branch, all.head_branch);
+    assert_eq!(local.head_oid, all.head_oid);
+}
+
+/// A clone has `refs/remotes/origin/HEAD`, a symbolic ref to `origin/main`. Read through, it
+/// moves whenever `origin/main` does, and putting it back wrote through to `origin/main`.
+#[tokio::test]
+async fn a_pull_can_be_undone_straight_after_it() {
+    let upstream = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let holder = tempfile::tempdir().unwrap();
+    let clone = holder.path().join("clone");
+    upstream.git(["clone", "--quiet", ".", clone.to_str().unwrap()]);
+    let here = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&clone)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    assert_eq!(
+        here(&["symbolic-ref", "refs/remotes/origin/HEAD"]),
+        "refs/remotes/origin/main",
+        "the clone has the symbolic ref this is about"
+    );
+    let start = here(&["rev-parse", "HEAD"]);
+    let _upstream = upstream.write("a.txt", "2\n").commit("pulled");
+    let runner = GitRunner::discover().await.unwrap();
+    let loc = RepoLocation::discover(&runner, &clone).await.unwrap();
+
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    here(&["pull", "--quiet", "--ff-only"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("pull", before, after, Restore::Worktree)
+        .unwrap();
+
+    loc.undo_step(&runner, true).await.unwrap();
+    assert_eq!(here(&["rev-parse", "main"]), start, "the branch is back");
+    assert_eq!(
+        here(&["rev-parse", "origin/main"]),
+        start,
+        "and so is the remote's"
+    );
+    assert_eq!(
+        here(&["symbolic-ref", "refs/remotes/origin/HEAD"]),
+        "refs/remotes/origin/main",
+        "which is still a symbolic ref"
+    );
+}
+
+/// Journals written before snapshots left symbolic refs out still carry `origin/HEAD`.
+#[tokio::test]
+async fn a_pull_journalled_with_the_symbolic_ref_in_it_can_still_be_undone() {
+    let upstream = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let holder = tempfile::tempdir().unwrap();
+    let clone = holder.path().join("clone");
+    upstream.git(["clone", "--quiet", ".", clone.to_str().unwrap()]);
+    let here = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&clone)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let start = here(&["rev-parse", "HEAD"]);
+    let _upstream = upstream.write("a.txt", "2\n").commit("pulled");
+    let runner = GitRunner::discover().await.unwrap();
+    let loc = RepoLocation::discover(&runner, &clone).await.unwrap();
+
+    let mut before = loc.snapshot_refs(&runner).await.unwrap();
+    here(&["pull", "--quiet", "--ff-only"]);
+    let mut after = loc.snapshot_refs(&runner).await.unwrap();
+    for snapshot in [&mut before, &mut after] {
+        let main = snapshot.refs["refs/remotes/origin/main"].clone();
+        snapshot
+            .refs
+            .insert("refs/remotes/origin/HEAD".into(), main);
+    }
+    loc.journal_change("pull", before, after, Restore::Worktree)
+        .unwrap();
+
+    loc.undo_step(&runner, true).await.unwrap();
+    assert_eq!(here(&["rev-parse", "main"]), start);
+    assert_eq!(here(&["rev-parse", "origin/main"]), start);
+}
+
+/// A local symbolic ref, `master` kept as another name for `main`, in a journal written before
+/// snapshots left them out. Read through, it moved with `main`; now it is not in a snapshot at
+/// all, and the undo was refused as though it had moved since.
+#[tokio::test]
+async fn an_old_entry_holding_a_symbolic_branch_can_still_be_undone() {
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let trunk = repo
+        .git(["rev-parse", "--abbrev-ref", "HEAD"])
+        .trim()
+        .to_owned();
+    let alias = if trunk == "master" { "main" } else { "master" };
+    repo.git([
+        "symbolic-ref",
+        &format!("refs/heads/{alias}"),
+        &format!("refs/heads/{trunk}"),
+    ]);
+    let (runner, loc) = open(&repo).await;
+    let start = repo.git(["rev-parse", "HEAD"]).trim().to_owned();
+
+    let mut before = loc.snapshot_refs(&runner).await.unwrap();
+    let repo = repo.write("a.txt", "2\n").commit("second");
+    let mut after = loc.snapshot_refs(&runner).await.unwrap();
+    for snapshot in [&mut before, &mut after] {
+        let at = snapshot.refs[&format!("refs/heads/{trunk}")].clone();
+        snapshot.refs.insert(format!("refs/heads/{alias}"), at);
+    }
+    loc.journal_change("commit", before, after, Restore::KeepChanges)
+        .unwrap();
+
+    loc.undo_step(&runner, true).await.unwrap();
+    assert_eq!(repo.git(["rev-parse", "HEAD"]).trim(), start);
+    assert_eq!(
+        repo.git(["symbolic-ref", &format!("refs/heads/{alias}")])
+            .trim(),
+        format!("refs/heads/{trunk}"),
+        "and the alias is still an alias"
+    );
 }

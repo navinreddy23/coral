@@ -5,9 +5,9 @@ import type { LfsLock } from '../ipc/types';
 /**
  * Files locked on the repository's LFS server.
  *
- * Read when a repository opens and after every lock or unlock, not on every refresh: the list
- * lives on a server, and the working copy changing says nothing about it. A repository that
- * keeps nothing in LFS is never asked about at all.
+ * Read when a repository opens, after each fetch, and after every lock or unlock, not on every
+ * refresh: the list lives on a server, and the working copy changing says nothing about it. A
+ * repository that keeps nothing in LFS is never asked about at all.
  */
 export class LfsState {
   /** The locks, or null for a repository with nothing in LFS or not read yet. */

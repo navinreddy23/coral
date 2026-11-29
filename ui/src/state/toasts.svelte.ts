@@ -7,6 +7,11 @@ export interface Toast {
   title: string;
   /** git's own words, when there are any. Shown under the title. */
   detail: string;
+  /**
+   * The repository it is about, or null for one about the window itself. A push left running
+   * in one tab can fail after another is in front, and a warning waits to be dismissed.
+   */
+  repo: string | null;
 }
 
 /** How long each kind stays before dismissing itself, in milliseconds. */
@@ -32,9 +37,9 @@ export class ToastsState {
   /** How many are shown at once. Older ones fall off the top rather than filling the window. */
   static readonly MAX = 5;
 
-  push(kind: ToastKind, title: string, detail = ''): number {
+  push(kind: ToastKind, title: string, detail = '', repo: string | null = null): number {
     const id = this.#next++;
-    this.items = [...this.items, { id, kind, title, detail }].slice(-ToastsState.MAX);
+    this.items = [...this.items, { id, kind, title, detail, repo }].slice(-ToastsState.MAX);
 
     const life = LIFETIME[kind];
     if (life > 0) {
@@ -73,8 +78,16 @@ export function describe(
   what: string,
   message: string,
   conflicted: boolean,
+  /** It stopped with nothing conflicted: a patch that did not apply, a rebase at an `edit`. */
+  stopped = false,
 ): { kind: ToastKind; title: string; detail: string } {
   const text = message.trim();
+  if (stopped && !conflicted) {
+    // Called complete, in green, over git's error, for a patch that had not applied at all.
+    // Here git's error lines are the reason, so only the hints go, and a stop git explains
+    // with commands to type is said the way the merge tool beside it says it.
+    return { kind: 'warn', title: `${what} stopped`, detail: withoutHints(plainly(text)) };
+  }
   if (conflicted) {
     // A push that comes back rejected has not conflicted with anything: the branch moved on
     // the remote while this one was being written, and the answer is to fetch, not to resolve.
@@ -107,6 +120,7 @@ export function outcomeToast(
   what: string,
   message: string,
   conflicted: boolean,
+  stopped = false,
 ): { kind: ToastKind; title: string; detail: string } {
   if (action === 'undo' || action === 'redo') {
     return { kind: 'ok', title: what, detail: '' };
@@ -116,7 +130,16 @@ export function outcomeToast(
   if (action === 'bisectMark' && message !== '') {
     return { kind: 'ok', title: message, detail: '' };
   }
-  return describe(what, message, conflicted);
+  return describe(what, message, conflicted, stopped);
+}
+
+/** git's account without the lines that tell somebody at a terminal which command to type. */
+export function withoutHints(text: string): string {
+  return text
+    .split('\n')
+    .filter((line) => !/^\s*hint:/iu.test(line))
+    .join('\n')
+    .trim();
 }
 
 /**
@@ -134,4 +157,39 @@ function whatIsLeftToSay(text: string): string {
     .filter((line) => !/^\s*(?:error|hint|fatal):/iu.test(line))
     .join('\n')
     .trim();
+}
+
+/**
+ * A cherry-pick or revert whose change is already here ends up with nothing to record.
+ *
+ * git answers that with two commands to type — `git commit --allow-empty` to keep an empty
+ * commit, or `--skip` to move on. This window has a button for the second, a button for
+ * abandoning the whole thing, and no terminal in the way, so the advice names the one thing
+ * the reader cannot do here and hides the two they can.
+ */
+export function plainly(message: string): string {
+  if (/is now empty/iu.test(message)) {
+    return (
+      'There is nothing left to record: this change is already here. Skip commit moves past ' +
+      'it, and Abort undoes the whole thing.'
+    );
+  }
+  // A rebase at an `edit` the user asked for, where git's advice is two commands to type.
+  const edit = /Stopped at ([0-9a-f]{4,})\.{3}\s+([^\n]*)\n\s*You can amend the commit now/u.exec(
+    message,
+  );
+  if (edit !== null) {
+    const [, oid = '', summary = ''] = edit;
+    return (
+      `Stopped at ${oid} ${summary.trim()}, as asked, so it can be changed. Commit with ` +
+      '\u201cAmend the previous commit\u201d ticked to change it, or commit after it to add to ' +
+      'it, then Continue.'
+    );
+  }
+  return message;
+}
+
+/** True when the stop is one that continuing cannot answer. */
+export function emptied(message: string): boolean {
+  return /is now empty/iu.test(message);
 }

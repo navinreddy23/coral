@@ -95,6 +95,26 @@ async fn an_unknown_subcommand_is_a_usage_error() {
     assert_eq!(out.json["schema"], 1);
 }
 
+/// Asking for the version or the help is not a mistake. Both came back as a usage error, exit
+/// 2 and `"ok": false`, so a script checking `coral --version` took it for a failure.
+#[tokio::test]
+async fn version_and_help_flags_succeed() {
+    use std::process::ExitCode;
+    let version = coral_cli::run(argv(&["--version"])).await;
+    assert_eq!(version.code, ExitCode::SUCCESS);
+    assert!(
+        version.text.contains(env!("CARGO_PKG_VERSION")),
+        "{}",
+        version.text
+    );
+    assert_eq!(version.json["ok"], true);
+
+    let help = coral_cli::run(argv(&["--help"])).await;
+    assert_eq!(help.code, ExitCode::SUCCESS);
+    assert!(help.text.contains("Usage"), "{}", help.text);
+    assert_eq!(help.json["ok"], true);
+}
+
 /// The exit code is as much a part of the contract as the JSON, and the kernel scenarios in
 /// tests/kernel branch on it.
 #[tokio::test]

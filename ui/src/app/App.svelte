@@ -587,8 +587,8 @@
   /**
    * Git LFS: whether the program is here at all, and the locks of the repository open.
    *
-   * Locks are read when a repository opens, and only for one that keeps something in LFS;
-   * see `LfsState`.
+   * Locks are read when a repository opens and after each fetch, and only for one that keeps
+   * something in LFS; see `LfsState`.
    */
   const lfs = new LfsState();
   let lfsInstalled = $state(false);
@@ -1110,14 +1110,45 @@
    */
   let journal = $state<JournalView>({ undo: null, redo: null });
 
+  /**
+   * Whether `path` is still the repository in front. Asked after every wait in a reload: one
+   * that answered after another tab was chosen put the first repository's branches, graph or
+   * undo under the second tab's name, and what was done to them next went to the second.
+   */
+  function inFront(path: string | undefined): boolean {
+    return path !== undefined && info?.path === path;
+  }
+
   async function readJournal(path: string) {
+    let read: typeof journal;
     try {
-      journal = await repoJournal(path);
+      read = await repoJournal(path);
     } catch {
       // A repository that cannot be read has no journal to offer; the buttons stay off rather
       // than the window carrying an error nobody asked about.
-      journal = { undo: null, redo: null };
+      read = { undo: null, redo: null };
     }
+    if (inFront(path)) journal = read;
+  }
+
+  /**
+   * An interactive rebase that stopped: the merge tool takes it from here, told why.
+   *
+   * Told before the walk, which takes seconds on a large repository, so the tool does not say
+   * "Every file is resolved" until it ends; and only while the rebase's tab is in front.
+   */
+  async function rebaseStopped(message: string, conflicted: boolean) {
+    const path = rebase.path;
+    if (info?.path !== path) {
+      // Another tab in front: said, and named, as an action that stopped there is.
+      const said = outcomeToast('rebase', 'rebase', message, conflicted, true);
+      toasts.push(said.kind, said.title, said.detail, path);
+      return;
+    }
+    await merge.load(path);
+    if (info?.path !== path) return;
+    merge.stoppedBy(message, conflicted);
+    await reloadAll();
   }
 
   /** Reloads everything after an operation finished, since it may have moved any of it. */
@@ -1129,6 +1160,7 @@
     actions.clear();
     const path = info.path;
     await Promise.all([worktree.load(path), merge.load(path), bisect.load(path)]);
+    if (!inFront(path)) return;
     // The walk first, then the refs and stashes that are placed on it, which is the order the
     // watcher and the transfer path both take and for the same reason: a ref carries the row
     // it sits on, and an operation that records a commit renumbers every row under it. Loaded
@@ -1137,6 +1169,7 @@
     // else's commit, and it stayed wrong until something else happened to reload them.
     graph.forget();
     await graph.open(path);
+    if (!inFront(path)) return;
     await Promise.all([refs.load(path), stashes.load(path), worktrees.load(path)]);
     void readJournal(path);
     // The session re-checks every tab's directory whenever it is read, so this is what takes
@@ -1520,7 +1553,19 @@
 
   /** Every ref and where it points, as one string, to tell whether an action moved anything. */
   function refSignature(): string {
-    return refs.all.map((r) => `${r.name}@${r.target}`).join('\u0000');
+    // The stash stack too: the graph draws all of it, and it is a reflog, so dropping a stash
+    // below the top moves no ref and left the dropped one drawn.
+    const stack = stashes.list.map((s) => `stash@${s.oid}`);
+    return [...refs.all.map((r) => `${r.name}@${r.target}`), ...stack].join('\u0000');
+  }
+
+  /**
+   * A failure titled with the name the engine gave the operation, so it reads as the
+   * counterpart of the success it would have been — "tag v1.0 failed" against "tag v1.0
+   * complete". Only one that belongs to no named operation says nothing in particular.
+   */
+  function failedTitle(what: string | null): string {
+    return what === null ? 'Something went wrong' : `${what} failed`;
   }
 
   /**
@@ -1533,9 +1578,11 @@
    */
   async function afterFailure(path: string, before: string) {
     await Promise.all([refs.load(path), worktree.load(path)]);
+    if (!inFront(path)) return;
     if (refSignature() !== before) {
       graph.forget();
       await graph.open(path);
+      if (!inFront(path)) return;
       await Promise.all([refs.load(path), stashes.load(path)]);
     }
     void readJournal(path);
@@ -1555,54 +1602,78 @@
    *
    * Refs and status always, the graph only when a ref actually moved: rewalking 1.4M commits
    * after a stash that touched no ref would freeze the window for five seconds for nothing.
+   *
+   * `at` is the repository a step of something larger belongs to. A chain — stash, check out,
+   * put back — took each step's repository from whichever tab was in front as it started, and
+   * another tab chosen meanwhile had the rest of the chain run in it. Every read after an await
+   * asks again whether that repository is still the one in front.
    */
-  async function act(action: Action): Promise<boolean> {
-    if (!info) return false;
-    const path = info.path;
+  async function act(action: Action, at: string | null = null): Promise<boolean> {
+    const path = at ?? info?.path;
+    if (path === undefined) return false;
     const before = refSignature();
     failure = null;
     const outcome = await actions.run(path, action);
+    // Another tab came to the front while this ran. Its toast says how it went and names the
+    // repository; the rest is left alone. Reading this repository again put its branches and
+    // files into the window showing the other one, and a follow-up offered here — merge or
+    // rebase after a pull that diverged — ran in whichever repository was showing.
+    const here = () => info?.path === path;
+    const away = !here();
+    if (away) {
+      // The status line names no repository, so the toast, which does, carries it alone.
+      const report = actions.report;
+      actions.clear();
+      if (!outcome && report) toasts.push('error', failedTitle(report.what), report.text, path);
+      if (!outcome) return false;
+    }
     if (!outcome) {
       failure = actions.report?.text ?? null;
       // A pull that cannot fast-forward is not a failure, it is a question. Answering it with
       // git's own four lines of hints, in a toast, was the worst of both.
       if (action.kind === 'pull' && action.mode === 'ffOnly' && hasDiverged(actions.report?.text)) {
-        await offerToIntegrate(action);
+        await offerToIntegrate(action, path);
         return false;
       }
       if (action.kind === 'pull' && action.autostash !== true) {
         const files = inTheWay(actions.report?.text);
-        if (files !== null) return offerToStashAround(action, files);
-        if (refusedToRebase(actions.report?.text)) return offerToStashAround(action, null);
+        if (files !== null) return offerToStashAround(action, files, path);
+        if (refusedToRebase(actions.report?.text)) return offerToStashAround(action, null, path);
       }
       if (action.kind === 'checkout' || (action.kind === 'branchCreate' && action.checkout)) {
         const files = inTheWay(actions.report?.text);
-        if (files !== null) return offerToCarry(action, files);
+        if (files !== null) return offerToCarry(action, files, path);
       }
       // `actions` keeps the message for the status line; the toast is what carries it to
       // someone who is not looking at the bottom of the window.
-      //
-      // Titled with the name the engine gave the operation, so it reads as the counterpart of
-      // the success it would have been — "tag v1.0 failed" against "tag v1.0 complete". Only a
-      // failure that belongs to no named operation falls back to saying nothing in particular.
       if (actions.report) {
-        const what = actions.report.what;
-        const title = what === null ? 'Something went wrong' : `${what} failed`;
-        toasts.push('error', title, actions.report.text);
+        toasts.push('error', failedTitle(actions.report.what), actions.report.text, path);
       }
       await afterFailure(path, before);
       return false;
     }
 
-    // The user's own fetch is as fresh as one on the timer, so the timer counts from it.
-    if (action.kind === 'fetch' || action.kind === 'pull') autoFetch.fetched(path);
+    // The user's own fetch is as fresh as one on the timer, so the timer counts from it. The
+    // locks live on the server too, and a fetch is when the window asks it what is new.
+    if (action.kind === 'fetch' || action.kind === 'pull') {
+      autoFetch.fetched(path);
+      if (info?.path === path) void lfs.load(path);
+    }
 
-    const said = outcomeToast(action.kind, outcome.what, outcome.message, outcome.conflicted);
-    const announced = toasts.push(said.kind, said.title, said.detail);
+    const said = outcomeToast(
+      action.kind,
+      outcome.what,
+      outcome.message,
+      outcome.conflicted,
+      outcome.stopped,
+    );
+    const announced = toasts.push(said.kind, said.title, said.detail, path);
     // An operation that stopped on conflicts says so until it is dismissed, which is right for
     // a failure nobody was watching and wrong once the window itself has settled it: the notice
     // sat in the corner through resolving that merge, committing it and everything after.
-    if (outcome.conflicted) stoppedToast = announced;
+    // Only for the tab in front: its dismissal follows this tab's merge state.
+    if (away) return true;
+    if (outcome.conflicted || outcome.stopped) stoppedToast = announced;
 
     // Not for a deletion. A refused delete is refused because the remote will not part with
     // that branch — it is protected, or it is the default one — and neither pulling it nor
@@ -1614,7 +1685,8 @@
       !action.delete &&
       wasRejected(outcome.message)
     ) {
-      await offerToForce(action, outcome.message, announced);
+      await offerToForce(action, outcome.message, announced, path);
+      if (!here()) return true;
     }
 
     // Stashes always, not only when a ref moved. The stack is a reflog rather than a ref, so
@@ -1628,15 +1700,22 @@
       bisect.load(path),
       stashes.load(path),
     ]);
+    if (!here()) return true;
+    if (outcome.stopped) merge.stoppedBy(outcome.message, outcome.conflicted);
     // A working tree added or removed moves no ref, so nothing below reloads the list, and the
     // watcher does not see it either: a new working tree from a commit's menu was in git and
     // nowhere in the window until something else happened to read the list again.
     if (action.kind === 'worktreeAdd' || action.kind === 'worktreeRemove') {
       await worktrees.load(path);
+      if (!here()) return true;
     }
     const after = refSignature();
     // Fetching more of a shallow clone's history moves no ref and makes the walk longer.
-    if (action.kind === 'deepen') info = await open(path).catch(() => info);
+    if (action.kind === 'deepen') {
+      const opened = await open(path).catch(() => null);
+      if (!here()) return true;
+      if (opened) info = opened;
+    }
     if (before !== after || action.kind === 'deepen') {
       // `forget` first, as the scope rewalk does and for the same reason: a ref moved, so the
       // rows on screen are a different set of commits rather than a stale copy of this one.
@@ -1646,6 +1725,7 @@
       // — and the only way anyone found to see the new commits was to close the tab.
       graph.forget();
       await graph.open(path);
+      if (!here()) return true;
       // Again, after the walk. The row a ref carries belongs to the walk it was read from,
       // and an action that moves a ref usually changes the shape of the walk as well — a
       // fetch that brings one commit in shifts every row below it by one. Read before the
@@ -1663,7 +1743,9 @@
     // A checkout moves HEAD, and leaving the view where it was is the commonest way to end up
     // reading the branch that was just left.
     if (action.kind === 'checkout') {
-      info = await open(path).catch(() => info);
+      const opened = await open(path).catch(() => null);
+      if (!here()) return true;
+      if (opened) info = opened;
       await focusHead();
     }
     return true;
@@ -1720,9 +1802,9 @@
    * and the two things that can actually be done from here are already on this button's own
    * caret. This is the same courtesy a refused push has always had.
    */
-  async function offerToIntegrate(action: Extract<Action, { kind: 'pull' }>) {
+  async function offerToIntegrate(action: Extract<Action, { kind: 'pull' }>, at: string) {
     const branch = headName ?? 'This branch';
-    const merged = info !== null ? await unpushedMerges(info.path).catch(() => false) : false;
+    const merged = await unpushedMerges(at).catch(() => false);
     const { choice } = await ask({
       title: `${branch} and the remote have both moved`,
       detail:
@@ -1739,8 +1821,8 @@
         { id: 'rebase', label: 'Pull, rebasing' },
       ],
     });
-    if (choice === 'merge') await act({ ...action, mode: 'merge' });
-    else if (choice === 'rebase') await act({ ...action, mode: 'rebase' });
+    if (choice === 'merge') await act({ ...action, mode: 'merge' }, at);
+    else if (choice === 'rebase') await act({ ...action, mode: 'rebase' }, at);
   }
 
   /**
@@ -1752,6 +1834,7 @@
   async function offerToStashAround(
     action: Extract<Action, { kind: 'pull' }>,
     files: string[] | null,
+    at: string,
   ): Promise<boolean> {
     // null is a rebase, which git refuses over any uncommitted work and names no file for.
     const named = files === null ? null : files.length === 1 ? files[0] : `${files.length} files`;
@@ -1770,7 +1853,7 @@
       initial: '',
       choices: [{ id: 'stash', label: 'Stash, pull and put back', primary: true }],
     });
-    return choice === 'stash' ? act({ ...action, autostash: true }) : false;
+    return choice === 'stash' ? act({ ...action, autostash: true }, at) : false;
   }
 
   /**
@@ -1783,6 +1866,7 @@
   async function offerToCarry(
     action: Extract<Action, { kind: 'checkout' } | { kind: 'branchCreate' }>,
     files: string[],
+    at: string,
   ): Promise<boolean> {
     const target = action.kind === 'checkout' ? action.rev : action.name;
     const named = files.length === 1 ? files[0] : `${files.length} files`;
@@ -1802,15 +1886,15 @@
       ],
     });
     if (choice !== 'carry' && choice !== 'leave') return false;
-    if (!(await act({ kind: 'stashPush', message: `before checking out ${target}` }))) return false;
-    if (!(await act(action))) {
+    if (!(await act({ kind: 'stashPush', message: `before checking out ${target}` }, at))) return false;
+    if (!(await act(action, at))) {
       // Back where they were, on the branch they were made on, rather than left in a stash
       // nobody asked for.
-      await act({ kind: 'stashApply', index: 0, pop: true });
+      await act({ kind: 'stashApply', index: 0, pop: true }, at);
       return false;
     }
     if (choice === 'leave') return true;
-    return act({ kind: 'stashApply', index: 0, pop: true });
+    return act({ kind: 'stashApply', index: 0, pop: true }, at);
   }
 
   function wasRejected(message: string): boolean {
@@ -1832,6 +1916,7 @@
     action: Extract<Action, { kind: 'push' }>,
     message: string,
     notice: number,
+    at: string,
   ) {
     // A tag is not a branch, and neither the explanation nor the way out is the same. Pulling
     // brings a branch's missing commits in; it does nothing whatever about a tag the remote
@@ -1842,7 +1927,7 @@
     // so with a merge here the pull that keeps it leads. A failure reads as no merge, which
     // is the offer this made before it asked.
     const merged =
-      !tag && info !== null ? await unpushedMerges(info.path).catch(() => false) : false;
+      !tag && (await unpushedMerges(at).catch(() => false));
     const pulls = [
       { id: 'rebase', label: 'Pull and rebase', primary: !merged },
       { id: 'merge', label: 'Pull and merge', primary: merged },
@@ -1869,10 +1954,10 @@
         : [...(merged ? pulls.reverse() : pulls), { id: 'force', label: 'Force push' }],
     });
     if (choice === 'rebase' || choice === 'merge') {
-      if (await act({ kind: 'pull', remote: action.remote, mode: choice })) toasts.dismiss(notice);
+      if (await act({ kind: 'pull', remote: action.remote, mode: choice }, at)) toasts.dismiss(notice);
       return;
     }
-    if (choice === 'force' && (await act({ ...action, forceWithLease: true }))) {
+    if (choice === 'force' && (await act({ ...action, forceWithLease: true }, at))) {
       toasts.dismiss(notice);
     }
   }
@@ -1990,7 +2075,10 @@
     const head = headName ?? 'HEAD';
     const current = ref.short === headName;
     const busy = actions.busy || worktree.busy;
+    const repo = info?.path;
     const where = ref.kind.kind === 'stash' ? 'diverged' : await standingOf(ref.short);
+    // Its items act on the tab in front, and one chosen during the wait is not this ref's.
+    if (!inFront(repo)) return;
     const items: MenuItem[] = [];
 
     if (ref.row !== null) {
@@ -2504,14 +2592,15 @@
   }
 
   async function goTo(ref: PlacedRef) {
+    const at = info?.path ?? null;
     const name = withoutRemote(ref.short);
     if (ref.kind.kind !== 'remote_branch' || name === '') {
-      await act({ kind: 'checkout', rev: ref.short });
+      await act({ kind: 'checkout', rev: ref.short }, at);
       return;
     }
     const local = refs.groups.local.find((r) => r.short === name);
     if (!local || local.target === ref.target) {
-      await act({ kind: 'checkout', rev: name });
+      await act({ kind: 'checkout', rev: name }, at);
       return;
     }
 
@@ -2532,17 +2621,20 @@
     // The reset only ever runs on a branch the checkout confirmed we are on. Ordering it the
     // other way, or running it regardless, resets whatever HEAD was left on when the checkout
     // failed — which is the one outcome nobody asked for.
-    if (!(await act({ kind: 'checkout', rev: name })) || choice !== 'reset') return;
-    await act({ kind: 'reset', rev: ref.short, mode: 'hard' });
+    if (!(await act({ kind: 'checkout', rev: name }, at)) || choice !== 'reset') return;
+    await act({ kind: 'reset', rev: ref.short, mode: 'hard' }, at);
   }
 
   /** How the local branch and its remote differ, in the words the reset dialog needs. */
   async function deleteBranch(name: string) {
+    const at = info?.path;
     // Coral deletes with `-D`, so git's own refusal never arrives and this question is the
     // only thing between a misclick and an orphaned commit. It said the same alarming
     // sentence either way, which is wrong twice over: a branch this one already contains
     // loses nothing at all, and a warning that always fires is one nobody reads.
     const where = await standingOf(name);
+    // The question belongs to the tab it was asked about; one chosen meanwhile is not it.
+    if (!inFront(at)) return;
     const contained = where === 'behind' || where === 'same';
     const { choice } = await ask({
       title: `Delete ${name}?`,
@@ -2558,7 +2650,7 @@
       choices: [{ id: 'delete', label: `Delete ${name}`, danger: true }],
     });
     if (choice !== 'delete') return;
-    await act({ kind: 'branchDelete', name, force: true });
+    await act({ kind: 'branchDelete', name, force: true }, at);
   }
 
   async function deleteTag(name: string) {
@@ -2775,7 +2867,10 @@
     const branch = headName ?? 'HEAD';
     const summary = visibleMeta.get(row)?.summary ?? '';
     const at = { x: event.clientX, y: event.clientY };
+    const repo = info?.path;
     const where = await standingOf(oid);
+    // Its items act on the tab in front, and one chosen during the wait is not this commit's.
+    if (!inFront(repo)) return;
     // A rewrite replays the branch from this commit up, so it has to be on the branch. The
     // engine refuses one that is not, but only after a new message has been typed for it.
     const offBranch = where === 'same' || where === 'behind' ? null : `not on ${branch}`;
@@ -3788,11 +3883,12 @@
   }
 
   async function pruneRemote(remote: string) {
+    const path = info?.path ?? null;
     if (await remotes.edit({ kind: 'prune', name: remote })) {
-      toasts.push('ok', `Pruned ${remote}`);
+      toasts.push('ok', `Pruned ${remote}`, '', path);
       if (info) await refs.load(info.path);
     } else {
-      toasts.push('error', `Could not prune ${remote}`, remotes.error ?? '');
+      toasts.push('error', `Could not prune ${remote}`, remotes.error ?? '', path);
     }
   }
 
@@ -3978,12 +4074,13 @@
 
   /** Runs one LFS step and says how it went; tracking also changes `.gitattributes`. */
   async function lfsStep(step: Promise<string | null>, done: string) {
+    const path = info?.path ?? null;
     const refused = await step;
     if (refused !== null) {
-      toasts.push('error', 'Git LFS refused', refused);
+      toasts.push('error', 'Git LFS refused', refused, path);
       return;
     }
-    toasts.push('ok', done);
+    toasts.push('ok', done, '', path);
     if (info) await worktree.load(info.path);
   }
 
@@ -4004,12 +4101,13 @@
   /** A file in a commit's list: copy its path, or stop tracking it at the checked-out commit. */
   /** Runs one of the user's own actions and says how it went. */
   async function runAction(action: CustomAction, context: ActionContext) {
+    const path = info?.path ?? null;
     const ran = await tools.run(action.id, context);
     if (typeof ran === 'string') {
-      toasts.push('error', `Could not run ${action.name}`, ran);
+      toasts.push('error', `Could not run ${action.name}`, ran, path);
       return;
     }
-    toasts.push(ran.success ? 'ok' : 'error', ran.success ? `${action.name} finished` : `${action.name} failed`, ran.output);
+    toasts.push(ran.success ? 'ok' : 'error', ran.success ? `${action.name} finished` : `${action.name} failed`, ran.output, path);
   }
 
   /** A "Run" submenu of the actions about one kind of thing, or nothing when there are none. */
@@ -4145,6 +4243,8 @@
     // A new file can be put in LFS before its first commit, which is the best time to; only a
     // file the repository already has can be locked.
     const lfsPart = await lfsItems(entry.path, entry.worktree !== 'untracked');
+    // git lists a directory nobody has added as one entry, `build/`, rather than its files.
+    const thing = entry.path.endsWith('/') ? 'folder' : 'file';
     const items: MenuItem[] = [
       {
         kind: 'item',
@@ -4173,7 +4273,7 @@
       { kind: 'separator' },
       {
         kind: 'item',
-        label: 'Stash this file',
+        label: `Stash this ${thing}`,
         // git finds a file to stash by its name on disk or in the index, and a staged deletion
         // is in neither: it refuses with a message about pathspecs that says nothing useful.
         // Nor can anything be stashed before the first commit, as the toolbar already says.
@@ -4254,7 +4354,7 @@
           ]),
       {
         kind: 'item',
-        label: 'Delete the file',
+        label: `Delete the ${thing}`,
         disabled: busy,
         danger: true,
         run: () => void confirmDelete(entry),
@@ -4340,13 +4440,18 @@
     // commit still having it is not true of one: staging a new file and then deleting it was
     // reassured about a copy that does not exist.
     const inACommit = !untracked && entry.index !== 'added';
+    // Only a folder git has never seen is listed as one entry, so it is never in a commit.
+    const folder = entry.path.endsWith('/');
     const { choice } = await ask({
       title: `Delete ${entry.path}?`,
-      detail: inACommit
-        ? 'The file is removed from the working tree and its deletion staged. Committing that ' +
-          'makes it permanent; until then the last commit still has it.'
-        : 'The file is removed from the working tree. It is in no commit, so there is nothing ' +
-          'to bring it back from.',
+      detail: folder
+        ? 'The folder and everything in it are removed from the working tree. None of it is in ' +
+          'any commit, so there is nothing to bring it back from.'
+        : inACommit
+          ? 'The file is removed from the working tree and its deletion staged. Committing ' +
+            'that makes it permanent; until then the last commit still has it.'
+          : 'The file is removed from the working tree. It is in no commit, so there is ' +
+            'nothing to bring it back from.',
       asksText: false,
       placeholder: '',
       initial: '',
@@ -4715,15 +4820,18 @@
    * a transfer, and which way round it is decides whether that is a push or a pull.
    */
   async function dropRef(source: string, target: string) {
+    const at = info?.path ?? null;
+    // Read before the question: after it, another tab may be the one in front.
+    const head = headName;
     // The same pair of names in the opposite order, which is the whole of the gesture.
     const sameBranch = withoutRemote(source) === withoutRemote(target);
     if (sameBranch && !isRemoteRef(source) && isRemoteRef(target)) {
-      await act({ kind: 'push', remote: null, setUpstream: true, refspec: null, tags: false, forceWithLease: false, delete: false });
+      await act({ kind: 'push', remote: null, setUpstream: true, refspec: null, tags: false, forceWithLease: false, delete: false }, at);
       return;
     }
     if (sameBranch && isRemoteRef(source) && !isRemoteRef(target)) {
-      if (target !== headName) await act({ kind: 'checkout', rev: target });
-      await act({ kind: 'pull', remote: null, mode: 'ffOnly' });
+      if (target !== head && !(await act({ kind: 'checkout', rev: target }, at))) return;
+      await act({ kind: 'pull', remote: null, mode: 'ffOnly' }, at);
       return;
     }
 
@@ -4740,7 +4848,7 @@
     const { choice } = await ask({
       title: `Bring ${source} into ${target}?`,
       detail:
-        target === headName
+        target === head
           ? ''
           : `${target} will be checked out first, since that is the branch the work lands on.`,
       asksText: false,
@@ -4753,9 +4861,11 @@
       proposing = source;
       return;
     }
-    if (target !== headName) await act({ kind: 'checkout', rev: target });
-    if (choice === 'rebase') await act({ kind: 'rebase', onto: source });
-    else await act({ kind: 'merge', rev: source, mode: 'auto' });
+    // Only onto the branch the checkout confirmed: merged into whatever HEAD was left on when
+    // it failed is the very thing checking it out first is for.
+    if (target !== head && !(await act({ kind: 'checkout', rev: target }, at))) return;
+    if (choice === 'rebase') await act({ kind: 'rebase', onto: source }, at);
+    else await act({ kind: 'merge', rev: source, mode: 'auto' }, at);
   }
 
   /** The toolbar's seven buttons, each the commonest form of its action. */
@@ -5249,10 +5359,31 @@
     // What the tab is showing, which is the submodule when one is open inside it.
     const path = tabs.workingPath;
     if (path && path !== loadedPath) {
+      if (loadedPath !== '') untrack(leaveTheRepository);
       loadedPath = path;
       void load(path);
     }
   });
+
+  /**
+   * Puts away what was open about the repository being left: a question, and the panels
+   * about it. Each acts on whichever repository is in front when it is answered, so one left
+   * up over another tab — chosen from the keyboard under a question, or with the mouse beside
+   * a sheet — went on to delete, reset or check out there what had been asked about here.
+   */
+  function leaveTheRepository() {
+    question?.answer(null, '');
+    menu = null;
+    showRemotes = null;
+    showSubmodule = null;
+    showNewSubmodule = false;
+    showRecover = false;
+    showHostAccount = false;
+    cleanup = null;
+    reviewing = null;
+    proposing = null;
+    rebase.close();
+  }
 
   /**
    * Keeps the settings page on the repository the tab strip is showing.
@@ -5331,6 +5462,7 @@
 
     if (change.index || change.worktree) {
       await worktree.load(path);
+      if (!inFront(path)) return;
       // A submodule cloned or emptied from a terminal, or a `.gitmodules` edited by hand, is a
       // change to the files and moves no ref; without this the window went on saying a
       // submodule had no working copy after one had been made.
@@ -5338,17 +5470,22 @@
       // The diff on screen is of a file in that working tree, and a diff of what a file used
       // to say is worse than no diff at all.
       await reloadDiff(path);
+      if (!inFront(path)) return;
     }
     if (change.ops) await Promise.all([merge.load(path), bisect.load(path)]);
     if (!change.refs && !change.graph) return;
+    if (!inFront(path)) return;
 
-    info = await open(path).catch(() => info);
+    const opened = await open(path).catch(() => null);
+    if (!inFront(path)) return;
+    if (opened) info = opened;
     // Before the walk, and awaited, unlike on open. A ref change is how a soloed branch stops
     // existing — deleted from a terminal, or by another client — and the engine walks by the
     // name it was given. Reading the scope is what prunes a name the repository no longer has,
     // so doing it after the walk left an empty graph under a banner naming a branch that had
     // just been deleted, with the walk already done against the dead name.
     if (change.refs) await scope.load(path);
+    if (!inFront(path)) return;
     // The walk first, then the things that are placed on it. Refs and stashes are resolved to
     // the row they sit on by the graph store, so loading them against the previous walk left
     // anything new — a stash above all, whose commit no branch reaches — with no row and a row
@@ -5358,9 +5495,11 @@
       // As above: a ref that moved outside the window means the rows mean something else.
       graph.forget();
       await graph.open(path);
+      if (!inFront(path)) return;
     }
     await refs.load(path);
     await stashes.load(path);
+    if (!inFront(path)) return;
     // A working tree is added and removed under .git, so the watcher is what notices one
     // appearing or going away.
     void worktrees.load(path);
@@ -5391,7 +5530,10 @@
     if (transfer.running.some((t) => t.key === path)) return;
     try {
       const done = await actions.quietly(path, { kind: 'fetch', remote: null, background: true });
-      if (done !== null) autoFetch.settled(null);
+      if (done !== null) {
+        autoFetch.settled(null);
+        if (info?.path === path) void lfs.load(path);
+      }
     } catch (e) {
       // Stopped from the bar is somebody's decision, not a failure to report back to them.
       if (codeOf(e) === 'cancelled') return;
@@ -5790,6 +5932,7 @@
    * nowhere else: the commits stay in the repository whatever happens to the tree.
    */
   async function removeWorktree(tree: Worktree) {
+    const at = info?.path ?? null;
     if (!info) return;
     const { choice } = await ask({
       title: `Remove the working tree at ${tree.path}?`,
@@ -5803,7 +5946,7 @@
     });
     if (choice === null) return;
     const before = new Set(toasts.items.map((t) => t.id));
-    let done = await act({ kind: 'worktreeRemove', path: tree.path, force: false });
+    let done = await act({ kind: 'worktreeRemove', path: tree.path, force: false }, at);
     // Only git's refusal over changes is worth the second question. Any other failure, a
     // locked tree say, is not something throwing changes away would fix.
     if (!done && /modified or untracked files/u.test(actions.report?.text ?? '')) {
@@ -5819,7 +5962,7 @@
         choices: [{ id: 'go', label: 'Throw them away', danger: true }],
       });
       if (anyway === null) return;
-      done = await act({ kind: 'worktreeRemove', path: tree.path, force: true });
+      done = await act({ kind: 'worktreeRemove', path: tree.path, force: true }, at);
       // The refusal's notice was answered by the question above, and it is gone now: left up,
       // it went on saying the removal failed beside a list that no longer had the tree in it.
       if (done) {
@@ -5863,22 +6006,27 @@
 
   async function setSubmoduleUrl(url: string) {
     const at = showSubmodule?.path;
-    if (!info || at === undefined) return;
-    await act({ kind: 'submoduleSetUrl', path: at, url });
-    await refs.load(info.path);
+    const repo = info?.path;
+    if (repo === undefined || at === undefined) return;
+    await act({ kind: 'submoduleSetUrl', path: at, url }, repo);
+    if (info?.path !== repo) return;
+    await refs.load(repo);
     await refreshSubmodule();
   }
 
   async function setSubmoduleSshKey(key: string | null) {
     const at = showSubmodule?.path;
-    if (!info || at === undefined) return;
-    await act({ kind: 'submoduleSetSshKey', path: at, key });
+    const repo = info?.path;
+    if (repo === undefined || at === undefined) return;
+    await act({ kind: 'submoduleSetSshKey', path: at, key }, repo);
+    if (info?.path !== repo) return;
     await refreshSubmodule();
   }
 
   async function removeSubmodule() {
     const submodule = showSubmodule;
-    if (!info || !submodule) return;
+    const repo = info?.path;
+    if (repo === undefined || !submodule) return;
     const { choice } = await ask({
       title: `Delete the submodule ${submodule.path}?`,
       detail:
@@ -5894,11 +6042,12 @@
     if (choice === null) return;
     // Forced: a submodule with local edits refuses otherwise, and the user has just been told
     // exactly what is being removed.
-    await act({ kind: 'submoduleRemove', path: submodule.path, force: true });
+    await act({ kind: 'submoduleRemove', path: submodule.path, force: true }, repo);
+    if (info?.path !== repo) return;
     showSubmodule = null;
     submoduleAt = null;
     submoduleKey = null;
-    await Promise.all([refs.load(info.path), worktree.load(info.path)]);
+    await Promise.all([refs.load(repo), worktree.load(repo)]);
   }
 
   async function leaveSubmodule() {
@@ -6950,7 +7099,7 @@
 {/if}
 
 {#if rebase.open}
-  <RebasePicker {rebase} onDone={reloadAll} />
+  <RebasePicker {rebase} onDone={reloadAll} onStopped={rebaseStopped} />
 {/if}
 
 {#if showPalette}
@@ -6992,7 +7141,7 @@
   />
 {/if}
 
-<Toasts {toasts} />
+<Toasts {toasts} here={onStart ? null : (info?.path ?? null)} />
 
 <style>
   :root { --refs-col: 190px; --graph-col: 170px; --strip: 40px; }

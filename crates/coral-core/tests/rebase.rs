@@ -344,10 +344,68 @@ fn an_edit_the_user_asked_for_still_stops() {
             .await
             .unwrap();
         assert!(!out.completed, "it must stop where the user asked it to");
+        // git exits 0 there and says why on stderr, where a success's words are not read.
+        assert!(out.message.contains("Stopped at"), "{:?}", out.message);
     });
 
     // The reword before it went through; the rebase is waiting at the edit.
     assert!(repo.git(["log", "--format=%s"]).contains("first, renamed"));
+    repo.git(["rebase", "--abort"]);
+}
+
+/// git writes to stdout as well when it commits a change made at a stop, or puts work aside
+/// with --autostash, and the stop's own words on stderr were dropped whenever stdout had any.
+#[test]
+fn a_stop_after_output_of_its_own_still_says_where_it_stopped() {
+    let repo = stack();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let runner = GitRunner::discover().await.unwrap();
+        let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+        // Work left in the tree: --autostash says "Created autostash" on stdout.
+        std::fs::write(repo.path().join("base.txt"), "changed, not committed\n").unwrap();
+        let mut todo = loc.rebase_todo(&runner, "HEAD~3").await.unwrap();
+        todo.items[0].step = Step::Edit;
+        todo.items[2].step = Step::Edit;
+        let first = loc
+            .rebase_interactive(&runner, "HEAD~3", &todo, &coral_binary())
+            .await
+            .unwrap();
+        assert!(!first.completed);
+        assert!(first.message.contains("Stopped at"), "{:?}", first.message);
+
+        // A change made at the stop: continuing commits it, on stdout, then stops again.
+        std::fs::write(repo.path().join("a.txt"), "a, edited\n").unwrap();
+        repo.git(["add", "a.txt"]);
+        let next = loc.op(&runner, OpAction::Continue).await.unwrap();
+        assert!(!next.completed);
+        assert!(next.message.contains("Stopped at"), "{:?}", next.message);
+        assert!(next.message.contains("commit c"), "{:?}", next.message);
+    });
+    repo.git(["rebase", "--abort"]);
+}
+
+#[test]
+fn continuing_onto_the_next_edit_says_where_it_stopped() {
+    let repo = stack();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let runner = GitRunner::discover().await.unwrap();
+        let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+        let mut todo = loc.rebase_todo(&runner, "HEAD~3").await.unwrap();
+        todo.items[0].step = Step::Edit;
+        todo.items[2].step = Step::Edit;
+        let first = loc
+            .rebase_interactive(&runner, "HEAD~3", &todo, &coral_binary())
+            .await
+            .unwrap();
+        assert!(!first.completed);
+
+        let next = loc.op(&runner, OpAction::Continue).await.unwrap();
+        assert!(!next.completed, "the second edit stops it again");
+        assert!(next.message.contains("Stopped at"), "{:?}", next.message);
+        assert!(next.message.contains("commit c"), "{:?}", next.message);
+    });
     repo.git(["rebase", "--abort"]);
 }
 
@@ -463,6 +521,85 @@ async fn a_conflicting_patch_stops_and_is_settled_as_an_am() {
         target.git(["log", "-1", "--format=%s"]).trim(),
         "our change"
     );
+}
+
+/// A patch for a file this repository never had cannot be merged at all, so it stops with no
+/// file conflicted. Continuing then has nothing to record, and git's own answer to that goes
+/// to stdout, where nothing read it: what was left was four lines of hints.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_patch_with_nothing_to_apply_to_stops_and_says_why_continuing_cannot() {
+    let runner = GitRunner::discover().await.unwrap();
+    let source = TestRepo::new().write("a.txt", "one\n").commit("base");
+    // Not the content of a.txt: --3way finds a blob by its id, and the target having the same
+    // bytes under another name would let the patch apply.
+    let source = source
+        .write("b.txt", "only in the source\n")
+        .commit("add b");
+    let source = source.write("b.txt", "changed there\n").commit("change b");
+    let out = tempfile::tempdir().unwrap();
+    let loc = RepoLocation::discover(&runner, source.path())
+        .await
+        .unwrap();
+    let files = loc.format_patch(&runner, "HEAD", out.path()).await.unwrap();
+
+    let target = TestRepo::new().write("a.txt", "one\n").commit("base");
+    let there = RepoLocation::discover(&runner, target.path())
+        .await
+        .unwrap();
+    let outcome = there
+        .apply_patches(&runner, &files, PatchLanding::Commit)
+        .await
+        .unwrap();
+
+    assert!(!outcome.completed, "nothing was applied, so it has stopped");
+    assert!(outcome.conflicts.is_empty(), "{:?}", outcome.conflicts);
+    assert!(outcome.message.contains("b.txt"), "{}", outcome.message);
+
+    let refused = there.op(&runner, OpAction::Continue).await.unwrap_err();
+    assert_eq!(refused.code(), "refused");
+    assert!(
+        refused
+            .to_string()
+            .contains("nothing is staged for this patch"),
+        "{refused}"
+    );
+    there.op(&runner, OpAction::Abort).await.unwrap();
+    assert_eq!(there.op_state(), coral_core::repo::OpState::Clean);
+}
+
+/// The same stop on a branch with no commits yet, where asking whether anything was staged
+/// against HEAD failed on HEAD itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_patch_on_an_empty_history_continues_once_the_fix_is_staged() {
+    let runner = GitRunner::discover().await.unwrap();
+    let source = TestRepo::new()
+        .write("b.txt", "only in the source\n")
+        .commit("add b");
+    let source = source.write("b.txt", "changed there\n").commit("change b");
+    let out = tempfile::tempdir().unwrap();
+    let loc = RepoLocation::discover(&runner, source.path())
+        .await
+        .unwrap();
+    let files = loc.format_patch(&runner, "HEAD", out.path()).await.unwrap();
+
+    let target = TestRepo::new();
+    let there = RepoLocation::discover(&runner, target.path())
+        .await
+        .unwrap();
+    let outcome = there
+        .apply_patches(&runner, &files, PatchLanding::Commit)
+        .await
+        .unwrap();
+    assert!(!outcome.completed, "nothing was applied, so it has stopped");
+
+    let refused = there.op(&runner, OpAction::Continue).await.unwrap_err();
+    assert_eq!(refused.code(), "refused", "{refused}");
+
+    std::fs::write(target.path().join("b.txt"), "changed there\n").unwrap();
+    target.git(["add", "b.txt"]);
+    let outcome = there.op(&runner, OpAction::Continue).await.unwrap();
+    assert!(outcome.completed, "{outcome:?}");
+    assert_eq!(target.git(["log", "--format=%s"]).trim(), "change b");
 }
 
 /// Applying the same series twice is the ordinary result of a re-sent mail, and must not stop

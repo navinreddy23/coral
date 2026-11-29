@@ -70,6 +70,44 @@ describe("the merge tool", () => {
     expect(open).toHaveBeenCalledWith("b.txt");
   });
 
+  it("says a patch that stopped with nothing conflicted did not apply, and why", () => {
+    // It said "Every file is resolved. Continue when you are ready." over an empty list, and
+    // Continue could only fail: nothing had been applied to resolve.
+    const merge = state([]);
+    merge.operation = { ...operation(), state: "rebase", applying: true };
+    merge.stoppedBy(
+      "error: Repository lacks necessary blobs to fall back on 3-way merge.\n" +
+        'hint: When you have resolved this problem, run "git am --continue".\n' +
+        "Patch failed at 0001 art: make the square blue",
+      false,
+    );
+    const { container } = render(MergeTool, { props: { merge, onDone: noop } });
+    const said = container.textContent ?? "";
+    expect(said).not.toContain("Every file is resolved");
+    expect(said).toContain("This patch did not apply");
+    expect(said).toContain("lacks necessary blobs");
+    expect(said).not.toContain("hint:");
+  });
+
+  it("says a cherry-pick that stopped as already here has nothing to record", () => {
+    // Told by the action rather than by a step, it said "Nothing is conflicted. Continue when
+    // you are ready." with Continue offered, and continuing could only fail.
+    const merge = state([]);
+    merge.operation = { ...operation(), state: "cherry_pick" };
+    merge.stoppedBy(
+      "The previous cherry-pick is now empty, possibly due to conflict resolution.\n" +
+        "If you wish to commit it anyway, use:\n\n    git commit --allow-empty\n\n" +
+        "Otherwise, please use 'git cherry-pick --skip'",
+      false,
+    );
+    const { container } = render(MergeTool, { props: { merge, onDone: noop } });
+    const said = container.textContent ?? "";
+    expect(said).toContain("Nothing is left to record here.");
+    expect(said).not.toContain("allow-empty");
+    const go = [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Continue");
+    expect(go?.disabled).toBe(true);
+  });
+
   it("marks a file rerere resolved and keeps that answer rather than a side", async () => {
     const merge = state([conflicted({ recorded: true })]);
     const take = vi.spyOn(merge, "take").mockResolvedValue(true);

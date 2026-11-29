@@ -957,6 +957,34 @@ describe('the words that changed inside a line', () => {
     expect(said).toContain('100644');
     expect(said).toContain('100755');
   });
+  it('says so when the whitespace being ignored is all that changed', async () => {
+    // With ¶ on, a commit that only re-indented a file answered "No line changes." about a
+    // file it had changed, and nothing on the page pointed at ¶ as the reason.
+    const views = new ViewsState();
+    views.set('ignoreWhitespace', true);
+    const diff = new DiffState(views);
+    diff.path = 'src/main.rs';
+    diff.file = { ...fileDiff(), hunks: [], added: 0, removed: 0 };
+    const { container } = render(DiffView, { props: { diff, onClose: () => {}, onPart: () => {} } });
+    const said = container.textContent ?? '';
+    expect(said).not.toContain('No line changes');
+    expect(said).toContain('Only whitespace changed');
+  });
+  it('calls an empty file that was deleted deleted, whether or not ¶ is on', async () => {
+    // A `.gitkeep` going has no lines either; with ¶ on it read "Only whitespace changed".
+    for (const ignoring of [false, true]) {
+      const views = new ViewsState();
+      views.set('ignoreWhitespace', ignoring);
+      const diff = new DiffState(views);
+      diff.path = 'logs/.gitkeep';
+      diff.file = { ...fileDiff(), change: 'deleted', hunks: [], added: 0, removed: 0 };
+      const { container, unmount } = render(DiffView, {
+        props: { diff, onClose: () => {}, onPart: () => {} },
+      });
+      expect(container.textContent).toContain('An empty file, deleted.');
+      unmount();
+    }
+  });
   it('tells an empty new file apart from a file nothing happened to', async () => {
     const diff = new DiffState(new ViewsState());
     diff.path = 'empty.txt';

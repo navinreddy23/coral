@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { emptied, plainly } from '../src/state/merge.svelte';
+import { emptied, plainly } from '../src/state/toasts.svelte';
 
 /**
  * A cherry-pick or revert whose change is already present ends up with nothing to record, and

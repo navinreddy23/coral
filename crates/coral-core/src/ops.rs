@@ -598,8 +598,14 @@ impl RepoLocation {
         let status = self.status(runner).await?;
         let conflicts: Vec<String> = status.conflicted().map(|e| e.path.to_string()).collect();
         let state = self.op_state();
+        // A bisect is the one state an operation is run inside rather than stopped in: a
+        // cherry-pick that lands while one is going on has finished.
+        let settled = matches!(
+            state,
+            crate::repo::OpState::Clean | crate::repo::OpState::Bisect
+        );
         Ok(OpOutcome {
-            completed: conflicts.is_empty() && state == crate::repo::OpState::Clean,
+            completed: conflicts.is_empty() && settled,
             state,
             conflicts,
             message,
@@ -805,6 +811,17 @@ impl RepoLocation {
         if matches!(action, OpAction::Continue) && subcommand == "rebase" {
             self.settle_reword(runner).await?;
         }
+        if matches!(action, OpAction::Continue)
+            && subcommand == "am"
+            && self.nothing_staged(runner).await?
+        {
+            return Err(CoralError::Refused {
+                label: "continue",
+                detail: "nothing is staged for this patch, so continuing has nothing to record; \
+                         skip it, or abort to put the branch back as it was"
+                    .to_owned(),
+            });
+        }
 
         // `--continue` must not open an editor for the message git has already written. The
         // runner sets GIT_EDITOR=":" on every command, so it accepts the existing message.
@@ -827,6 +844,16 @@ impl RepoLocation {
             self.forget_rewords();
         }
         Ok(outcome)
+    }
+
+    /// What a `git am` stopped on a patch that did not apply at all looks like: continuing it
+    /// has nothing to commit, and git says so on stdout, which a stop is not read from.
+    async fn nothing_staged(&self, runner: &GitRunner) -> Result<bool, CoralError> {
+        // No commit named: against HEAD, or against nothing on a branch with no commits yet,
+        // where naming HEAD failed.
+        let diff = GitCommand::read("diff", self.display_path())
+            .args(["diff", "--cached", "--quiet", "--"]);
+        Ok(runner.output_allowing(diff, &[1]).await?.code == 0)
     }
 
     /// Runs a command that may legitimately stop for conflicts.
@@ -872,12 +899,33 @@ impl RepoLocation {
         cmd: GitCommand,
     ) -> Result<OpOutcome, CoralError> {
         match runner.output(cmd).await {
-            Ok(out) => {
-                let msg = as_shown(&String::from_utf8_lossy(&out.stdout));
-                self.op_outcome(runner, msg).await
-            }
+            Ok(out) => self.exited_cleanly(runner, &out).await,
             Err(e) => self.stopped_or_failed(runner, e).await,
         }
+    }
+
+    /// The outcome of a run that exited 0, which is not always a finished one: git exits 0 at a
+    /// stop it was asked for, an interactive rebase's `edit` or `break`, and says why on
+    /// stderr, where a success's words are not read. Both are kept for a stop, since stdout
+    /// can hold something of its own first: the commit a change made at the last stop became,
+    /// or "Created autostash".
+    pub(crate) async fn exited_cleanly(
+        &self,
+        runner: &GitRunner,
+        out: &crate::process::GitOutput,
+    ) -> Result<OpOutcome, CoralError> {
+        let said = as_shown(&String::from_utf8_lossy(&out.stdout));
+        let outcome = self.op_outcome(runner, said).await?;
+        if outcome.completed {
+            return Ok(outcome);
+        }
+        let why = as_shown(&String::from_utf8_lossy(&out.stderr));
+        let message = [outcome.message.as_str(), why.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok(OpOutcome { message, ..outcome })
     }
 
     /// Conflicts and a real failure both exit non-zero. Only the repository's own state tells

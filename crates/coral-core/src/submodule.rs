@@ -373,6 +373,7 @@ impl RepoLocation {
         path: &str,
         url: &str,
     ) -> Result<(), CoralError> {
+        let edited_by_hand = self.gitmodules_unstaged(runner).await?;
         runner
             .output(
                 GitCommand::write("submodule", self.display_path())
@@ -387,8 +388,30 @@ impl RepoLocation {
                     .args(["submodule", "sync", "--"])
                     .arg(path),
             )
-            .await
-            .map(|_| ())
+            .await?;
+        // `set-url` writes the file and stages nothing, unlike `submodule add` and `rm`; left
+        // so, the next `rm` refuses. Staging is skipped only when that would sweep up a change
+        // made by hand, the same line git's own add and rm draw.
+        if !edited_by_hand {
+            runner
+                .output(GitCommand::write("add", self.display_path()).args([
+                    "add",
+                    "--",
+                    ".gitmodules",
+                ]))
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn gitmodules_unstaged(&self, runner: &GitRunner) -> Result<bool, CoralError> {
+        let diff = GitCommand::read("diff", self.display_path()).args([
+            "diff",
+            "--quiet",
+            "--",
+            ".gitmodules",
+        ]);
+        Ok(runner.output_allowing(diff, &[1]).await?.code == 1)
     }
 
     /// Removes a submodule: its working copy, its configuration, and its clone.
@@ -398,15 +421,25 @@ impl RepoLocation {
     /// clone under `.git/modules` is left by both, and leaving it behind is what makes adding a
     /// submodule back at the same path fail with "already exists in the index".
     ///
+    /// `rm` is asked first with `--dry-run`, because `deinit` has already emptied the working
+    /// copy by the time the real `rm` runs: when `rm` refused then, over a `.gitmodules` with
+    /// unstaged changes, the submodule was left half deleted.
+    ///
     /// # Errors
     /// Propagates git failures, including uncommitted changes inside the submodule without
-    /// `force`.
+    /// `force` and unstaged changes to `.gitmodules`.
     pub async fn submodule_remove(
         &self,
         runner: &GitRunner,
         path: &str,
         force: bool,
     ) -> Result<(), CoralError> {
+        let mut ask = GitCommand::write("rm", self.display_path()).args(["rm", "--dry-run"]);
+        if force {
+            ask = ask.arg("--force");
+        }
+        runner.output(ask.arg("--").arg(path)).await?;
+
         let mut deinit =
             GitCommand::write("submodule", self.display_path()).args(["submodule", "deinit"]);
         if force {
@@ -533,7 +566,8 @@ impl RepoLocation {
     ///
     /// # Errors
     /// Propagates git failures, including a URL that cannot be reached: the first, once every
-    /// other submodule named has been tried.
+    /// other submodule named has been tried, and [`CoralError::Refused`] naming which were
+    /// updated when some were.
     pub async fn submodule_init(
         &self,
         runner: &GitRunner,
@@ -542,18 +576,20 @@ impl RepoLocation {
         remote: bool,
     ) -> Result<(), CoralError> {
         let inherited = self.own_key(runner).await?;
-        let mut failed = None;
+        let mut updated = Vec::new();
+        let mut failed = Vec::new();
         for (only, key) in self
             .update_runs(runner, paths, inherited.as_deref())
             .await?
         {
             let cmd = self.update_command(&only, recursive, remote, key.as_deref());
-            if let Err(e) = runner.output(cmd).await {
-                failed.get_or_insert(e);
+            match runner.output(cmd).await {
+                Ok(_) => updated.push(only),
+                Err(e) => failed.push((only, e)),
             }
         }
         self.record_keys(runner, inherited.as_deref()).await;
-        failed.map_or(Ok(()), Err)
+        partly(&updated, failed)
     }
 
     /// Each submodule to update, with the key that reaches it; every one when `paths` is empty.
@@ -784,9 +820,83 @@ fn module_dir(modules: &Path, path: &str) -> Option<PathBuf> {
         .filter(|f| !f.components().any(|c| c == std::path::Component::ParentDir))
 }
 
+/// What updating several submodules comes to when some of them could not be.
+///
+/// git's reason names the one that failed and says nothing of the rest, and the window titles
+/// it with all of them: "update 2 submodules failed" read as neither having been, when one was.
+///
+/// A host nobody has trusted yet is handed back as it is, whatever else was updated: the
+/// window asks about its key and goes again, and wrapped, the key was lost and nothing asked.
+fn partly(updated: &[String], failed: Vec<(String, CoralError)>) -> Result<(), CoralError> {
+    let names: Vec<String> = failed.iter().map(|(path, _)| path.clone()).collect();
+    let mut errors: Vec<CoralError> = failed.into_iter().map(|(_, e)| e).collect();
+    if let Some(at) = errors
+        .iter()
+        .position(|e| matches!(e, CoralError::UnknownHostKey { .. }))
+    {
+        return Err(errors.swap_remove(at));
+    }
+    let Some(first) = errors.into_iter().next() else {
+        return Ok(());
+    };
+    if updated.is_empty() {
+        return Err(first);
+    }
+    let verb = |n: usize| if n == 1 { "is" } else { "are" };
+    Err(CoralError::Refused {
+        label: "update every submodule",
+        detail: format!(
+            "{} {} updated, {} {} not: {first}",
+            updated.join(", "),
+            verb(updated.len()),
+            names.join(", "),
+            verb(names.len()),
+        ),
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Path, PathBuf, add_command, key_setting, module_dir, ssh_env};
+    use super::{Path, PathBuf, add_command, key_setting, module_dir, partly, ssh_env};
+
+    fn unknown_host() -> crate::CoralError {
+        let prompt = "The authenticity of host 'git.example.invalid (192.0.2.1)' can't be \
+                      established.\nED25519 key fingerprint is \
+                      SHA256:mVPwvezndPv/ARoIadVY98vAC0g+P/5633yTC4d/wXE.\nAre you sure you want \
+                      to continue connecting (yes/no/[fingerprint])?";
+        crate::CoralError::UnknownHostKey {
+            label: "submodule",
+            argv: Vec::new(),
+            host_key: crate::hostkey::HostKey::asked_about(prompt).expect("a prompt ssh writes"),
+            stderr: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_partial_update_still_asks_about_a_host_nobody_has_trusted() {
+        // Wrapped as a refusal, the key was dropped and the window never asked; trusting it and
+        // going again is how the rest gets updated.
+        let err = partly(
+            &["lib".to_owned()],
+            vec![("tool".to_owned(), unknown_host())],
+        )
+        .expect_err("tool was not updated");
+        assert_eq!(err.code(), "unknown_host_key");
+    }
+
+    #[test]
+    fn a_partial_update_names_what_was_and_was_not_updated() {
+        let failed = crate::CoralError::Refused {
+            label: "submodule",
+            detail: "no such repository".to_owned(),
+        };
+        let err = partly(&["lib".to_owned()], vec![("tool".to_owned(), failed)])
+            .expect_err("tool was not updated");
+        assert!(
+            err.to_string().contains("lib is updated, tool is not"),
+            "{err}"
+        );
+    }
 
     fn after_git(cmd: &crate::process::GitCommand) -> Vec<String> {
         let argv = cmd.redacted_argv(Path::new("git"));

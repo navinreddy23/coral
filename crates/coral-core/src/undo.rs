@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use crate::error::CoralError;
 use crate::process::{GitCommand, GitRunner};
 use crate::repo::{Head, RepoLocation};
+use crate::status::{Change, StatusEntry};
 
 /// Where every ref pointed at one moment.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -43,6 +44,21 @@ impl RefSnapshot {
             })
             .collect()
     }
+
+    fn without(mut self, names: &[String]) -> Self {
+        self.refs.retain(|name, _| !names.contains(name));
+        self
+    }
+
+    /// The snapshot less the remote-tracking refs, for a step that cannot move them. A fetch
+    /// on the timer can land while a commit is made, and the commit's entry carried it: undoing
+    /// the commit put the remote's branches back where they were before the fetch.
+    #[must_use]
+    pub fn without_remote_tracking(mut self) -> Self {
+        self.refs
+            .retain(|name, _| !name.starts_with("refs/remotes/"));
+        self
+    }
 }
 
 /// The first ref the step would move that is no longer where the journal left it.
@@ -75,6 +91,29 @@ fn without_refetched(
         }
     }
     (from, target)
+}
+
+/// Whether a file the commit has and an untracked path are one place on disk, or one holds the
+/// other. `reset --hard` writes a file over a folder of untracked files, and a folder over an
+/// untracked file, as readily as a file over a file. Where `core.ignorecase` says the disk
+/// does not tell `README.MD` from `README.md`, neither does this.
+fn same_place(tracked: &[u8], untracked: &[u8], fold_case: bool) -> bool {
+    let untracked = untracked.strip_suffix(b"/").unwrap_or(untracked);
+    // Compared where they lie rather than copied: this runs for every pair of a tree's paths
+    // and the untracked ones, and copying both put seconds on an undo in a large tree.
+    let same = |a: &[u8], b: &[u8]| {
+        if fold_case {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+    let inside = |path: &[u8], folder: &[u8]| {
+        path.len() > folder.len()
+            && path[folder.len()] == b'/'
+            && same(&path[..folder.len()], folder)
+    };
+    same(tracked, untracked) || inside(tracked, untracked) || inside(untracked, tracked)
 }
 
 /// Which copy of the tracked files a comparison is about.
@@ -233,8 +272,8 @@ impl RepoLocation {
                 GitCommand::read("for-each-ref", self.display_path())
                     .arg("for-each-ref")
                     .arg(
-                        "--format=%(refname)%00%(objectname)%00%(upstream:remotename)%00\
-                         %(upstream:remoteref)",
+                        "--format=%(refname)%00%(objectname)%00%(symref)%00\
+                         %(upstream:remotename)%00%(upstream:remoteref)",
                     ),
             )
             .await?;
@@ -244,9 +283,16 @@ impl RepoLocation {
         for line in out.stdout.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
             let text = String::from_utf8_lossy(line);
             let mut fields = text.split('\0');
-            let (Some(name), Some(oid)) = (fields.next(), fields.next()) else {
+            let (Some(name), Some(oid), Some(symref)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
                 continue;
             };
+            // `refs/remotes/origin/HEAD` names `origin/main` and moves whenever it does. Kept,
+            // it was put back too, through to `origin/main`, and the undo failed on the lock.
+            if !symref.is_empty() {
+                continue;
+            }
             refs.insert(name.to_owned(), oid.to_owned());
             if let (Some(remote), Some(merge)) = (fields.next(), fields.next())
                 && !remote.is_empty()
@@ -361,13 +407,7 @@ impl RepoLocation {
         // nothing, so refusing over a dirty worktree there would refuse the one case where
         // undoing is always safe.
         if restore == Restore::Worktree {
-            let status = self.status(runner).await?;
-            if !status.is_clean() && !self.already_holds(runner, target).await? {
-                return Err(CoralError::Refused {
-                    label,
-                    detail: "the worktree has changes; commit or stash them first".to_owned(),
-                });
-            }
+            self.nothing_in_the_way(runner, target, label).await?;
         }
 
         // `diff` is called on the current state, so the second side is where to end up.
@@ -396,6 +436,57 @@ impl RepoLocation {
                 Restore::KeepWorktree => crate::ops::ResetMode::Mixed,
             };
             self.reset(runner, oid, mode).await?;
+        }
+        Ok(())
+    }
+
+    async fn symbolic_refs(&self, runner: &GitRunner) -> Result<Vec<String>, CoralError> {
+        let out = runner
+            .output(
+                GitCommand::read("for-each-ref", self.display_path())
+                    .args(["for-each-ref", "--format=%(symref)%00%(refname)"]),
+            )
+            .await?;
+        Ok(out
+            .stdout
+            .split(|b| *b == b'\n')
+            .filter_map(|line| {
+                let (target, name) = line.split_at(line.iter().position(|b| *b == 0)?);
+                (!target.is_empty()).then(|| String::from_utf8_lossy(&name[1..]).into_owned())
+            })
+            .collect())
+    }
+
+    /// Refuses when putting the files back would write over work that exists nowhere else.
+    async fn nothing_in_the_way(
+        &self,
+        runner: &GitRunner,
+        target: &RefSnapshot,
+        label: &'static str,
+    ) -> Result<(), CoralError> {
+        let status = self.status(runner).await?;
+        // A file git does not track is left alone by `reset --hard`, unless the commit it lands
+        // on has something at that place: then it is written over, and that was its only copy.
+        let (untracked, tracked): (Vec<&StatusEntry>, Vec<&StatusEntry>) = status
+            .entries
+            .iter()
+            .partition(|e| e.worktree == Change::Untracked);
+        if !tracked.is_empty() && !self.already_holds(runner, target).await? {
+            return Err(CoralError::Refused {
+                label,
+                detail: "the worktree has changes; commit or stash them first".to_owned(),
+            });
+        }
+        if self
+            .overwrites_untracked(runner, target, &untracked)
+            .await?
+        {
+            return Err(CoralError::Refused {
+                label,
+                detail: "a file git does not track is where this puts one back; move it or \
+                         commit it first"
+                    .to_owned(),
+            });
         }
         Ok(())
     }
@@ -435,6 +526,54 @@ impl RepoLocation {
             return Ok(false);
         };
         self.holds(runner, &head, Side::Index).await
+    }
+
+    /// Whether landing on the commit `target` leaves HEAD on would write over an untracked file
+    /// with something else: the commit has a file in the same place, and what is on disk there
+    /// is not it. A file a mixed reset just took out of the index is untracked with the
+    /// commit's own content, and writing that back loses nothing.
+    ///
+    /// The whole tree is listed and matched here rather than handed to `ls-tree` as paths,
+    /// which it reads as patterns: a file called `[id].tsx` would match `d.tsx`.
+    async fn overwrites_untracked(
+        &self,
+        runner: &GitRunner,
+        target: &RefSnapshot,
+        untracked: &[&StatusEntry],
+    ) -> Result<bool, CoralError> {
+        let Some(oid) = target.head_oid.as_deref() else {
+            return Ok(false);
+        };
+        if untracked.is_empty() {
+            return Ok(false);
+        }
+        let listed = runner
+            .output(GitCommand::read("ls-tree", self.display_path()).args([
+                "ls-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                oid,
+            ]))
+            .await?;
+        let fold_case = self
+            .config_get(runner, crate::config::Scope::Repository, "core.ignorecase")
+            .await?
+            .is_some_and(|v| crate::config::truthy(&v));
+        let in_the_way = |t: &&[u8]| {
+            untracked
+                .iter()
+                .any(|entry| same_place(t, entry.path.as_ref(), fold_case))
+        };
+        for path in listed.stdout.split(|b| *b == 0).filter(in_the_way) {
+            if !self
+                .on_disk_as(runner, oid, &String::from_utf8_lossy(path))
+                .await?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether one side of the repository holds exactly what `oid` points at.
@@ -588,6 +727,10 @@ impl RepoLocation {
         // about the step being taken, and the user is looking at an Undo button, not at git.
         let now = self.snapshot_refs(runner).await?;
         let (from, target) = without_refetched(&now, from, target);
+        // A symbolic ref follows its target, and snapshots leave them out; journals written
+        // before that still carry them, read through, and they were taken for refs that moved.
+        let symbolic = self.symbolic_refs(runner).await?;
+        let (from, target) = (from.without(&symbolic), target.without(&symbolic));
         if let Some(name) = moved_since(&now, &from, &target) {
             return Err(CoralError::Refused {
                 label: verb,

@@ -1,8 +1,22 @@
 <script lang="ts">
   import Close from './Close.svelte';
-  import type { ToastsState } from '../state/toasts.svelte';
+  import type { Toast, ToastsState } from '../state/toasts.svelte';
 
-  const { toasts }: { toasts: ToastsState } = $props();
+  const {
+    toasts,
+    here,
+  }: {
+    toasts: ToastsState;
+    /** The repository the window is showing, or null on the Start page. */
+    here: string | null;
+  } = $props();
+
+  /** Which repository to name, for a toast about one that is not in front. */
+  function elsewhere(toast: Toast): string | null {
+    if (toast.repo === null || toast.repo === here) return null;
+    const parts = toast.repo.split(/[\\/]/u).filter((p) => p.length > 0);
+    return parts.at(-1) ?? toast.repo;
+  }
 
   const GLYPH: Record<string, string> = {
     ok: '✓',
@@ -26,6 +40,7 @@
       <div class="toast {toast.kind}">
         <span class="mark" aria-hidden="true">{GLYPH[toast.kind] ?? '·'}</span>
         <div class="text">
+          {#if elsewhere(toast) !== null}<p class="where">{elsewhere(toast)}</p>{/if}
           <p class="title">{toast.title}</p>
           {#if toast.detail}<p class="detail">{toast.detail}</p>{/if}
         </div>
@@ -74,6 +89,7 @@
 
   .text { flex: 1; min-width: 0; }
   .title { margin: 0; font-weight: var(--weight-semibold); }
+  .where { margin: 0 0 2px; color: var(--fg-1); font-size: var(--text-sm); }
   .detail {
     margin: 2px 0 0; color: var(--fg-1); font-size: var(--text-sm); line-height: 1.4;
     /*

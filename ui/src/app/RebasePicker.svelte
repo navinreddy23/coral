@@ -17,7 +17,16 @@
   import type { Step } from '../ipc/types';
   import type { RebaseState } from '../state/rebase.svelte';
 
-  const { rebase, onDone }: { rebase: RebaseState; onDone: () => void } = $props();
+  const {
+    rebase,
+    onDone,
+    onStopped,
+  }: {
+    rebase: RebaseState;
+    onDone: () => void;
+    /** It stopped, at a conflict or where the list asked it to; git's words, and which. */
+    onStopped: (message: string, conflicted: boolean) => void;
+  } = $props();
 
   const steps: { step: Step; hint: string }[] = [
     { step: 'pick', hint: 'Keep the commit as it is' },
@@ -31,7 +40,10 @@
   let dragging = $state<number | null>(null);
 
   async function run() {
-    if (await rebase.start()) onDone();
+    const outcome = await rebase.start();
+    if (outcome === null) return;
+    if (outcome.stopped) onStopped(outcome.message, outcome.conflicted);
+    else onDone();
   }
 
   handBackFocus();

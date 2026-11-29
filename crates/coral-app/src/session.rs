@@ -389,19 +389,22 @@ impl Session {
     }
 
     /// Keeps each group's tabs contiguous, which is what makes a group drawable as one band.
+    ///
+    /// A group is gathered where its first tab is; a loose tab stays where it is. Gathering
+    /// "no group" as well put every loose tab beside the first one, so a tab after a group
+    /// moved in front of it the next time the session loaded.
     fn regroup(&mut self) {
-        let order: Vec<Option<u32>> = {
-            let mut seen: Vec<Option<u32>> = Vec::new();
-            for tab in &self.tabs {
-                if !seen.contains(&tab.group) {
-                    seen.push(tab.group);
-                }
-            }
-            seen
-        };
+        let mut placed: Vec<u32> = Vec::new();
         let mut sorted: Vec<Tab> = Vec::with_capacity(self.tabs.len());
-        for key in order {
-            sorted.extend(self.tabs.iter().filter(|t| t.group == key).cloned());
+        for tab in &self.tabs {
+            match tab.group {
+                None => sorted.push(tab.clone()),
+                Some(group) if !placed.contains(&group) => {
+                    placed.push(group);
+                    sorted.extend(self.tabs.iter().filter(|t| t.group == Some(group)).cloned());
+                }
+                Some(_) => {}
+            }
         }
         self.tabs = sorted;
     }

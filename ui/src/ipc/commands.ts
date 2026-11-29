@@ -468,6 +468,8 @@ export interface ActionOutcome {
   what: string;
   /** The operation stopped on conflicts and the worktree needs attention. */
   conflicted: boolean;
+  /** The operation is still in progress, conflicted or not: a patch that did not apply stops with none. */
+  stopped: boolean;
   /** git's own words, when there are any. "Already up to date" is the one worth showing. */
   message: string;
 }

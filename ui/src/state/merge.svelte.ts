@@ -8,6 +8,7 @@ import {
 } from '../ipc/commands';
 import type { Block, Blocks, ConflictedFile, Operation } from '../ipc/types';
 import { messageOf } from '../ipc/error';
+import { emptied, plainly, withoutHints } from './toasts.svelte';
 
 /** Which side a conflicting region can take. */
 export type Side = 'ours' | 'theirs' | 'base';
@@ -72,6 +73,16 @@ export class MergeState {
    */
   nothingToRecord = $state(false);
 
+  /**
+   * True when the operation stopped with no file conflicted: a patch that did not apply at all,
+   * or a rebase waiting at an `edit`. The file list is empty either way, and "every file is
+   * resolved" is not true of a stop that never had a conflict in it.
+   */
+  withoutConflicts = $state(false);
+
+  /** The operation those three were said about; see [`identity`](#identity). */
+  #stoppedFor = '';
+
   #path = '';
 
   /**
@@ -130,15 +141,18 @@ export class MergeState {
     this.error = null;
     try {
       const [operation, files] = await Promise.all([repoOperation(path), repoConflicts(path)]);
+      // A later read, of another tab's repository, may have answered first.
+      if (this.#path !== path) return;
       this.operation = operation;
       this.files = files;
-      if (operation.state === 'clean') {
+      if (operation.state === 'clean' || identity(operation) !== this.#stoppedFor) {
         this.stopped = '';
         this.nothingToRecord = false;
+        this.withoutConflicts = false;
       }
       if (this.active !== null && !files.some((f) => f.path === this.active)) this.close();
     } catch (e) {
-      this.error = messageOf(e);
+      if (this.#path === path) this.error = messageOf(e);
       return;
     }
 
@@ -284,6 +298,21 @@ export class MergeState {
   }
 
   /**
+   * Takes in a stop that the action which caused it reported, rather than a step.
+   *
+   * A stop on conflicts is told by its files, which open on their own. One with none has only
+   * git's words to say what happened, and they were dropped: a patch that did not apply showed
+   * an empty list and nothing else.
+   */
+  stoppedBy(message: string, conflicted: boolean): void {
+    // Read the way a step's stop is, so the two ways in cannot say different things.
+    this.nothingToRecord = emptied(message);
+    this.withoutConflicts = !conflicted;
+    this.stopped = conflicted ? '' : withoutHints(plainly(message));
+    this.#stoppedFor = identity(this.operation);
+  }
+
+  /**
    * Continues, aborts, or skips the operation.
    *
    * `message` is one edited in the commit box while the operation waited, which continuing
@@ -294,13 +323,17 @@ export class MergeState {
     this.error = null;
     try {
       const out = await operationStep(this.#path, step, step === 'continue' ? message : null);
-      this.nothingToRecord = !out.completed && emptied(out.message);
-      this.stopped = out.completed ? '' : plainly(out.message);
+      // Read first, so what is said is tied to the operation as it now stands.
       await this.#reload();
+      this.nothingToRecord = !out.completed && emptied(out.message);
+      this.withoutConflicts = !out.completed && out.conflicts.length === 0;
+      this.stopped = out.completed ? '' : plainly(out.message);
+      this.#stoppedFor = identity(this.operation);
       return out.completed;
     } catch (e) {
-      this.error = messageOf(e);
+      // Read again first: the read clears the error, and a refusal set before it vanished.
       await this.#reload();
+      this.error = messageOf(e);
       return false;
     } finally {
       this.busy = false;
@@ -379,22 +412,12 @@ export function sideOf(block: Block & { kind: 'conflict' }, side: Side): readonl
 }
 
 /**
- * A cherry-pick or revert whose change is already here ends up with nothing to record.
- *
- * git answers that with two commands to type — `git commit --allow-empty` to keep an empty
- * commit, or `--skip` to move on. This window has a button for the second, a button for
- * abandoning the whole thing, and no terminal in the way, so the advice names the one thing
- * the reader cannot do here and hides the two they can.
+ * Tells one stopped operation from another that took its place with no clean read between,
+ * which is what an abort in a terminal followed at once by something else looks like: the
+ * first one's reason, nothing left to record, was shown over the second.
  */
-export function plainly(message: string): string {
-  if (!/is now empty/iu.test(message)) return message;
-  return (
-    'There is nothing left to record: this change is already here. Skip commit moves past it, ' +
-    'and Abort undoes the whole thing.'
-  );
-}
-
-/** True when the stop is one that continuing cannot answer. */
-export function emptied(message: string): boolean {
-  return /is now empty/iu.test(message);
+function identity(operation: Operation | null): string {
+  if (operation === null) return '';
+  const { state, labels, stoppedAt, progress } = operation;
+  return [state, labels.theirs, stoppedAt ?? '', progress?.current ?? ''].join('\0');
 }

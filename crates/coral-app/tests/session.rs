@@ -79,6 +79,31 @@ fn grouped_tabs_are_kept_contiguous() {
 }
 
 #[test]
+fn a_loose_tab_after_a_group_stays_after_it() {
+    // Keeping a group together gathered every loose tab as though "no group" were one too,
+    // so a tab opened after a group jumped in front of it the next time the window started.
+    let mut s = Session::default();
+    s.open("/repos/first".into());
+    let b = s.open("/repos/b".into());
+    let c = s.open("/repos/c".into());
+    s.group("team".into(), &[b, c]);
+    s.open("/repos/last".into());
+    let before = order(&s);
+    assert_eq!(before.last().map(|(p, _)| p.as_str()), Some("/repos/last"));
+
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(order(&saved(&s, &dir)), before, "a restart keeps the order");
+
+    let d = s.open("/repos/d".into());
+    s.move_tab(d, None, None);
+    assert_eq!(
+        order(&s)[..before.len()],
+        before[..],
+        "rearranging one tab leaves the others where they were"
+    );
+}
+
+#[test]
 fn consecutive_groups_take_different_colours() {
     let mut s = Session::default();
     let a = s.open("/a".into());

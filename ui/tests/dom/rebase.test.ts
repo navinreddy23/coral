@@ -24,7 +24,10 @@ function picker(items: TodoItem[]) {
   const rebase = new RebaseState();
   rebase.onto = 'main';
   rebase.items = items;
-  return { rebase, ...render(RebasePicker, { props: { rebase, onDone: () => {} } }) };
+  return {
+    rebase,
+    ...render(RebasePicker, { props: { rebase, onDone: () => {}, onStopped: () => {} } }),
+  };
 }
 
 const three = () => [item('aaa', 'commit a'), item('bbb', 'commit b'), item('ccc', 'commit c')];
@@ -150,6 +153,45 @@ describe('reordering', () => {
 });
 
 describe('what the picker calls the target', () => {
+  it('hands a stop to the window rather than calling the rebase done', async () => {
+    // A stop at an `edit` was dropped on the floor: nothing reloaded, and the merge tool said
+    // "Every file is resolved" over a rebase that had never had a conflict in it.
+    const said = 'Stopped at bbb0000...  commit b\nYou can amend the commit now, with\n';
+    invoke.mockResolvedValueOnce({ what: 'rebase', conflicted: false, stopped: true, message: said });
+    const rebase = new RebaseState();
+    rebase.onto = 'main';
+    rebase.items = three();
+    const done = vi.fn();
+    const stopped = vi.fn();
+    const { container } = render(RebasePicker, {
+      props: { rebase, onDone: done, onStopped: stopped },
+    });
+    const start = [...container.querySelectorAll('footer button')].find(
+      (b) => b.textContent?.trim() === 'Start rebase',
+    ) as HTMLButtonElement;
+    await fireEvent.click(start);
+    await vi.waitFor(() => expect(stopped).toHaveBeenCalledWith(said, false));
+    expect(done).not.toHaveBeenCalled();
+  });
+
+  it('calls a rebase that ran to the end done', async () => {
+    invoke.mockResolvedValueOnce({ what: 'rebase', conflicted: false, stopped: false, message: '' });
+    const rebase = new RebaseState();
+    rebase.onto = 'main';
+    rebase.items = three();
+    const done = vi.fn();
+    const stopped = vi.fn();
+    const { container } = render(RebasePicker, {
+      props: { rebase, onDone: done, onStopped: stopped },
+    });
+    const start = [...container.querySelectorAll('footer button')].find(
+      (b) => b.textContent?.trim() === 'Start rebase',
+    ) as HTMLButtonElement;
+    await fireEvent.click(start);
+    await vi.waitFor(() => expect(done).toHaveBeenCalled());
+    expect(stopped).not.toHaveBeenCalled();
+  });
+
   it('cuts an object id down, and leaves a name alone', () => {
     const long = 'd38081e90dcfd1183977998a03aed3fe8e324949';
     const { container } = picker([item('aaa', 'one')]);
@@ -159,7 +201,7 @@ describe('what the picker calls the target', () => {
     second.onto = `${long}~1`;
     second.items = [item('aaa', 'one')];
     const { container: box } = render(RebasePicker, {
-      props: { rebase: second, onDone: () => {} },
+      props: { rebase: second, onDone: () => {}, onStopped: () => {} },
     });
     const said = box.querySelector('header')?.textContent ?? '';
     expect(said).toContain('d38081e9~1');
@@ -179,7 +221,7 @@ describe('what the picker calls the target', () => {
       };
     });
     const rebase = new RebaseState();
-    const view = render(RebasePicker, { props: { rebase, onDone: () => {} } });
+    const view = render(RebasePicker, { props: { rebase, onDone: () => {}, onStopped: () => {} } });
     await rebase.load('/repo', 'main~3');
 
     expect(asked).toEqual([true]);

@@ -336,6 +336,28 @@ describe('the shell', () => {
     });
   });
 
+  it('reads the LFS locks again after a fetch', async () => {
+    // Locks live on the server, and somebody else taking one was seen only on reopening the
+    // repository. A fetch is the moment the window asks the server what is new.
+    await shell({ repo_action: { what: 'fetch', message: '', conflicted: false } });
+    invoke.mockClear();
+    await fireEvent.keyDown(window, { key: 'l', ctrlKey: true });
+    await waitFor(() => {
+      if (!invoke.mock.calls.some((c) => c[0] === 'lfs_locks')) throw new Error('not read again');
+    });
+  });
+
+  it('does not read them again after a fetch that failed', async () => {
+    await shell({ repo_action: new Error('Could not resolve host') });
+    invoke.mockClear();
+    await fireEvent.keyDown(window, { key: 'l', ctrlKey: true });
+    await waitFor(() => {
+      if (!invoke.mock.calls.some((c) => c[0] === 'repo_action')) throw new Error('no fetch yet');
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(invoke.mock.calls.some((c) => c[0] === 'lfs_locks')).toBe(false);
+  });
+
   it('opens Preferences on Ctrl+comma, as every desktop application does', async () => {
     const { container } = await shell();
     expect(container.querySelector('.prefs')).toBeNull();
@@ -1894,6 +1916,37 @@ describe('what an action leaves behind', () => {
     });
     expect(invoke.mock.calls.some(([cmd]) => cmd === 'graph_rewalk')).toBe(false);
   });
+
+  /**
+   * The graph draws every stash on the stack, and dropping one below the top moves no ref.
+   * Left at "did a ref move", the dropped stash stayed drawn.
+   */
+  it('rewalks when the stash stack changed, though no ref moved', async () => {
+    const stash = (index: number, oid: string) => ({
+      index,
+      oid,
+      branch: 'master',
+      message: `stash ${index}`,
+      time: 1_756_000_000,
+      automatic: false,
+      name: `stash ${index}`,
+      row: null,
+    });
+    const two = [stash(0, 'a'.repeat(40)), stash(1, 'b'.repeat(40))];
+    const { container } = await shell({ ...fetched, repo_refs: spikeOn(1), repo_stashes: two });
+    wire({ ...fetched, repo_refs: spikeOn(1), repo_stashes: [two[0]] });
+    invoke.mockClear();
+
+    await fireEvent.click(
+      [...container.querySelectorAll('button.action')].find(
+        (b) => b.getAttribute('aria-label') === 'Fetch',
+      ) as HTMLButtonElement,
+    );
+
+    await waitFor(() => {
+      if (!invoke.mock.calls.some(([cmd]) => cmd === 'graph_rewalk')) throw new Error('no rewalk');
+    });
+  });
 });
 
 describe('the labels a row cannot fit', () => {
@@ -2534,6 +2587,57 @@ describe('moving down the list with the keyboard', () => {
     expect(labels).not.toContain('Discard its changes');
   });
 
+  it('calls a new folder a folder, and says everything in it goes', async () => {
+    // git lists a directory nobody has added as one entry, `build/`. Its menu offered to
+    // "Delete the file", and the question said "The file is removed" about a folder and
+    // everything inside it.
+    const { container } = await shell({
+      repo_status: {
+        entries: [{ path: 'build/', index: 'unmodified', worktree: 'untracked' }],
+        conflicted: [],
+      },
+    });
+
+    const wip = await waitFor(() => {
+      const found = container.querySelector('button.row.wip');
+      if (!found) throw new Error('no WIP row yet');
+      return found as HTMLButtonElement;
+    });
+    await fireEvent.click(wip);
+
+    const row = await waitFor(() => {
+      const found = [...container.querySelectorAll('aside li')].find(
+        (li) => li.querySelector('div.row') !== null && li.textContent?.includes('build/'),
+      );
+      if (!found) throw new Error('no staging row yet');
+      return found as HTMLElement;
+    });
+    await fireEvent.contextMenu(row.querySelector('div.row') as HTMLElement);
+
+    const labels = await waitFor(() => {
+      const found = [...document.querySelectorAll('.menu .label')].map((e) =>
+        e.textContent?.trim(),
+      );
+      if (found.length === 0) throw new Error('no menu yet');
+      return found;
+    });
+    expect(labels).toContain('Delete the folder');
+    expect(labels).toContain('Stash this folder');
+    expect(labels).not.toContain('Delete the file');
+
+    const item = [...document.querySelectorAll('.menu .label')]
+      .find((e) => e.textContent?.trim() === 'Delete the folder')
+      ?.closest('button') as HTMLButtonElement;
+    await fireEvent.click(item);
+    const dialog = await waitFor(() => {
+      const found = document.querySelector('[role="dialog"]');
+      if (!found) throw new Error('no question yet');
+      return found as HTMLElement;
+    });
+    expect(dialog.textContent).toContain('everything in it');
+    expect(dialog.textContent).not.toContain('The file');
+  });
+
   it('does not promise a last commit for a file that is only staged', async () => {
     // Staged as added is in the index and in no commit. The question said the last commit
     // still had it, which is the sentence for a file that has been committed once.
@@ -2576,5 +2680,530 @@ describe('moving down the list with the keyboard', () => {
     });
     expect(dialog.textContent).toContain('nothing to bring it back from');
     expect(dialog.textContent).not.toContain('last commit still has it');
+  });
+});
+
+describe('an action that finishes after another tab is in front', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  /**
+   * Every read keeps whichever load was asked for last. A fetch left running in one tab and
+   * finishing once another was in front read the first repository's branches and files again,
+   * into the window showing the second.
+   */
+  it('does not read its own repository into the one now showing', async () => {
+    const other = '/srv/other';
+    const both = {
+      tabs: [
+        { id: 1, path: REPO, group: null },
+        { id: 2, path: other, group: null },
+      ],
+      groups: [],
+    };
+    const base = answers();
+    const table = answers({
+      session_get: { ...both, active: 1 },
+      tab_open: { ...both, active: 1 },
+      tab_activate: { ...both, active: 2 },
+      open_repo: (args: { path: string }) => ({
+        ...(base.open_repo as object),
+        path: args.path,
+        gitDir: `${args.path}/.git`,
+      }),
+    });
+    let finish: (value: unknown) => void = () => undefined;
+    const calls: Array<[string, string | undefined]> = [];
+    invoke.mockImplementation(async (cmd: string, args: { path?: string } = {}) => {
+      calls.push([cmd, args.path]);
+      if (cmd === 'repo_action') {
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      }
+      if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+      const answer = table[cmd];
+      return typeof answer === 'function' ? answer(args) : answer;
+    });
+
+    const view = render(App);
+    await waitFor(() => {
+      if (view.container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await fireEvent.keyDown(window, { key: 'l', ctrlKey: true });
+    await waitFor(() => {
+      if (!calls.some(([cmd]) => cmd === 'repo_action')) throw new Error('no fetch yet');
+    });
+
+    const tabs = [...view.container.querySelectorAll('nav.bar .tab .pick')];
+    await fireEvent.click(tabs[1] as HTMLElement);
+    await waitFor(() => {
+      if (!calls.some(([cmd, path]) => cmd === 'repo_refs' && path === other)) {
+        throw new Error('the second tab has not loaded');
+      }
+    });
+    const switched = calls.length;
+
+    finish({ what: 'fetch', message: '', conflicted: false, stopped: false });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    const after = calls.slice(switched).filter(([, path]) => path === REPO);
+    expect(after.map(([cmd]) => cmd)).not.toContain('repo_refs');
+    expect(after.map(([cmd]) => cmd)).not.toContain('repo_status');
+  });
+
+  it('says a failure there, naming the repository, and reads nothing of it', async () => {
+    const other = '/srv/other';
+    const both = {
+      tabs: [
+        { id: 1, path: REPO, group: null },
+        { id: 2, path: other, group: null },
+      ],
+      groups: [],
+    };
+    const base = answers();
+    const table = answers({
+      session_get: { ...both, active: 1 },
+      tab_open: { ...both, active: 1 },
+      tab_activate: { ...both, active: 2 },
+      open_repo: (args: { path: string }) => ({
+        ...(base.open_repo as object),
+        path: args.path,
+        gitDir: `${args.path}/.git`,
+      }),
+    });
+    let fail: (reason: unknown) => void = () => undefined;
+    const calls: Array<[string, string | undefined]> = [];
+    invoke.mockImplementation(async (cmd: string, args: { path?: string } = {}) => {
+      calls.push([cmd, args.path]);
+      if (cmd === 'repo_action') {
+        return new Promise((_, reject) => {
+          fail = reject;
+        });
+      }
+      if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+      const answer = table[cmd];
+      return typeof answer === 'function' ? answer(args) : answer;
+    });
+
+    const view = render(App);
+    await waitFor(() => {
+      if (view.container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await fireEvent.keyDown(window, { key: 'l', ctrlKey: true });
+    await waitFor(() => {
+      if (!calls.some(([cmd]) => cmd === 'repo_action')) throw new Error('no fetch yet');
+    });
+    const tabs = [...view.container.querySelectorAll('nav.bar .tab .pick')];
+    await fireEvent.click(tabs[1] as HTMLElement);
+    await waitFor(() => {
+      if (!calls.some(([cmd, path]) => cmd === 'repo_refs' && path === other)) {
+        throw new Error('the second tab has not loaded');
+      }
+    });
+    const switched = calls.length;
+
+    fail({ code: 'git_error', message: 'Could not read from remote repository.', what: 'fetch' });
+    await waitFor(() => {
+      const toast = view.container.querySelector('.toast');
+      if (!toast?.textContent?.includes('fetch failed')) throw new Error('no toast yet');
+      expect(toast.querySelector('.where')?.textContent).toBe(REPO.split('/').at(-1));
+    });
+    const after = calls.slice(switched).filter(([, path]) => path === REPO);
+    expect(after.map(([cmd]) => cmd)).not.toContain('repo_refs');
+    expect(after.map(([cmd]) => cmd)).not.toContain('repo_status');
+    // Nor in the status line, which says nothing of which repository it is about.
+    expect(view.container.querySelector('.report')).toBeNull();
+  });
+
+  const OTHER = '/srv/other';
+  const TOPIC = {
+    name: 'refs/heads/topic',
+    short: 'topic',
+    kind: { kind: 'local_branch' },
+    target: frameOids[0] ?? 'a'.repeat(40),
+    peeled: null,
+    upstream: null,
+    ahead: 0,
+    behind: 0,
+    row: 0,
+  };
+
+  /** Two tabs, the first in front, each repository answering for itself. */
+  function twoTabs(over: Record<string, unknown> = {}) {
+    const both = {
+      tabs: [
+        { id: 1, path: REPO, group: null },
+        { id: 2, path: OTHER, group: null },
+      ],
+      groups: [],
+    };
+    let active = 1;
+    const base = answers();
+    const table = answers({
+      session_get: () => ({ ...both, active }),
+      tab_open: () => ({ ...both, active }),
+      tab_activate: (args: { id: number }) => {
+        active = args.id;
+        return { ...both, active };
+      },
+      open_repo: (args: { path: string }) => ({
+        ...(base.open_repo as object),
+        path: args.path,
+        gitDir: `${args.path}/.git`,
+      }),
+      repo_refs: [TOPIC],
+      ...over,
+    });
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+      const answer = table[cmd];
+      if (answer instanceof Error) throw answer;
+      return typeof answer === 'function' ? (answer as (a: unknown) => unknown)(args) : answer;
+    });
+  }
+
+  function sentActions(): Array<[string, string]> {
+    return invoke.mock.calls
+      .filter(([cmd]) => cmd === 'repo_action')
+      .map(([, a]) => [
+        (a as { action: { kind: string } }).action.kind,
+        (a as { path: string }).path,
+      ]);
+  }
+
+  async function otherLoaded() {
+    await waitFor(() => {
+      const loaded = invoke.mock.calls.some(
+        ([cmd, a]) => cmd === 'repo_refs' && (a as { path?: string }).path === OTHER,
+      );
+      if (!loaded) throw new Error('the second tab has not loaded');
+    });
+  }
+
+  async function menuItem(container: HTMLElement, label: string): Promise<HTMLButtonElement> {
+    const dots = await waitFor(() => {
+      const found = container.querySelector('[title="What can be done with topic"]');
+      if (!found) throw new Error('no topic yet');
+      return found as HTMLElement;
+    });
+    await fireEvent.click(dots);
+    return waitFor(() => {
+      const found = [...container.querySelectorAll('.menu .label')].find(
+        (e) => e.textContent?.trim() === label,
+      );
+      if (!found) throw new Error(`no ${label} yet`);
+      return found.closest('button') as HTMLButtonElement;
+    });
+  }
+
+  /**
+   * A question is about the repository it was asked in. Another tab chosen under it from the
+   * keyboard left it up, and answering it deleted, reset or checked out in the other one.
+   */
+  it('puts a question away when another tab is chosen under it', async () => {
+    twoTabs({
+      repo_action: (a: { action: { kind: string } }) => ({
+        what: a.action.kind,
+        conflicted: false,
+        message: '',
+        stopped: false,
+      }),
+    });
+    const { container } = render(App);
+    await waitFor(() => {
+      if (container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await fireEvent.click(await menuItem(container, 'Delete topic…'));
+    const dialog = await waitFor(() => {
+      const found = container.querySelector('[role="dialog"]');
+      if (!found) throw new Error('no question yet');
+      return found as HTMLElement;
+    });
+    await fireEvent.keyDown((document.activeElement as HTMLElement | null) ?? dialog, {
+      key: 'Tab',
+      code: 'Tab',
+      ctrlKey: true,
+      bubbles: true,
+    });
+    await otherLoaded();
+    await waitFor(() => {
+      if (container.querySelector('[role="dialog"]')) throw new Error('still asking');
+    });
+    expect(sentActions().map(([kind]) => kind)).not.toContain('branchDelete');
+  });
+
+  /**
+   * A checkout reads its repository again afterwards and puts it in front. One that finished
+   * reloading after another tab was chosen put the first repository back under the second
+   * tab's name, and every action after it went there.
+   */
+  it('leaves the tab in front alone when a checkout finishes reloading late', async () => {
+    let checkedOut = false;
+    let release: () => void = () => undefined;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    twoTabs({
+      repo_status: async (a: { path: string }) => {
+        if (a.path === REPO && checkedOut) await hold;
+        return { entries: [], conflicted: [] };
+      },
+      repo_action: (a: { action: { kind: string } }) => {
+        if (a.action.kind === 'checkout') checkedOut = true;
+        return { what: a.action.kind, conflicted: false, message: '', stopped: false };
+      },
+    });
+    const { container } = render(App);
+    await waitFor(() => {
+      if (container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await fireEvent.click(await menuItem(container, 'Checkout topic'));
+    await waitFor(() => {
+      if (!sentActions().some(([kind]) => kind === 'checkout')) throw new Error('not yet');
+    });
+    await fireEvent.keyDown(document.body, { key: 'Tab', code: 'Tab', ctrlKey: true });
+    await otherLoaded();
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    await fireEvent.keyDown(window, { key: 'l', ctrlKey: true });
+    await waitFor(() => {
+      if (!sentActions().some(([kind]) => kind === 'fetch')) throw new Error('no fetch yet');
+    });
+    expect(sentActions().find(([kind]) => kind === 'fetch')?.[1]).toBe(OTHER);
+  });
+
+  /**
+   * Taking work along is three actions — stash, check out, put back — and each took the
+   * repository of whichever tab was in front when it started. Another tab chosen during the
+   * checkout had the stash put back into it, and the work stayed stashed where it was made.
+   */
+  it('finishes a chain of steps in the repository it started in', async () => {
+    const other = '/srv/other';
+    const both = {
+      tabs: [
+        { id: 1, path: REPO, group: null },
+        { id: 2, path: other, group: null },
+      ],
+      groups: [],
+    };
+    const base = answers();
+    const table = answers({
+      session_get: { ...both, active: 1 },
+      tab_open: { ...both, active: 1 },
+      tab_activate: { ...both, active: 2 },
+      open_repo: (args: { path: string }) => ({
+        ...(base.open_repo as object),
+        path: args.path,
+        gitDir: `${args.path}/.git`,
+      }),
+      repo_refs: [
+        {
+          name: 'refs/heads/topic',
+          short: 'topic',
+          kind: { kind: 'local_branch' },
+          target: frameOids[0] ?? 'a'.repeat(40),
+          peeled: null,
+          upstream: null,
+          ahead: 0,
+          behind: 0,
+          row: 0,
+        },
+      ],
+    });
+    let stashed = false;
+    let finish: (value: unknown) => void = () => undefined;
+    const sent: Array<[string, string | undefined]> = [];
+    invoke.mockImplementation(
+      async (cmd: string, args: { path?: string; action?: { kind: string } } = {}) => {
+        if (cmd === 'repo_action') {
+          const kind = args.action?.kind ?? '';
+          sent.push([kind, args.path]);
+          if (kind === 'stashPush') stashed = true;
+          if (kind === 'checkout' && !stashed) {
+            throw new Error(
+              'git checkout exited with 1: error: Your local changes to the following files ' +
+                'would be overwritten by checkout:\n\tCHANGES.md\nPlease commit your changes or ' +
+                'stash them before you switch branches.\nAborting',
+            );
+          }
+          if (kind === 'checkout') {
+            return new Promise((resolve) => {
+              finish = resolve;
+            });
+          }
+          return { what: kind, conflicted: false, message: '', stopped: false };
+        }
+        if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+        const answer = table[cmd];
+        return typeof answer === 'function' ? answer(args) : answer;
+      },
+    );
+
+    const view = render(App);
+    const container = view.container;
+    await waitFor(() => {
+      if (container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    const dots = await waitFor(() => {
+      const found = container.querySelector('[title="What can be done with topic"]');
+      if (!found) throw new Error('no topic yet');
+      return found as HTMLElement;
+    });
+    await fireEvent.click(dots);
+    const checkout = await waitFor(() => {
+      const found = [...container.querySelectorAll('.menu .label')].find(
+        (e) => e.textContent?.trim() === 'Checkout topic',
+      );
+      if (!found) throw new Error('no checkout yet');
+      return found.closest('button') as HTMLButtonElement;
+    });
+    await fireEvent.click(checkout);
+    const dialog = await waitFor(() => {
+      const found = container.querySelector('[role="dialog"]');
+      if (!found) throw new Error('no question yet');
+      return found as HTMLElement;
+    });
+    const take = [...dialog.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Take them along',
+    );
+    await fireEvent.click(take as HTMLElement);
+    await waitFor(() => {
+      if (sent.filter(([kind]) => kind === 'checkout').length < 2) throw new Error('not yet');
+    });
+
+    const tabs = [...container.querySelectorAll('nav.bar .tab .pick')];
+    await fireEvent.click(tabs[1] as HTMLElement);
+    await waitFor(() => {
+      const loaded = invoke.mock.calls.some(
+        ([cmd, a]) => cmd === 'repo_refs' && (a as { path?: string }).path === other,
+      );
+      if (!loaded) throw new Error('the second tab has not loaded');
+    });
+    finish({ what: 'checkout topic', message: '', conflicted: false, stopped: false });
+    await waitFor(() => {
+      if (sent.at(-1)?.[0] !== 'stashApply') throw new Error('not put back yet');
+    });
+    expect(sent.map(([, path]) => path)).toEqual([REPO, REPO, REPO, REPO]);
+  });
+});
+
+describe('a reload that finishes after another tab is in front', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  const OTHER_TAB = '/srv/other';
+
+  function branch(short: string) {
+    return {
+      name: `refs/heads/${short}`,
+      short,
+      kind: { kind: 'local_branch' },
+      target: frameOids[0] ?? 'a'.repeat(40),
+      peeled: null,
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      row: 0,
+    };
+  }
+
+  function twoTabsHeld(over: Record<string, unknown>, hook: (cmd: string, args: Record<string, unknown>) => Promise<unknown> | undefined) {
+    const both = {
+      tabs: [
+        { id: 1, path: REPO, group: null },
+        { id: 2, path: OTHER_TAB, group: null },
+      ],
+      groups: [],
+    };
+    let active = 1;
+    const base = answers();
+    const table = answers({
+      session_get: () => ({ ...both, active }),
+      tab_open: () => ({ ...both, active }),
+      tab_activate: (a: { id: number }) => { active = a.id; return { ...both, active }; },
+      open_repo: (args: { path: string }) => ({
+        ...(base.open_repo as object),
+        path: args.path,
+        gitDir: `${args.path}/.git`,
+      }),
+      repo_refs: (args: { path: string }) => [branch(args.path === REPO ? 'only-in-one' : 'only-in-two')],
+      repo_action: (a: { action: { kind: string } }) => ({ what: a.action.kind, conflicted: false, message: '', stopped: false }),
+      ...over,
+    });
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      const held = hook(cmd, args);
+      if (held) await held;
+      if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+      const answer = table[cmd];
+      if (answer instanceof Error) throw answer;
+      return typeof answer === 'function' ? (answer as (a: unknown) => unknown)(args) : answer;
+    });
+  }
+
+  /**
+   * A commit reads everything again afterwards, the graph included, which on a large
+   * repository takes seconds. Another tab chosen during it had the first repository's branches
+   * and undo land under the second tab's name, and a branch deleted from that list was deleted
+   * in the second repository.
+   */
+  it('keeps a commit\'s reload out of a tab chosen during it', async () => {
+    let committed = false;
+    let release: () => void = () => undefined;
+    const hold = new Promise<void>((r) => { release = r; });
+    twoTabsHeld(
+      {
+        repo_status: {
+          entries: [{ path: 'a.txt', staged: 'modified', worktree: null, conflict: null }],
+          conflicted: [],
+        },
+        commit_staged: { entries: [], conflicted: [] },
+      },
+      (cmd, args) => {
+        if (cmd === 'commit_staged') committed = true;
+        if (cmd === 'repo_status' && args.path === REPO && committed) return hold;
+        return undefined;
+      },
+    );
+    const { container } = render(App);
+    await waitFor(() => {
+      if (!container.querySelector('button.row.wip')) throw new Error('no wip');
+    });
+    await fireEvent.click(container.querySelector('button.row.wip') as HTMLButtonElement);
+    await waitFor(() => {
+      if (!container.querySelector('input.summary')) throw new Error('no staging panel yet');
+    });
+    const summary = container.querySelector('input.summary') as HTMLInputElement;
+    summary.value = 'msg';
+    await fireEvent.input(summary);
+    await fireEvent.keyDown(summary, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => { if (!committed) throw new Error('no commit'); });
+    await new Promise((r) => setTimeout(r, 20));
+    await fireEvent.keyDown(document.body, { key: 'Tab', code: 'Tab', ctrlKey: true });
+    await waitFor(() => {
+      const loaded = invoke.mock.calls.some(
+        ([cmd, a]) => cmd === 'repo_refs' && (a as { path?: string }).path === OTHER_TAB,
+      );
+      if (!loaded) throw new Error('the second tab has not loaded');
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    const mark = invoke.mock.calls.length;
+    release();
+    await new Promise((r) => setTimeout(r, 400));
+    const later = invoke.mock.calls
+      .slice(mark)
+      .filter(([, a]) => (a as { path?: string } | undefined)?.path === REPO)
+      .map(([cmd]) => cmd as string);
+    expect(later).not.toContain('repo_refs');
+    expect(later).not.toContain('repo_journal');
+    const names = [...container.querySelectorAll('[title^="What can be done with"]')].map((e) =>
+      e.getAttribute('title'),
+    );
+    expect(names).toEqual(['What can be done with only-in-two']);
   });
 });

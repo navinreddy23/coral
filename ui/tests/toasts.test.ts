@@ -104,6 +104,25 @@ describe('what to call an outcome that did not complete', () => {
     expect(said.kind).toBe('warn');
   });
 
+  it('calls a stop with nothing conflicted stopped, and keeps git\'s reason', () => {
+    // A patch for a file this repository never had cannot be merged at all. It stopped with
+    // no file conflicted, and the toast said "apply a patch complete" in green over the error.
+    const said = phrase(
+      'apply a patch',
+      "error: invalid object 100644 0247d8f6 for 'img.png'\n" +
+        'error: Repository lacks necessary blobs to fall back on 3-way merge.\n' +
+        'hint: When you have resolved this problem, run "git am --continue".\n' +
+        'Patch failed at 0001 art: make the square blue',
+      false,
+      true,
+    );
+    expect(said.kind).toBe('warn');
+    expect(said.title).toBe('apply a patch stopped');
+    expect(said.detail).toContain('lacks necessary blobs');
+    expect(said.detail).toContain('Patch failed at 0001');
+    expect(said.detail).not.toContain('hint:');
+  });
+
   it('still calls a stopped rebase a conflict', () => {
     const said = phrase('rebase onto main', 'error: could not apply 1a2b3c4', true);
     expect(said.title).toBe('rebase onto main stopped on conflicts');
@@ -170,5 +189,43 @@ describe('what to call an outcome that did not complete', () => {
   it('still warns about a conflict, and still notices nothing to do', () => {
     expect(outcomeToast('merge', 'merge feature', 'CONFLICT (content)', true).kind).toBe('warn');
     expect(outcomeToast('pull', 'pull', 'Already up to date.', false).kind).toBe('info');
+  });
+});
+
+describe('a stop git explains with commands to type', () => {
+  it('is said the way the merge tool beside it says it', () => {
+    const empty = outcomeToast(
+      'cherryPick',
+      'cherry-pick db25fa9d',
+      'The previous cherry-pick is now empty, possibly due to conflict resolution.\n' +
+        'If you wish to commit it anyway, use:\n\n    git commit --allow-empty\n\n' +
+        "Otherwise, please use 'git cherry-pick --skip'",
+      false,
+      true,
+    );
+    expect(empty.title).toBe('cherry-pick db25fa9d stopped');
+    expect(empty.detail).toContain('nothing left to record');
+    expect(empty.detail).not.toContain('allow-empty');
+
+    const edit = outcomeToast(
+      'rebase',
+      'rebase',
+      'Stopped at 2e18675...  third\nYou can amend the commit now, with\n\n  git commit --amend\n',
+      false,
+      true,
+    );
+    expect(edit.detail).toContain('Stopped at 2e18675 third, as asked');
+    expect(edit.detail).not.toContain('git commit --amend');
+
+    // With git's own output first: the commit a change made at the last stop became.
+    const after = outcomeToast(
+      'rebase',
+      'rebase',
+      '[detached HEAD cff7b32] commit b\n 1 file changed, 1 insertion(+)\n' +
+        'Stopped at 2e18675...  third\nYou can amend the commit now, with\n',
+      false,
+      true,
+    );
+    expect(after.detail).toContain('Stopped at 2e18675 third, as asked');
   });
 });

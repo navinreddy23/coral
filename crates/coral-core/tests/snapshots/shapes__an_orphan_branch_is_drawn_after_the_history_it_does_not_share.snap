@@ -2,16 +2,16 @@
 source: crates/coral-core/tests/shapes.rs
 expression: h.picture()
 ---
-●  main: three
+●    main: three
 │
-●  main: two
+●    main: two
 │
-●  main: one
+●    main: one
 │
-●  base
+●    base
 
-●  pages: three
-│
-●  pages: two
-│
-●  pages: root
+  ●  pages: three
+  │
+  ●  pages: two
+  │
+  ●  pages: root

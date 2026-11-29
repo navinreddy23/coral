@@ -30,8 +30,44 @@ const MARKERS: &[&str] = &["fixup! ", "squash! ", "amend! "];
 /// The prose words of a message's first line.
 pub(crate) fn summary(text: &str) -> Vec<Word<'_>> {
     let mut words = Vec::new();
-    line(text, past_prefix(text), text.len(), &mut words);
+    line(text, past_prefix(text), merged_into(text), &mut words);
     words
+}
+
+/// Where the branch name starts in git's own merge summary, `Merge branch 'x' into main`, or
+/// the end of the text. git quotes what was merged but not the branch it went into, so that
+/// one was read as prose: `into rr-two` underlined "rr".
+fn merged_into(text: &str) -> usize {
+    let Some((head, branch)) = text.rsplit_once(" into ") else {
+        return text.len();
+    };
+    let gits_own = gits_merge(head) && !branch.is_empty() && !branch.contains(char::is_whitespace);
+    if gits_own {
+        head.len() + " into ".len()
+    } else {
+        text.len()
+    }
+}
+
+/// Whether this is how git words a merge: the kind, then what was merged, quoted —
+/// `Merge branch 'x'`, `Merge remote-tracking branch 'origin/x'`, `Merge tags 'v1' and 'v2'`.
+/// An apostrophe anywhere was taken for one, and "Merge Bob's fix into teh" went unchecked.
+fn gits_merge(head: &str) -> bool {
+    let Some(rest) = head.strip_prefix("Merge ") else {
+        return false;
+    };
+    let rest = rest.strip_prefix("remote-tracking ").unwrap_or(rest);
+    [
+        "branch ",
+        "branches ",
+        "tag ",
+        "tags ",
+        "commit ",
+        "commits ",
+    ]
+    .iter()
+    .filter_map(|kind| rest.strip_prefix(kind))
+    .any(|named| named.starts_with(['\'', '\u{2018}']))
 }
 
 /// The prose words of everything after the first line.
@@ -318,11 +354,33 @@ mod tests {
             ("Set a=b or x+y", &["Set", "or"]),
             (
                 "Merge branch 'feature-x' into main",
-                &["Merge", "branch", "into", "main"],
+                &["Merge", "branch", "into"],
             ),
             (
                 "Merge branch \u{2018}topic\u{2019} into main",
-                &["Merge", "branch", "into", "main"],
+                &["Merge", "branch", "into"],
+            ),
+            (
+                "Merge branch 'rr-one' into rr-two",
+                &["Merge", "branch", "into"],
+            ),
+            (
+                "Merge remote-tracking branch 'origin/x' into wip-ab",
+                &["Merge", "remote", "tracking", "branch", "into"],
+            ),
+            (
+                "Merge tags 'v1' and 'v2' into rel",
+                &["Merge", "tags", "and", "into"],
+            ),
+            // Only git's own form, which always quotes what it merged: a person's sentence
+            // that ends "into core" is still prose, apostrophe or not.
+            (
+                "Merge the parser into core",
+                &["Merge", "the", "parser", "into", "core"],
+            ),
+            (
+                "Merge Bob's fix into teh",
+                &["Merge", "Bob's", "fix", "into", "teh"],
             ),
             ("e.g. this, i.e. that", &["this", "that"]),
         ];

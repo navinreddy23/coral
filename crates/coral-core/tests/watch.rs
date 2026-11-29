@@ -403,3 +403,23 @@ async fn a_submodule_cloned_or_emptied_is_news_though_status_is_unchanged() {
     let again = loc.narrow(&runner, &mut seen, claimed).await.unwrap();
     assert_eq!(again, None, "and then nothing further");
 }
+
+/// Dropping a stash below the top moves no ref, only the reflog the stack is kept in. The graph
+/// draws every stash, so the cached walk has to be told: kept, the dropped one stayed drawn.
+#[tokio::test]
+async fn dropping_a_stash_below_the_top_changes_what_the_walk_is_cached_by() {
+    let repo = TestRepo::new().write("a.txt", "one\n").commit("first");
+    for word in ["older", "newest"] {
+        std::fs::write(repo.path().join("a.txt"), format!("{word}\n")).unwrap();
+        repo.git(["stash", "push", "--message", word]);
+    }
+    let runner = GitRunner::discover().await.unwrap();
+    let loc = located(&repo).await;
+    let before = loc.refs_fingerprint(&runner).await.unwrap();
+    let top = repo.git(["rev-parse", "refs/stash"]);
+
+    repo.git(["stash", "drop", "stash@{1}"]);
+
+    assert_eq!(repo.git(["rev-parse", "refs/stash"]), top, "no ref moved");
+    assert_ne!(loc.refs_fingerprint(&runner).await.unwrap(), before);
+}

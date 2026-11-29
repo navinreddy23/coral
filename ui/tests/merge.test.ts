@@ -5,6 +5,7 @@ vi.mock("../src/ipc/invoke", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 const { MergeState, hasMarkers, render } = await import("../src/state/merge.svelte");
+const { plainly } = await import("../src/state/toasts.svelte");
 const commands = await import("../src/ipc/commands");
 import type { Block } from "../src/ipc/types";
 
@@ -405,6 +406,18 @@ describe("stepping an operation on", () => {
     expect(merge.stopped).toContain("could not apply 91e605d");
   });
 
+  it("keeps a refusal on screen after reading the operation again", async () => {
+    // The read that follows a step clears the error, and the refusal was set before it: a
+    // Continue that the engine refused said nothing at all.
+    const merge = loaded();
+    vi.spyOn(commands, "operationStep").mockRejectedValue(
+      new Error("nothing is staged for this patch, so continuing has nothing to record"),
+    );
+
+    expect(await merge.step("continue")).toBe(false);
+    expect(merge.error).toContain("nothing is staged for this patch");
+  });
+
   it("drops it once the operation finishes", async () => {
     const merge = loaded();
     vi.spyOn(commands, "operationStep").mockResolvedValue({
@@ -449,5 +462,93 @@ describe('a resolution typed by hand', () => {
 
     merge.edited = 'top\nmine\n';
     expect(merge.settled).toBe(true);
+  });
+});
+
+describe("a rebase stopped at an edit", () => {
+  it("says what it is waiting for without git's commands to type", () => {
+    const said = plainly(
+      "Rebasing (2/3)\rStopped at 1a2b3c4...  tidy the parser\nYou can amend the commit now, with\n\n" +
+        "  git commit --amend \n\nOnce you are satisfied with your changes, run\n\n  git rebase --continue\n",
+    );
+    expect(said).toBe(
+      "Stopped at 1a2b3c4 tidy the parser, as asked, so it can be changed. Commit with " +
+        "\u201cAmend the previous commit\u201d ticked to change it, or commit after it to add " +
+        "to it, then Continue.",
+    );
+  });
+});
+
+describe("why an operation stopped", () => {
+  const operation = (state: "cherry_pick" | "merge", theirs: string) => ({
+    state,
+    labels: { ours: "main", theirs, swapped: false },
+    progress: null,
+    headName: null,
+    stoppedAt: null,
+    interactive: false,
+    resumable: true,
+    applying: false,
+    prepared: null,
+  });
+
+  it("is kept while the same operation is read again", async () => {
+    const merge = new MergeState();
+    vi.spyOn(commands, "repoConflicts").mockResolvedValue([]);
+    vi.spyOn(commands, "repoOperation").mockResolvedValue(operation("cherry_pick", "fix"));
+    await merge.load("/repo");
+    merge.stoppedBy("The previous cherry-pick is now empty", false);
+
+    await merge.load("/repo");
+    expect(merge.nothingToRecord).toBe(true);
+    expect(merge.stopped).toContain("nothing left to record");
+  });
+
+  it("goes when a different one has taken its place", async () => {
+    // Aborted in a terminal and a merge started there before the window read the repository
+    // clean: the merge was shown as having nothing to record, with Continue held back.
+    const merge = new MergeState();
+    vi.spyOn(commands, "repoConflicts").mockResolvedValue([]);
+    vi.spyOn(commands, "repoOperation").mockResolvedValue(operation("cherry_pick", "fix"));
+    await merge.load("/repo");
+    merge.stoppedBy("The previous cherry-pick is now empty", false);
+
+    vi.spyOn(commands, "repoOperation").mockResolvedValue(operation("merge", "feature"));
+    await merge.load("/repo");
+    expect(merge.nothingToRecord).toBe(false);
+    expect(merge.withoutConflicts).toBe(false);
+    expect(merge.stopped).toBe("");
+  });
+});
+
+describe("reading two repositories in turn", () => {
+  it("keeps the one asked for last, whichever answers last", async () => {
+    // Another tab chosen while a read of the first was still out: the first answered last and
+    // its operation was shown over the second repository.
+    const merge = new MergeState();
+    const answers: Record<string, (value: unknown) => void> = {};
+    vi.spyOn(commands, "repoOperation").mockImplementation(
+      (path: string) => new Promise((resolve) => (answers[path] = resolve)) as never,
+    );
+    vi.spyOn(commands, "repoConflicts").mockResolvedValue([]);
+    const first = merge.load("/first");
+    const second = merge.load("/second");
+    const op = (state: string) => ({
+      state,
+      labels: { ours: "a", theirs: "b", swapped: false },
+      progress: null,
+      headName: null,
+      stoppedAt: null,
+      interactive: false,
+      resumable: true,
+      applying: false,
+      prepared: null,
+    });
+    await vi.waitFor(() => expect(Object.keys(answers)).toHaveLength(2));
+    answers["/second"]?.(op("clean"));
+    await second;
+    answers["/first"]?.(op("merge"));
+    await first;
+    expect(merge.operation?.state).toBe("clean");
   });
 });

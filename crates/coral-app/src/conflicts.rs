@@ -130,7 +130,14 @@ pub async fn operation_step(
         logged.stopped();
     }
     let after = loc.snapshot_refs(&runner).await?;
-    loc.journal_change(&label, before, after, coral_core::undo::Restore::Worktree)?;
+    // Continuing, skipping or aborting moves no remote's branches; a fetch on the timer that
+    // landed meanwhile did, and is not this step's to take back.
+    loc.journal_change(
+        &label,
+        before.without_remote_tracking(),
+        after.without_remote_tracking(),
+        coral_core::undo::Restore::Worktree,
+    )?;
     Ok(outcome)
 }
 

@@ -59,8 +59,14 @@
   let cloneUrl = $state('');
   let cloneParent = $state('');
   let cloneName = $state('');
-  // svelte-ignore state_referenced_locally
-  let cloneKey = $state(defaultSshKey);
+  /**
+   * A key picked by hand, and the profile key it was picked over. The page stays open behind a
+   * profile switch, and a key copied once at mount went on showing the old profile's.
+   */
+  let pickedKey = $state<{ over: string; path: string } | null>(null);
+  const cloneKey = $derived(
+    pickedKey !== null && pickedKey.over === defaultSshKey ? pickedKey.path : defaultSshKey,
+  );
   let cloneHistory = $state<CloneHistory>('full');
   let cloneSparse = $state(false);
   let cloneDepth = $state(1);
@@ -246,7 +252,7 @@
             <SshKeyField
               keys={sshKeys}
               value={cloneKey}
-              onChange={(path) => (cloneKey = path)}
+              onChange={(path) => (pickedKey = { over: defaultSshKey, path })}
               onChooseFile={onChooseSshKey}
             />
           </div>

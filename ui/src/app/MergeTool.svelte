@@ -371,7 +371,11 @@
         <li class="done">
           {merge.nothingToRecord
             ? 'Nothing is left to record here.'
-            : 'Every file is resolved. Continue when you are ready.'}
+            : merge.withoutConflicts && verb === 'patch'
+              ? 'This patch did not apply, so there is nothing here to resolve. Skip commit moves past it, and Abort puts the branch back.'
+              : merge.withoutConflicts
+                ? 'Nothing is conflicted. Continue when you are ready.'
+                : 'Every file is resolved. Continue when you are ready.'}
         </li>
       {/if}
     </ul>

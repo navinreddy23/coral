@@ -226,6 +226,114 @@ fn changing_the_url_writes_both_gitmodules_and_the_working_configuration() {
     );
 }
 
+/// What `.gitmodules` holds on disk that the index does not.
+fn unstaged_gitmodules(repo: &TestRepo) -> String {
+    repo.git(["diff", "--", ".gitmodules"])
+}
+
+#[test]
+fn a_new_url_is_staged_as_adding_and_deleting_a_submodule_are() {
+    // Left unstaged, the URL change was all `git rm` needed to refuse the delete that
+    // followed it: it will not stage a `.gitmodules` that has changes of its own.
+    let (repo, _inner) = with_submodule();
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_set_url(
+            &runner,
+            "external/dev-scripts",
+            "https://example.com/new.git",
+        )
+        .await
+        .unwrap();
+    });
+
+    assert_eq!(unstaged_gitmodules(&repo), "");
+    assert!(
+        repo.git(["diff", "--cached", "--", ".gitmodules"])
+            .contains("+\turl = https://example.com/new.git"),
+        "the new URL is staged"
+    );
+}
+
+#[test]
+fn a_new_url_leaves_an_edit_made_by_hand_unstaged() {
+    // Staging the file would take the hand edit with it, into a commit nobody asked for.
+    let (repo, _inner) = with_submodule();
+    let declared = std::fs::read_to_string(repo.path().join(".gitmodules")).unwrap();
+    std::fs::write(
+        repo.path().join(".gitmodules"),
+        format!("{declared}\tbranch = main\n"),
+    )
+    .unwrap();
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_set_url(
+            &runner,
+            "external/dev-scripts",
+            "https://example.com/new.git",
+        )
+        .await
+        .unwrap();
+    });
+
+    let unstaged = unstaged_gitmodules(&repo);
+    assert!(unstaged.contains("+\tbranch = main"), "{unstaged}");
+    assert!(
+        unstaged.contains("+\turl = https://example.com/new.git"),
+        "{unstaged}"
+    );
+}
+
+#[test]
+fn a_url_change_then_a_delete_removes_the_submodule() {
+    let (repo, _inner) = with_submodule();
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_set_url(
+            &runner,
+            "external/dev-scripts",
+            "https://example.com/new.git",
+        )
+        .await
+        .unwrap();
+        loc.submodule_remove(&runner, "external/dev-scripts", true)
+            .await
+            .unwrap();
+    });
+
+    assert!(!repo.path().join("external/dev-scripts").exists());
+    assert_eq!(repo.git(["ls-files", "--", "external/dev-scripts"]), "");
+}
+
+#[test]
+fn a_delete_git_refuses_leaves_the_submodule_as_it_was() {
+    // `deinit` empties the working copy and drops the configuration before `git rm` gets its
+    // say; when `rm` then refused, the submodule was left half deleted and no longer cloned.
+    let (repo, _inner) = with_submodule();
+    let declared = std::fs::read_to_string(repo.path().join(".gitmodules")).unwrap();
+    std::fs::write(
+        repo.path().join(".gitmodules"),
+        format!("{declared}\tbranch = main\n"),
+    )
+    .unwrap();
+    let refused = run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_remove(&runner, "external/dev-scripts", true)
+            .await
+    });
+
+    assert!(
+        refused.is_err(),
+        "git refuses to stage a .gitmodules with changes of its own"
+    );
+    assert!(repo.path().join("external/dev-scripts/lib.txt").exists());
+    assert_ne!(
+        repo.git(["config", "--get", "submodule.external/dev-scripts.url"]),
+        "",
+        "the configuration deinit drops is still there"
+    );
+}
+
 #[test]
 fn removing_a_submodule_takes_its_working_copy_its_entry_and_its_clone() {
     // All three, because leaving the clone behind is what makes adding it back at the same
@@ -645,7 +753,16 @@ fn a_submodule_that_cannot_be_cloned_does_not_leave_the_others_empty() {
             .submodule_init(&runner, &paths, true, false)
             .await
             .unwrap_err();
-        assert_eq!(err.code(), "git_error", "the clone that failed is reported");
+        // "update 2 submodules failed" read as though neither had been, when one was.
+        let said = err.to_string();
+        assert!(
+            said.contains("external/dev-scripts is updated, vendor/tool is not"),
+            "{said}"
+        );
+        assert!(
+            said.contains("no-such-repository"),
+            "with git's reason: {said}"
+        );
     });
 
     assert!(
