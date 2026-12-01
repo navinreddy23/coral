@@ -1,6 +1,6 @@
 use coral_core::ops::{CommitOpts, ResetMode};
 use coral_core::process::GitRunner;
-use coral_core::repo::RepoLocation;
+use coral_core::repo::{OpState, RepoLocation};
 use coral_core::testutil::TestRepo;
 use coral_core::undo::{Journal, JournalEntry, RefSnapshot, Restore};
 
@@ -18,6 +18,7 @@ fn entry(label: &str, before: RefSnapshot, after: RefSnapshot) -> JournalEntry {
         at: 0,
         restore: Restore::Worktree,
         redo: Restore::Worktree,
+        left_open: false,
     }
 }
 
@@ -1081,4 +1082,141 @@ async fn an_old_entry_holding_a_symbolic_branch_can_still_be_undone() {
         format!("refs/heads/{trunk}"),
         "and the alias is still an alias"
     );
+}
+
+/// A feature branch whose one commit and the trunk's both rewrite `a.txt`, checked out, so a
+/// rebase of it onto the trunk stops on the conflict. Returns the trunk's name and the tip.
+fn rebase_that_stops() -> (TestRepo, String, String) {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    let trunk = repo
+        .git(["rev-parse", "--abbrev-ref", "HEAD"])
+        .trim()
+        .to_owned();
+    repo.git(["checkout", "-q", "-b", "feature"]);
+    let repo = repo.write("a.txt", "feature\n").commit("the feature's a");
+    let tip = repo.git(["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git(["checkout", "-q", &trunk]);
+    let repo = repo.write("a.txt", "trunk\n").commit("the trunk's a");
+    repo.git(["checkout", "-q", "feature"]);
+    (repo, trunk, tip)
+}
+
+/// Starts the rebase and journals it the way the window journals an action.
+async fn start_rebase(repo: &TestRepo, loc: &RepoLocation, runner: &GitRunner, trunk: &str) {
+    let before = loc.snapshot_refs(runner).await.unwrap();
+    let started = repo.command(["rebase", trunk]).output().unwrap();
+    assert!(
+        !started.status.success(),
+        "the rebase stops on the conflict"
+    );
+    let after = loc.snapshot_refs(runner).await.unwrap();
+    loc.journal_change(
+        &format!("rebase onto {trunk}"),
+        before,
+        after,
+        Restore::Worktree,
+    )
+    .unwrap();
+}
+
+/// Takes one step of the operation and journals it the way the conflict tool does.
+async fn step(repo: &TestRepo, loc: &RepoLocation, runner: &GitRunner, label: &str, args: &[&str]) {
+    let before = loc
+        .snapshot_refs(runner)
+        .await
+        .unwrap()
+        .without_remote_tracking();
+    repo.git(args);
+    let after = loc
+        .snapshot_refs(runner)
+        .await
+        .unwrap()
+        .without_remote_tracking();
+    loc.journal_change(label, before, after, Restore::Worktree)
+        .unwrap();
+}
+
+/// A rebase that stops is journaled as its start, whatever is done at the stop, and the
+/// Continue that finishes it. Undo stepped back through those one at a time, and the first
+/// step put the branch back while leaving HEAD detached on the rewritten commit with no rebase
+/// in progress — a state nobody had been in, two more undos away from the one they had.
+#[tokio::test]
+async fn undoing_a_rebase_that_stopped_puts_the_branch_back_in_one_step() {
+    let (repo, trunk, tip) = rebase_that_stops();
+    let (runner, loc) = open(&repo).await;
+    start_rebase(&repo, &loc, &runner, &trunk).await;
+    std::fs::write(repo.path().join("a.txt"), "both\n").unwrap();
+    repo.git(["add", "a.txt"]);
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "finish the rebase",
+        &["-c", "core.editor=true", "rebase", "--continue"],
+    )
+    .await;
+    let rebased = repo.git(["rev-parse", "HEAD"]).trim().to_owned();
+
+    let said = loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(said, format!("undid rebase onto {trunk}"));
+    assert_eq!(
+        repo.git(["symbolic-ref", "--short", "HEAD"]).trim(),
+        "feature"
+    );
+    assert_eq!(repo.git(["rev-parse", "HEAD"]).trim(), tip);
+    assert_eq!(loc.op_state(), OpState::Clean);
+
+    loc.undo_step(&runner, false).await.unwrap();
+    assert_eq!(
+        repo.git(["symbolic-ref", "--short", "HEAD"]).trim(),
+        "feature"
+    );
+    assert_eq!(
+        repo.git(["rev-parse", "HEAD"]).trim(),
+        rebased,
+        "and redo brings it back"
+    );
+}
+
+/// An abort puts everything back, so nothing of the operation is left to undo: undoing the
+/// abort put back the middle of a rebase that no longer existed.
+#[tokio::test]
+async fn an_aborted_rebase_leaves_nothing_of_itself_to_undo() {
+    let (repo, trunk, _) = rebase_that_stops();
+    let (runner, loc) = open(&repo).await;
+    start_rebase(&repo, &loc, &runner, &trunk).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "abort the rebase",
+        &["rebase", "--abort"],
+    )
+    .await;
+
+    let journal = Journal::load(&loc);
+    let labels: Vec<&str> = journal.entries.iter().map(|e| e.label.as_str()).collect();
+    assert!(labels.is_empty(), "{labels:?}");
+}
+
+/// Only what carries on from where the operation stopped is part of it. A rebase finished in
+/// a terminal leaves the window's start of it behind, and the next thing done here is not a
+/// step of that rebase.
+#[tokio::test]
+async fn a_rebase_finished_elsewhere_is_not_folded_into_what_comes_next() {
+    let (repo, trunk, _) = rebase_that_stops();
+    let (runner, loc) = open(&repo).await;
+    start_rebase(&repo, &loc, &runner, &trunk).await;
+    repo.git(["rebase", "--abort"]);
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    let repo = repo.write("b.txt", "b\n").commit("an unrelated commit");
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("commit", before, after, Restore::KeepChanges)
+        .unwrap();
+
+    let journal = Journal::load(&loc);
+    let labels: Vec<&str> = journal.entries.iter().map(|e| e.label.as_str()).collect();
+    assert_eq!(labels, [format!("rebase onto {trunk}").as_str(), "commit"]);
+    drop(repo);
 }

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use crate::error::CoralError;
 use crate::process::{GitCommand, GitRunner};
-use crate::repo::{Head, RepoLocation};
+use crate::repo::{Head, OpState, RepoLocation};
 use crate::status::{Change, StatusEntry};
 
 /// Where every ref pointed at one moment.
@@ -174,6 +174,19 @@ pub struct JournalEntry {
     /// matching them to it, and so is anything absent here.
     #[serde(default)]
     pub redo: Restore,
+    /// Left a merge, rebase, cherry-pick or revert stopped part way, so the step that finishes
+    /// it takes this one into itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left_open: bool,
+}
+
+impl JournalEntry {
+    /// Whether `next` starts where this one left the refs. A fetch on the timer can move the
+    /// remote's branches in between, and a step taken at a stop is journaled without them.
+    fn leads_to(&self, next: &Self) -> bool {
+        self.after.clone().without_remote_tracking()
+            == next.before.clone().without_remote_tracking()
+    }
 }
 
 /// A bounded, persisted history of ref-changing operations.
@@ -236,10 +249,48 @@ impl Journal {
     pub fn record(&mut self, entry: JournalEntry) {
         self.entries.truncate(self.entries.len() - self.undone);
         self.undone = 0;
+        let Some(entry) = self.finishing(entry) else {
+            return;
+        };
         self.entries.push(entry);
         if self.entries.len() > MAX_ENTRIES {
             self.entries.remove(0);
         }
+    }
+
+    /// `entry` with the steps of the operation it finishes taken into it, or `None` when
+    /// together they changed nothing, as an abort does.
+    ///
+    /// A rebase that stops is journaled as its start, whatever is done at the stop, and the
+    /// Continue that finishes it. Undone one at a time, the first undo put the branch back and
+    /// left HEAD detached on the rewritten commit with no rebase in progress. As one entry it
+    /// is one undo, from where it began to where it ended, as it was one thing to the user.
+    fn finishing(&mut self, mut entry: JournalEntry) -> Option<JournalEntry> {
+        if entry.left_open {
+            return Some(entry);
+        }
+        let mut folded = false;
+        while self
+            .entries
+            .last()
+            .is_some_and(|open| open.left_open && open.leads_to(&entry))
+        {
+            let Some(open) = self.entries.pop() else {
+                break;
+            };
+            entry.label = open.label;
+            entry.before = open.before;
+            entry.restore = open.restore;
+            folded = true;
+        }
+        if !folded {
+            return Some(entry);
+        }
+        // The steps at the stop were journaled without the remote's branches, and an undo that
+        // expected them on one side only would read them as moved since.
+        entry.before = entry.before.without_remote_tracking();
+        entry.after = entry.after.without_remote_tracking();
+        (entry.before != entry.after).then_some(entry)
     }
 
     /// The entry `undo` would reverse.
@@ -690,6 +741,10 @@ impl RepoLocation {
                 .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0)),
             restore,
             redo,
+            left_open: matches!(
+                self.op_state(),
+                OpState::Merge | OpState::Rebase | OpState::CherryPick | OpState::Revert
+            ),
         });
         journal.save(self)
     }
