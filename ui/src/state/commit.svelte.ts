@@ -58,13 +58,8 @@ export class CommitState {
     this.coAuthors = this.coAuthors.filter((w) => w !== who);
   }
 
-  /**
-   * Bumped to ask the panel to put the caret in the summary field.
-   *
-   * A counter rather than a flag, so asking twice in a row asks twice: the panel reacts to the
-   * value changing, and a flag set to true while already true is not a change.
-   */
-  focusTick = $state(0);
+  /** The caret is asked for in the summary field and the panel has not put it there yet. */
+  caretWanted = $state(false);
 
   /** Subject, blank line, body — which is the shape every git tool expects. */
   message = $derived(
@@ -143,6 +138,17 @@ export class CommitState {
   }
 
   /**
+   * Fills the draft in from git's prepared message, unless the box holds something of the
+   * user's: it is empty, holds the template, or holds the message git prepared before this one
+   * as git wrote it. That last one is git's, not the user's — an operation that stops at one
+   * commit after another prepares each one's message in turn.
+   */
+  offer(message: string): void {
+    const asPrepared = this.#prepared !== null && this.message === this.#prepared;
+    if (this.untouched || asPrepared) this.prepare(message);
+  }
+
+  /**
    * Takes a prepared message back when the operation it belonged to is over.
    *
    * A merge finished from the conflict tool never passes through this panel, so nothing
@@ -177,7 +183,11 @@ export class CommitState {
   }
 
   focus(): void {
-    this.focusTick += 1;
+    this.caretWanted = true;
+  }
+
+  caretTaken(): void {
+    this.caretWanted = false;
   }
 
   clear(): void {

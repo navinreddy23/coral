@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { byVersionDescending } from './version';
   import type { Checks, PullRequest } from '../ipc/commands';
   import type { Remote, Submodule, Worktree } from '../ipc/types';
@@ -44,7 +45,9 @@
     collapsed,
     onCollapse,
     focusFilter,
+    onFilterFocused,
     reveal,
+    onRevealed,
     scope,
     onToggleHidden,
     onLeaveSolo,
@@ -118,22 +121,12 @@
      */
     collapsed: Record<string, boolean>;
     onCollapse: (section: string, closed: boolean) => void;
-    /**
-     * Bumped by the window to put the caret in the filter box.
-     *
-     * A counter rather than a flag: pressing the key twice has to work twice, and a flag set
-     * to true while already true is not a change for an effect to see.
-     */
-    focusFilter: number;
-    /**
-     * A section the window wants brought into view, and a counter saying how often.
-     *
-     * The rail asks for this: its icons open the panel at one section, and on a repository
-     * with a long branch list the section asked for is often below the fold. A counter for
-     * the same reason `focusFilter` is one — asking twice for the same section has to work
-     * twice.
-     */
-    reveal: { key: string; tick: number };
+    /** The caret is wanted in the filter box, until `onFilterFocused`. */
+    focusFilter: boolean;
+    onFilterFocused: () => void;
+    /** A section the rail wants brought into view, until `onRevealed`. */
+    reveal: string | null;
+    onRevealed: () => void;
     /**
      * Which refs the graph is walked from, by full name.
      *
@@ -200,24 +193,22 @@
 
   let filter = $state('');
   let filterField = $state<HTMLInputElement | null>(null);
-  // Only when asked, never on mount: an effect that reads the counter runs once as the panel
-  // appears, and the window would open with the caret in the filter box, so the arrow keys
-  // typed at the graph went into a text field instead.
-  let focusedAt = 0;
+  // Only when asked and not yet answered: answering on every mount opened the window, and
+  // every tab chosen after `/` had once been pressed, with the caret in the filter box, so the
+  // arrow keys typed at the graph went into a text field instead.
   $effect(() => {
-    if (focusFilter === focusedAt) return;
-    focusedAt = focusFilter;
+    if (!focusFilter) return;
     filterField?.focus();
     filterField?.select();
+    untrack(onFilterFocused);
   });
 
   let panel = $state<HTMLElement | null>(null);
-  let revealedAt = 0;
   $effect(() => {
-    if (reveal.tick === revealedAt) return;
-    revealedAt = reveal.tick;
-    const at = panel?.querySelector(`section[data-section="${reveal.key}"]`);
+    if (reveal === null) return;
+    const at = panel?.querySelector(`section[data-section="${reveal}"]`);
     at?.scrollIntoView?.({ block: 'nearest' });
+    untrack(onRevealed);
   });
   /**
    * Sections rendered in full, by key.

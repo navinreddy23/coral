@@ -91,8 +91,10 @@ function mount(over: Record<string, unknown> = {}) {
       onLeaveSolo: () => {},
       onShowEverything: () => {},
       onSelectRef: () => {},
-      focusFilter: 0,
-      reveal: { key: '', tick: 0 },
+      focusFilter: false,
+      onFilterFocused: () => {},
+      reveal: null,
+      onRevealed: () => {},
       ...over,
     },
   });
@@ -655,6 +657,31 @@ describe('the stash list', () => {
     });
     expect(soloed.container.querySelector('.solo-banner')).not.toBeNull();
     expect(soloed.container.textContent).not.toContain('Viewing');
+  });
+});
+
+describe('the caret the filter is asked for', () => {
+  /**
+   * The sidebar is mounted again each time a tab is chosen. Once `/` had been pressed, every
+   * tab chosen afterwards put the caret in the filter, and the arrows or S typed at the graph
+   * went into the text field instead.
+   */
+  it('is answered once, and not again by a sidebar that appears later', async () => {
+    const answered = vi.fn();
+    const first = mount({ focusFilter: true, onFilterFocused: answered });
+    expect(document.activeElement).toBe(first.container.querySelector('.filter'));
+    expect(answered).toHaveBeenCalledOnce();
+    first.unmount();
+
+    const later = mount({ focusFilter: false });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(document.activeElement).not.toBe(later.container.querySelector('.filter'));
+  });
+
+  it('is taken when asked for after the sidebar is there', async () => {
+    const { container, rerender } = mount({ focusFilter: false });
+    await rerender({ focusFilter: true });
+    expect(document.activeElement).toBe(container.querySelector('.filter'));
   });
 });
 

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use crate::error::CoralError;
 use crate::process::{GitCommand, GitRunner};
-use crate::repo::{Head, RepoLocation};
+use crate::repo::{Head, OpState, RepoLocation};
 use crate::status::{Change, StatusEntry};
 
 /// Where every ref pointed at one moment.
@@ -174,6 +174,27 @@ pub struct JournalEntry {
     /// matching them to it, and so is anything absent here.
     #[serde(default)]
     pub redo: Restore,
+    /// Whether it left a merge, rebase, cherry-pick or revert stopped part way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left_open: bool,
+}
+
+impl JournalEntry {
+    // A fetch on the timer can move the remote's branches between two steps, and a step taken
+    // at a stop is journaled without them, so those are left out of the comparison.
+    fn leads_to(&self, next: &RefSnapshot) -> bool {
+        self.after.clone().without_remote_tracking() == next.clone().without_remote_tracking()
+    }
+
+    fn moved_local_refs(&self) -> Vec<String> {
+        let before = self.before.clone().without_remote_tracking();
+        let after = self.after.clone().without_remote_tracking();
+        before
+            .diff(&after)
+            .into_iter()
+            .map(|(name, _, _)| name)
+            .collect()
+    }
 }
 
 /// A bounded, persisted history of ref-changing operations.
@@ -236,10 +257,66 @@ impl Journal {
     pub fn record(&mut self, entry: JournalEntry) {
         self.entries.truncate(self.entries.len() - self.undone);
         self.undone = 0;
+        let Some(entry) = self.finishing(entry) else {
+            return;
+        };
         self.entries.push(entry);
         if self.entries.len() > MAX_ENTRIES {
             self.entries.remove(0);
         }
+    }
+
+    // A rebase that stops is journaled as its start, each step at the stop, and the Continue
+    // that ends it. Undone one at a time, the first undo put the branch back and left HEAD
+    // detached on the rewritten commit with no rebase in progress, so the whole of it is folded
+    // into one entry. Only that exact shape is: HEAD taken off one branch, steps at the stop
+    // that move no local ref, and HEAD put back on that branch moving nothing but branches —
+    // `--update-refs` carries those pointing inside the range along when it finishes. Anything
+    // more — a stash, a branch or a tag made at the stop, an autostash git could not put back —
+    // stays its own entry, since undoing the rebase must not take it away. The remote's
+    // branches are left out of the comparison and of the folded entry alike, so a fetch at the
+    // stop is neither undone nor in the way. `None` when the whole came to nothing, as an
+    // abort does.
+    fn finishing(&mut self, entry: JournalEntry) -> Option<JournalEntry> {
+        let Some(branch) = entry.after.head_branch.clone() else {
+            return Some(entry);
+        };
+        if entry.left_open
+            || entry.before.head_branch.is_some()
+            || entry
+                .moved_local_refs()
+                .iter()
+                .any(|name| !name.starts_with("refs/heads/"))
+        {
+            return Some(entry);
+        }
+        let mut reached = entry.before.clone();
+        let mut at = self.entries.len();
+        let start = loop {
+            let Some(open) = at.checked_sub(1).and_then(|i| self.entries.get(i)) else {
+                return Some(entry);
+            };
+            if !open.left_open || !open.leads_to(&reached) || !open.moved_local_refs().is_empty() {
+                return Some(entry);
+            }
+            at -= 1;
+            match (&open.before.head_branch, &open.after.head_branch) {
+                (None, None) => reached = open.before.clone(),
+                (Some(from), None) if *from == branch => break at,
+                _ => return Some(entry),
+            }
+        };
+        let opened = self.entries.remove(start);
+        self.entries.truncate(start);
+        let before = opened.before.without_remote_tracking();
+        let after = entry.after.clone().without_remote_tracking();
+        (before != after).then_some(JournalEntry {
+            label: opened.label,
+            before,
+            after,
+            restore: opened.restore,
+            ..entry
+        })
     }
 
     /// The entry `undo` would reverse.
@@ -690,6 +767,10 @@ impl RepoLocation {
                 .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0)),
             restore,
             redo,
+            left_open: matches!(
+                self.op_state(),
+                OpState::Merge | OpState::Rebase | OpState::CherryPick | OpState::Revert
+            ),
         });
         journal.save(self)
     }

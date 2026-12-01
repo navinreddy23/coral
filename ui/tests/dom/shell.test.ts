@@ -3207,3 +3207,305 @@ describe('a reload that finishes after another tab is in front', () => {
     expect(names).toEqual(['What can be done with only-in-two']);
   });
 });
+
+describe('a request made by the action that shows the panel', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('scrolls the section a rail icon stands for into view', async () => {
+    const scrolled: Element[] = [];
+    const was = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    try {
+      const { container } = await shell();
+      await fireEvent.click(container.querySelector('[aria-label="Left panel"]') as HTMLButtonElement);
+      await waitFor(() => {
+        if (!container.querySelector('nav.rail')) throw new Error('no rail yet');
+      });
+      await fireEvent.click(container.querySelector('nav.rail [aria-label="Tags"]') as HTMLElement);
+      await waitFor(() => {
+        if (!container.querySelector('aside')) throw new Error('the panel is not back');
+      });
+      await new Promise((r) => setTimeout(r, 50));
+      const tags = container.querySelector('section[data-section="tags"]');
+      expect(tags).not.toBeNull();
+      expect(scrolled, 'the tags section was scrolled into view').toContain(tags);
+    } finally {
+      Element.prototype.scrollIntoView = was;
+    }
+  });
+
+  it('puts the caret in the message when Ctrl+Shift+M is pressed with a commit selected', async () => {
+    const { container } = await shell({
+      repo_status: {
+        entries: [{ path: 'a.txt', staged: 'modified', worktree: null, conflict: null }],
+        conflicted: [],
+      },
+    });
+    const row = container.querySelectorAll('li.row')[1] as HTMLElement;
+    await fireEvent.click(row.querySelector('button.hit') as HTMLButtonElement);
+    await waitFor(() => {
+      if (!row.classList.contains('selected')) throw new Error('not selected yet');
+    });
+    expect(container.querySelector('input.summary'), 'no staging panel while a commit is selected').toBeNull();
+
+    await fireEvent.keyDown(window, { key: 'M', ctrlKey: true, shiftKey: true });
+    const summary = await waitFor(() => {
+      const found = container.querySelector('input.summary');
+      if (!found) throw new Error('no staging panel yet');
+      return found;
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(document.activeElement).toBe(summary);
+  });
+});
+
+describe('a request made while its panel is away', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  /**
+   * Left waiting, a request was answered whenever the panel next appeared: `/` pressed with
+   * the branch panel on the rail put the caret in the filter minutes later, on another tab.
+   */
+  it('shows the branch panel for /, and the panel does not take the caret again later', async () => {
+    const { container } = await shell();
+    await fireEvent.click(container.querySelector('[aria-label="Left panel"]') as HTMLButtonElement);
+    await waitFor(() => {
+      if (!container.querySelector('nav.rail')) throw new Error('no rail yet');
+    });
+    await fireEvent.keyDown(window, { key: '/' });
+    const filter = await waitFor(() => {
+      const found = container.querySelector('.filter');
+      if (!found) throw new Error('the panel is not shown');
+      return found;
+    });
+    await waitFor(() => expect(document.activeElement).toBe(filter));
+
+    (document.activeElement as HTMLElement | null)?.blur();
+    // Away to the rail, then hidden, then back.
+    for (let i = 0; i < 3; i += 1) {
+      await fireEvent.keyDown(window, { key: '\\', ctrlKey: true });
+    }
+    const again = await waitFor(() => {
+      const found = container.querySelector('.filter');
+      if (!found) throw new Error('the panel is not back');
+      return found;
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(document.activeElement).not.toBe(again);
+  });
+
+  it('shows the right panel for Ctrl+Shift+M, and a later look at the working copy leaves the caret alone', async () => {
+    const { container } = await shell({
+      repo_status: {
+        entries: [{ path: 'a.txt', staged: 'modified', worktree: null, conflict: null }],
+        conflicted: [],
+      },
+    });
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await waitFor(() => expect(container.querySelector('input.summary')).toBeNull());
+    await fireEvent.keyDown(window, { key: 'M', ctrlKey: true, shiftKey: true });
+    const summary = await waitFor(() => {
+      const found = container.querySelector('input.summary');
+      if (!found) throw new Error('the panel is not shown');
+      return found;
+    });
+    await waitFor(() => expect(document.activeElement).toBe(summary));
+
+    (document.activeElement as HTMLElement | null)?.blur();
+    const row = container.querySelectorAll('li.row')[1] as HTMLElement;
+    await fireEvent.click(row.querySelector('button.hit') as HTMLButtonElement);
+    await fireEvent.click(container.querySelector('button.row.wip') as HTMLButtonElement);
+    const later = await waitFor(() => {
+      const found = container.querySelector('input.summary');
+      if (!found) throw new Error('no staging panel');
+      return found;
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(document.activeElement).not.toBe(later);
+  });
+});
+
+describe('the keys that ask for a panel, under something in front', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  function refusingPush() {
+    return {
+      repo_action: (args: { action: { kind: string } }) =>
+        args.action.kind === 'push'
+          ? {
+              what: 'push',
+              conflicted: false,
+              stopped: false,
+              message: '! refs/heads/master:refs/heads/master [rejected] (non-fast-forward)',
+            }
+          : { what: args.action.kind, conflicted: false, stopped: false, message: '' },
+      unpushed_merges: false,
+    };
+  }
+
+  async function refusedDialog(container: HTMLElement): Promise<HTMLElement> {
+    await fireEvent.click(container.querySelector('[aria-label="Push"]') as HTMLButtonElement);
+    return waitFor(() => {
+      const found = document.querySelector('[role="dialog"]');
+      if (!found) throw new Error('no dialog yet');
+      return found as HTMLElement;
+    });
+  }
+
+  /**
+   * `/` under the question a refused push asks moved the caret into the branch filter, and the
+   * Enter that ended the name typed there answered the question with its first choice.
+   */
+  it('leaves the caret in a dialog when / or Ctrl+Shift+M is pressed under it', async () => {
+    const { container } = await shell(refusingPush());
+    await fireEvent.click(container.querySelector('[aria-label="Left panel"]') as HTMLButtonElement);
+    await waitFor(() => {
+      if (!container.querySelector('nav.rail')) throw new Error('no rail yet');
+    });
+    const dialog = await refusedDialog(container);
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+
+    await fireEvent.keyDown(document.activeElement ?? window, { key: '/' });
+    await fireEvent.keyDown(document.activeElement ?? window, { key: 'M', ctrlKey: true, shiftKey: true });
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(container.querySelector('nav.rail'), 'the branch panel stays on its rail').not.toBeNull();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+
+  it('asks for nothing from the start page', async () => {
+    const view = await shell({
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      ssh_keys: [],
+      repo_status: {
+        entries: [{ path: 'a.txt', staged: 'modified', worktree: null, conflict: null }],
+        conflicted: [],
+      },
+    });
+    await fireEvent.keyDown(window, { key: 't', ctrlKey: true });
+    await waitFor(() => {
+      if (!view.container.querySelector('.start')) throw new Error('no start page yet');
+    });
+    (document.activeElement as HTMLElement | null)?.blur();
+    await fireEvent.keyDown(document.body, { key: '/' });
+    await fireEvent.keyDown(document.body, { key: 'M', ctrlKey: true, shiftKey: true });
+
+    (document.activeElement as HTMLElement | null)?.blur();
+    await fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => {
+      if (view.container.querySelector('.start')) throw new Error('still on the start page');
+      if (view.container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    const filter = view.container.querySelector('.filter');
+    const summary = view.container.querySelector('input.summary');
+    expect(document.activeElement === filter || (summary !== null && document.activeElement === summary)).toBe(false);
+  });
+
+  it('opens no commit box in a bare repository', async () => {
+    const { container } = await shell({
+      open_repo: {
+        path: REPO,
+        gitDir: REPO,
+        gitVersion: '2.43.0',
+        head: { kind: 'branch', name: 'master' },
+        state: 'clean',
+        commitGraph: true,
+        isBare: true,
+      },
+    });
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await fireEvent.keyDown(window, { key: 'M', ctrlKey: true, shiftKey: true });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(container.querySelector('input.summary')).toBeNull();
+  });
+});
+
+describe('a gone tab put back', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('opens again when its folder is back and Try again is pressed', async () => {
+    const okOpen = answers().open_repo as Record<string, unknown>;
+    let back = false;
+    const session = () => ({ tabs: [{ id: 1, path: REPO, group: null, missing: !back }], active: 1, groups: [] });
+    wire({
+      initial_repo: '.',
+      open_repo: (args: { path: string }) => {
+        if (!back) throw new Error(`not a git repository: ${REPO}`);
+        return { ...okOpen, path: args.path };
+      },
+      session_get: session,
+      tab_open: session,
+      tab_activate: session,
+    });
+    const view = render(App);
+    await waitFor(() => {
+      if (!(view.container.textContent ?? '').includes('is not where it was')) throw new Error('no gone page yet');
+    });
+    // The folder is put back, and, as the page says, tried again.
+    back = true;
+    const retry = [...view.container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Try again');
+    await fireEvent.click(retry as HTMLElement);
+    await waitFor(
+      () => {
+        if ((view.container.textContent ?? '').includes('is not where it was')) throw new Error('still gone');
+        if (view.container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+      },
+      { timeout: 1500 },
+    );
+  });
+});
+
+describe('a gone tab chosen again', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('opens again when another tab is chosen and then this one', async () => {
+    const other = { id: 2, path: '/other', group: null, missing: false };
+    const away = { tabs: [{ id: 1, path: REPO, group: null, missing: true }, other], active: 1, groups: [] };
+    const okOpen = answers().open_repo as Record<string, unknown>;
+    let back = false;
+    wire({
+      open_repo: (args: { path: string }) => {
+        if (args.path === REPO && !back) throw new Error(`not a git repository: ${REPO}`);
+        return { ...okOpen, path: args.path };
+      },
+      initial_repo: '.',
+      session_get: () => ({ ...away, tabs: away.tabs.map((t) => (t.id === 1 ? { ...t, missing: !back } : t)) }),
+      tab_open: away,
+      tab_activate: (args: { id: number }) => ({ ...away, active: args.id }),
+    });
+    const view = render(App);
+    await waitFor(() => {
+      if (!(view.container.textContent ?? '').includes('is not where it was')) throw new Error('no gone page yet');
+    });
+    back = true;
+    const picks = [...view.container.querySelectorAll('button.pick')] as HTMLElement[];
+    await fireEvent.click(picks[1] as HTMLElement);
+    await new Promise((r) => setTimeout(r, 100));
+    await fireEvent.click(picks[0] as HTMLElement);
+    await waitFor(
+      () => {
+        if ((view.container.textContent ?? '').includes('is not where it was')) throw new Error('still gone');
+        if (view.container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+      },
+      { timeout: 1500 },
+    );
+  });
+});

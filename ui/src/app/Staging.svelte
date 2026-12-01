@@ -247,13 +247,14 @@
   }
   // Only when asked. The panel appears whenever the working copy is selected, and taking the
   // caret every time it did would put keystrokes meant for the list into the message.
-  let focusedAt = 0;
   // A folded message box is opened first: the caret was asked for, and it cannot go into a
   // field that is not there.
   $effect(() => {
-    if (draft.focusTick === focusedAt) return;
-    focusedAt = draft.focusTick;
-    untrack(() => sections.open('compose'));
+    if (!draft.caretWanted) return;
+    untrack(() => {
+      draft.caretTaken();
+      sections.open('compose');
+    });
     void tick().then(() => summaryField?.focus());
   });
 

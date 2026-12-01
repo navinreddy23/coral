@@ -77,6 +77,7 @@
   import RefMark from './RefMark.svelte';
   import Toasts from './Toasts.svelte';
   import Splash from './Splash.svelte';
+  import Gone from './Gone.svelte';
   import Start from './Start.svelte';
   import Remotes from './Remotes.svelte';
   import Activity from './Activity.svelte';
@@ -393,7 +394,7 @@
       case 'zoom.in': views.set('zoom', stepZoom(views.current.zoom, 1)); break;
       case 'zoom.out': views.set('zoom', stepZoom(views.current.zoom, -1)); break;
       case 'zoom.reset': views.set('zoom', 1); break;
-      case 'filter.focus': filterTick += 1; break;
+      case 'filter.focus': askForTheFilter(); break;
       case 'commit': void recordCommit(false); break;
       case 'commit.stageAll': void recordCommit(true); break;
       case 'commit.focus': focusCommitMessage(); break;
@@ -522,8 +523,15 @@
       })
       .catch(() => undefined);
   });
-  /** Bumped to ask the branch panel for the caret; see the prop's own note. */
-  let filterTick = $state(0);
+  let filterWanted = $state(false);
+  // The panel is shown for it, so the request is answered at once: one left waiting was
+  // answered whenever the panel next appeared, minutes later and on another tab, and the keys
+  // typed at the graph went into the field.
+  function askForTheFilter() {
+    if (!info) return;
+    if (views.current.sidebar !== 'open') views.set('sidebar', 'open');
+    filterWanted = true;
+  }
   const merge = new MergeState();
 
   /**
@@ -575,7 +583,7 @@
       commitDraft.withdraw();
       return;
     }
-    if (commitDraft.untouched) commitDraft.prepare(said);
+    commitDraft.offer(said);
   });
 
   /**
@@ -758,13 +766,14 @@
     detail: string,
     initial: string,
     lines = 1,
+    placeholder = '',
   ): Promise<string | null> {
     const { choice, text } = await ask({
       title,
       detail,
       asksText: true,
       lines,
-      placeholder: '',
+      placeholder,
       initial,
       choices: [{ id: 'ok', label: 'OK', primary: true }],
     });
@@ -853,17 +862,16 @@
    * Opens the panel at one of its sections, which is what a rail icon does.
    *
    * The section is expanded on the way in — a rail icon that opened the panel onto a heading
-   * with nothing under it would be a click that appeared not to work — and the counter is what
-   * the panel watches to scroll it into view.
+   * with nothing under it would be a click that appeared not to work — and the section is left
+   * asked for until the panel, which appears with it, has scrolled it into view.
    */
   function openSidebarAt(section: string): void {
     views.set('sidebar', 'open');
     if (views.current.collapsed[section]) views.setCollapsed(section, false);
-    revealSection = { key: section, tick: revealSection.tick + 1 };
+    revealSection = section;
   }
 
-  /** Which section the panel was last asked to show, and how many times. */
-  let revealSection = $state<{ key: string; tick: number }>({ key: '', tick: 0 });
+  let revealSection = $state<string | null>(null);
 
   /**
    * How many rows each of the panel's sections holds, for the rail's tooltips.
@@ -1264,13 +1272,27 @@
 
   /** Shows the working copy and puts the caret in the summary field. */
   function focusCommitMessage() {
-    if (!info) return;
+    // A conflict to settle takes the panel's place, and nothing there can take the caret; a
+    // request it could not answer would be answered by the next look at the working copy.
+    if (!info || info.isBare || (merge.inProgress && merge.files.length > 0)) return;
+    views.set('details', true);
     pickWip();
     commitDraft.focus();
   }
 
   /** Whether the repository was gone the last time the window looked. */
   let wasGone = false;
+  // The tab in front could not be opened because its folder is no longer there.
+  const gone = $derived(error !== null && tabs.active?.missing === true);
+
+  // Choosing the tab already in front loads nothing, so a folder put back is opened from here.
+  async function lookAgain() {
+    await tabs.refresh();
+    const path = tabs.workingPath;
+    if (!path) return;
+    loadedPath = path;
+    await load(path);
+  }
 
   /**
    * Notices a repository going, and coming back.
@@ -1413,6 +1435,9 @@
     if (id === 'files.focus') return onGraph(target) && !covered();
     if (id === 'view.close') return (diff.path !== null || grep.at !== null) && !covered();
     if (id === 'pane.next' || id === 'pane.previous') return !covered();
+    // Each moves the caret into a panel, and under a dialog the Enter that ended what was typed
+    // there answered the dialog; under the start page the panel was not there to answer.
+    if (id === 'filter.focus' || id === 'commit.focus') return !covered();
     return true;
   }
 
@@ -2961,13 +2986,15 @@
         {
           kind: 'item',
           label: 'Move commit up',
-          disabled: offBranch !== null,
+          hint: offBranch ?? (where === 'same' ? 'it is the newest' : undefined),
+          disabled: offBranch !== null || where === 'same',
           worktree: true,
           run: () => void act({ kind: 'rewrite', rev: oid, how: 'moveNewer', message: null }),
         },
         {
           kind: 'item',
           label: 'Move commit down',
+          hint: offBranch ?? undefined,
           disabled: offBranch !== null,
           worktree: true,
           run: () => void act({ kind: 'rewrite', rev: oid, how: 'moveOlder', message: null }),
@@ -3026,8 +3053,16 @@
     await askUntilAccepted(
       '',
       (initial, refused) =>
-        askText('Create branch here', withRefusal(`At ${oid.slice(0, 8)}.`, refused), initial),
-      async (name) => settled(await act({ kind: 'branchCreate', name, at: oid, checkout: true })),
+        askText(
+          'Create branch here',
+          withRefusal(`At ${oid.slice(0, 8)}.`, refused),
+          initial,
+          1,
+          'feature/…',
+        ),
+      // A bare repository keeps branches and checks nothing out.
+      async (name) =>
+        settled(await act({ kind: 'branchCreate', name, at: oid, checkout: info?.isBare !== true })),
       refusal,
     );
   }
@@ -3047,6 +3082,8 @@
           'Keep this commit on a branch',
           withRefusal(`At ${oid.slice(0, 8)}. You stay where you are.`, refused),
           initial,
+          1,
+          'feature/…',
         ),
       async (name) => settled(await act({ kind: 'branchCreate', name, at: oid, checkout: false })),
       refusal,
@@ -3061,6 +3098,8 @@
           annotated ? 'Create annotated tag here' : 'Create tag here',
           withRefusal(`At ${oid.slice(0, 8)}.`, refused),
           initial,
+          1,
+          'v1.2.0',
         ),
       async (name) => {
         let message: string | null = null;
@@ -4888,12 +4927,17 @@
       case 'panel.left': return cycleSidebar();
       case 'panel.right': return views.set('details', !views.current.details);
       case 'branch': {
+        // A bare repository keeps branches and checks nothing out.
+        const checkout = info?.isBare !== true;
         void askUntilAccepted(
           '',
           async (initial, refused) => {
             const { choice, text } = await ask({
               title: 'New branch',
-              detail: withRefusal(`Created at ${branch ?? 'HEAD'} and checked out.`, refused),
+              detail: withRefusal(
+                `Created at ${branch ?? 'HEAD'}${checkout ? ' and checked out' : ''}.`,
+                refused,
+              ),
               asksText: true,
               placeholder: 'feature/…',
               initial,
@@ -4901,8 +4945,7 @@
             });
             return choice === null ? null : text;
           },
-          async (name) =>
-            settled(await act({ kind: 'branchCreate', name, at: null, checkout: true })),
+          async (name) => settled(await act({ kind: 'branchCreate', name, at: null, checkout })),
           refusal,
         );
         return;
@@ -5091,6 +5134,7 @@
     try {
       const opened = await open(path);
       info = opened;
+      if (tabs.active?.missing === true) void tabs.refresh();
       // Read once, here. Every await below is a turn in which another tab can be chosen, and
       // choosing one empties `info`: its path read after an await threw, and the throw landed
       // in the catch below and blanked the tab that had just been chosen.
@@ -5139,6 +5183,8 @@
       worktrees.clear();
       stashes.clear();
       error = messageOf(e);
+      // Read again so a tab whose folder has gone is marked as gone, and says so.
+      void tabs.refresh();
     }
   }
 
@@ -5373,6 +5419,9 @@
    */
   function leaveTheRepository() {
     question?.answer(null, '');
+    filterWanted = false;
+    revealSection = null;
+    commitDraft.caretTaken();
     menu = null;
     showRemotes = null;
     showSubmodule = null;
@@ -6324,7 +6373,7 @@
     {#if graph.transportWarning}
       <p class="banner">{graph.transportWarning}</p>
     {/if}
-    {#if error}
+    {#if error && !gone}
       <p class="banner error">{error}</p>
     {:else if graph.error}
       <p class="banner error">{graph.error}</p>
@@ -6416,6 +6465,13 @@
     "reading the repository" under a banner explaining that it could not be read is a window
     that has hung, whatever it is really doing.
   -->
+  {:else if gone && tabs.active}
+    <Gone
+      name={TabsState.title(tabs.active)}
+      path={tabs.active.path}
+      onRetry={() => void lookAgain()}
+      onClose={() => tabs.active && void tabs.close(tabs.active.id)}
+    />
   {:else if !graph.frame && graph.error === null && error === null}
     <Splash
       repo={loadedPath.split('/').filter(Boolean).at(-1) ?? loadedPath}
@@ -6471,8 +6527,10 @@
         onOpenChecks={(pr, found) => void openInBrowser(found.url ?? pr.webUrl)}
         pullRequestLabel={forgeOf(hosting.view?.host?.kind).requests}
         quote={(n) => quoteRequest(hosting.view?.host?.kind, n)}
-        focusFilter={filterTick}
+        focusFilter={filterWanted}
+        onFilterFocused={() => (filterWanted = false)}
         reveal={revealSection}
+        onRevealed={() => (revealSection = null)}
         collapsed={views.current.collapsed}
         onCollapse={(section, closed) => views.setCollapsed(section, closed)}
         onOpenPullRequest={(pr: PullRequest) => void openInBrowser(pr.webUrl)}

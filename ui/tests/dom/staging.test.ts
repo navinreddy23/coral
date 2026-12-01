@@ -480,6 +480,32 @@ describe('the staging panel sections', () => {
     expect(onCommit).toHaveBeenCalledOnce();
   });
 
+  it('answers the caret once, and not again when it appears again', async () => {
+    // The panel is mounted again each time the working copy is selected. Once the message had
+    // been asked for, every later look at the working copy put the caret in it, and S or U
+    // typed at the list went in as text.
+    const commit = new CommitState();
+    const first = await panel({ commit });
+    commit.focus();
+    await waitFor(() => expect(document.activeElement?.classList.contains('summary')).toBe(true));
+    expect(commit.caretWanted).toBe(false);
+    first.unmount();
+    (document.activeElement as HTMLElement | null)?.blur();
+
+    const later = await panel({ commit });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(document.activeElement).not.toBe(later.container.querySelector('.summary'));
+  });
+
+  it('takes the caret asked for by whatever made it appear', async () => {
+    // Ctrl+Shift+M with a commit selected shows the working copy and asks for the caret in
+    // one go; the panel arrives after the asking and must still answer it.
+    const commit = new CommitState();
+    commit.focus();
+    const { container } = await panel({ commit });
+    await waitFor(() => expect(document.activeElement).toBe(container.querySelector('.summary')));
+  });
+
   it('opens a folded message box when the caret is asked for', async () => {
     const sections = new SectionsState();
     sections.toggle('compose');

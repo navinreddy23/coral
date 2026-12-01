@@ -436,7 +436,7 @@ describe('the commit menu', () => {
   it('moves a commit without asking, since nothing is lost by it', async () => {
     // Reordering is undoable through the journal and destroys nothing, so a confirmation here
     // would only be in the way.
-    const { container } = await shell({ rev_ancestry: 'same' });
+    const { container } = await shell({ rev_ancestry: 'behind' });
     await openMenu(container);
     await fireEvent.click(itemNamed(container, 'Move commit up'));
 
@@ -486,7 +486,21 @@ describe('the commit menu', () => {
       expect(itemNamed(container, label).hasAttribute('disabled'), label).toBe(true);
     }
     expect(itemNamed(container, 'Edit commit message').textContent).toContain('not on master');
+    // Every one of them says why, the two moves as well: they sat greyed out with nothing
+    // beside them, among items that each gave the reason.
+    for (const label of ['Move commit up', 'Move commit down']) {
+      expect(itemNamed(container, label).textContent, label).toContain('not on master');
+    }
     expect(itemNamed(container, 'Cherry pick commit…').hasAttribute('disabled')).toBe(false);
+  });
+
+  it('offers no move up for the newest commit, and says why', async () => {
+    // The engine refuses it, "this is the newest commit", but only once it had been chosen.
+    const { container } = await shell({ rev_ancestry: 'same' });
+    await openMenu(container);
+    expect(disabledItem(container, 'Move commit up')).toBe(true);
+    expect(itemNamed(container, 'Move commit up').textContent).toContain('it is the newest');
+    expect(disabledItem(container, 'Move commit down')).toBe(false);
   });
 
   it('drops nothing when the question is dismissed', async () => {
@@ -1615,6 +1629,75 @@ describe('double-clicking a pill', () => {
 
     await new Promise((r) => setTimeout(r, 20));
     expect(actions()).toEqual([]);
+  });
+
+  /**
+   * git keeps branches in a bare repository and checks nothing out there. Both ways of making
+   * one said "checked out", asked git to switch to it, and failed with "this operation must be
+   * run in a work tree", leaving no branch at all.
+   */
+  it('makes a branch in a bare repository without checking it out', async () => {
+    const bare = {
+      path: '/repo',
+      gitDir: '/repo',
+      gitVersion: '2.43.0',
+      isBare: true,
+      head: { kind: 'branch', name: 'master' },
+      state: 'clean',
+      commitGraph: true,
+    };
+    const { container } = await shell({ rev_ancestry: 'same', open_repo: bare });
+
+    await openMenu(container);
+    await fireEvent.click(itemNamed(container, 'Create branch here'));
+    const field = await waitFor(() => {
+      const found = container.querySelector('[role="dialog"] input');
+      if (!found) throw new Error('no field to name the branch in');
+      return found as HTMLInputElement;
+    });
+    await fireEvent.input(field, { target: { value: 'topic' } });
+    await confirm(container, true);
+    await waitFor(() => {
+      expect(lastAction()).toEqual({
+        kind: 'branchCreate',
+        name: 'topic',
+        at: oidOf(frame, 0),
+        checkout: false,
+      });
+    });
+
+  });
+
+  it('names a branch from the toolbar in a bare repository without checking it out', async () => {
+    const { container } = await shell({
+      open_repo: {
+        path: '/repo',
+        gitDir: '/repo',
+        gitVersion: '2.43.0',
+        isBare: true,
+        head: { kind: 'branch', name: 'master' },
+        state: 'clean',
+        commitGraph: true,
+      },
+    });
+    const toolbarBranch = await waitFor(() => {
+      const found = container.querySelector<HTMLButtonElement>('button[aria-label="Branch"]');
+      if (!found || found.disabled) throw new Error('no Branch button to press yet');
+      return found;
+    });
+    await fireEvent.click(toolbarBranch);
+    const asked = await waitFor(() => {
+      const found = container.querySelector('[role="dialog"]');
+      if (!found) throw new Error('no question');
+      return found as HTMLElement;
+    });
+    expect(asked.textContent).not.toContain('checked out');
+    const named = asked.querySelector('input') as HTMLInputElement;
+    await fireEvent.input(named, { target: { value: 'other' } });
+    await confirm(container, true);
+    await waitFor(() => {
+      expect(lastAction()).toEqual({ kind: 'branchCreate', name: 'other', at: null, checkout: false });
+    });
   });
 
   it('does nothing in a bare repository, which has nothing to check out into', async () => {
