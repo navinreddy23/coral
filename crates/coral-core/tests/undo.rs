@@ -1220,3 +1220,217 @@ async fn a_rebase_finished_elsewhere_is_not_folded_into_what_comes_next() {
     assert_eq!(labels, [format!("rebase onto {trunk}").as_str(), "commit"]);
     drop(repo);
 }
+
+/// A pull whose merge stops is journaled (it moved the remote's branch) and left open.
+/// Aborting it moves no local ref, so the abort is never journaled and the pull stays open;
+/// the next thing done here must not be folded into it.
+#[tokio::test]
+async fn a_commit_after_an_aborted_pull_is_its_own_undo() {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    repo.git(["checkout", "-q", "-b", "theirs"]);
+    let repo = repo.write("a.txt", "theirs\n").commit("their a");
+    let theirs = repo.git(["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git(["checkout", "-q", "main"]);
+    repo.git(["branch", "-D", "theirs"]);
+    let repo = repo.write("a.txt", "mine\n").commit("my a");
+    let (runner, loc) = open(&repo).await;
+
+    // The pull: the fetch moves origin/main, the merge stops on the conflict.
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["update-ref", "refs/remotes/origin/main", &theirs]);
+    let merged = repo
+        .command(["merge", "refs/remotes/origin/main"])
+        .output()
+        .unwrap();
+    assert!(!merged.status.success(), "the merge stops");
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("pull", before, after, Restore::Worktree)
+        .unwrap();
+    assert_eq!(loc.op_state(), OpState::Merge);
+
+    // Aborted from the conflict tool, journaled the way it journals a step.
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "abort the merge",
+        &["merge", "--abort"],
+    )
+    .await;
+    assert_eq!(loc.op_state(), OpState::Clean);
+
+    // Then an ordinary commit, journaled the way the commit box journals one.
+    let repo = repo.write("b.txt", "work\n");
+    repo.git(["add", "b.txt"]);
+    let before = loc
+        .snapshot_refs(&runner)
+        .await
+        .unwrap()
+        .without_remote_tracking();
+    repo.git(["commit", "-q", "-m", "my work"]);
+    let after = loc
+        .snapshot_refs(&runner)
+        .await
+        .unwrap()
+        .without_remote_tracking();
+    loc.journal_change("commit", before, after, Restore::KeepChanges)
+        .unwrap();
+
+    let said = loc.undo_step(&runner, true).await.unwrap();
+    let staged = repo.git(["diff", "--cached", "--name-only"]);
+    assert_eq!(said, "undid commit");
+    assert_eq!(staged, "b.txt", "undoing a commit leaves its change staged");
+}
+
+/// A stash made at an edit stop is not part of the rebase, and undoing the rebase must not
+/// delete it.
+#[tokio::test]
+async fn undoing_a_rebase_keeps_a_stash_made_at_its_stop() {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    repo.git(["checkout", "-q", "-b", "feature"]);
+    let repo = repo.write("f.txt", "feature\n").commit("the feature");
+    repo.git(["checkout", "-q", "main"]);
+    let repo = repo.write("t.txt", "trunk\n").commit("the trunk");
+    repo.git(["checkout", "-q", "feature"]);
+    let (runner, loc) = open(&repo).await;
+
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    let started = repo
+        .command(["rebase", "-i", "main"])
+        .env("GIT_SEQUENCE_EDITOR", "sed -i -e s/^pick/edit/")
+        .output()
+        .unwrap();
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    assert_eq!(loc.op_state(), OpState::Rebase, "stopped at the edit");
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("rebase onto main", before, after, Restore::Worktree)
+        .unwrap();
+
+    // Some unrelated work in progress, put away at the stop.
+    std::fs::write(repo.path().join("a.txt"), "wip\n").unwrap();
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["stash", "push", "-m", "my wip"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("stash", before, after, Restore::Worktree)
+        .unwrap();
+    let stash = repo.git(["rev-parse", "refs/stash"]);
+
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "finish the rebase",
+        &["-c", "core.editor=true", "rebase", "--continue"],
+    )
+    .await;
+    assert_eq!(loc.op_state(), OpState::Clean);
+
+    loc.undo_step(&runner, true).await.unwrap();
+    assert_eq!(
+        repo.git(["rev-parse", "refs/stash"]),
+        stash,
+        "the stash made at the stop is still there"
+    );
+}
+
+/// A merge that stops moves no ref and is never journaled, so a branch made at its stop must
+/// not become a start the merge commit is folded into.
+#[tokio::test]
+async fn a_merge_commit_is_not_folded_into_a_branch_made_at_the_stop() {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    repo.git(["checkout", "-q", "-b", "side"]);
+    let repo = repo.write("a.txt", "side\n").commit("side a");
+    repo.git(["checkout", "-q", "main"]);
+    let repo = repo.write("a.txt", "main\n").commit("main a");
+    let (runner, loc) = open(&repo).await;
+
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    let merged = repo.command(["merge", "side"]).output().unwrap();
+    assert!(!merged.status.success());
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("merge side", before, after, Restore::Worktree)
+        .unwrap();
+
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["branch", "keep"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("create branch keep", before, after, Restore::Worktree)
+        .unwrap();
+
+    std::fs::write(repo.path().join("a.txt"), "both\n").unwrap();
+    repo.git(["add", "a.txt"]);
+    let before = loc
+        .snapshot_refs(&runner)
+        .await
+        .unwrap()
+        .without_remote_tracking();
+    repo.git(["commit", "-q", "--no-edit"]);
+    let after = loc
+        .snapshot_refs(&runner)
+        .await
+        .unwrap()
+        .without_remote_tracking();
+    loc.journal_change("commit", before, after, Restore::KeepChanges)
+        .unwrap();
+
+    let journal = Journal::load(&loc);
+    let labels: Vec<&str> = journal.entries.iter().map(|e| e.label.as_str()).collect();
+    assert_eq!(labels, ["create branch keep", "commit"]);
+}
+
+/// The rebase this was written for: stopped at an `edit`, the commit amended there, then
+/// continued. One undo puts the branch back where it was, on the branch.
+#[tokio::test]
+async fn undoing_a_rebase_amended_at_an_edit_stop_is_one_step() {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    repo.git(["checkout", "-q", "-b", "feature"]);
+    let repo = repo.write("f.txt", "feature\n").commit("the feature");
+    let tip = repo.git(["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git(["checkout", "-q", "main"]);
+    let repo = repo.write("t.txt", "trunk\n").commit("the trunk");
+    repo.git(["checkout", "-q", "feature"]);
+    let (runner, loc) = open(&repo).await;
+
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    let started = repo
+        .command(["rebase", "-i", "main"])
+        .env("GIT_SEQUENCE_EDITOR", "sed -i -e s/^pick/edit/")
+        .output()
+        .unwrap();
+    assert!(started.status.success());
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("rebase onto main", before, after, Restore::Worktree)
+        .unwrap();
+    let repo = repo.write("f.txt", "feature, amended\n");
+    repo.git(["add", "f.txt"]);
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "amend the commit",
+        &["commit", "-q", "--amend", "--no-edit"],
+    )
+    .await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "finish the rebase",
+        &["-c", "core.editor=true", "rebase", "--continue"],
+    )
+    .await;
+    assert_eq!(loc.op_state(), OpState::Clean);
+
+    let said = loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(said, "undid rebase onto main");
+    assert_eq!(
+        repo.git(["symbolic-ref", "--short", "HEAD"]).trim(),
+        "feature"
+    );
+    assert_eq!(repo.git(["rev-parse", "HEAD"]).trim(), tip);
+}

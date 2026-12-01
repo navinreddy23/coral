@@ -174,18 +174,26 @@ pub struct JournalEntry {
     /// matching them to it, and so is anything absent here.
     #[serde(default)]
     pub redo: Restore,
-    /// Left a merge, rebase, cherry-pick or revert stopped part way, so the step that finishes
-    /// it takes this one into itself.
+    /// Whether it left a merge, rebase, cherry-pick or revert stopped part way.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left_open: bool,
 }
 
 impl JournalEntry {
-    /// Whether `next` starts where this one left the refs. A fetch on the timer can move the
-    /// remote's branches in between, and a step taken at a stop is journaled without them.
-    fn leads_to(&self, next: &Self) -> bool {
-        self.after.clone().without_remote_tracking()
-            == next.before.clone().without_remote_tracking()
+    // A fetch on the timer can move the remote's branches between two steps, and a step taken
+    // at a stop is journaled without them, so those are left out of the comparison.
+    fn leads_to(&self, next: &RefSnapshot) -> bool {
+        self.after.clone().without_remote_tracking() == next.clone().without_remote_tracking()
+    }
+
+    fn moved_local_refs(&self) -> Vec<String> {
+        let before = self.before.clone().without_remote_tracking();
+        let after = self.after.clone().without_remote_tracking();
+        before
+            .diff(&after)
+            .into_iter()
+            .map(|(name, _, _)| name)
+            .collect()
     }
 }
 
@@ -258,39 +266,52 @@ impl Journal {
         }
     }
 
-    /// `entry` with the steps of the operation it finishes taken into it, or `None` when
-    /// together they changed nothing, as an abort does.
-    ///
-    /// A rebase that stops is journaled as its start, whatever is done at the stop, and the
-    /// Continue that finishes it. Undone one at a time, the first undo put the branch back and
-    /// left HEAD detached on the rewritten commit with no rebase in progress. As one entry it
-    /// is one undo, from where it began to where it ended, as it was one thing to the user.
-    fn finishing(&mut self, mut entry: JournalEntry) -> Option<JournalEntry> {
-        if entry.left_open {
+    // A rebase that stops is journaled as its start, each step at the stop, and the Continue
+    // that ends it. Undone one at a time, the first undo put the branch back and left HEAD
+    // detached on the rewritten commit with no rebase in progress, so the whole of it is folded
+    // into one entry. Only that exact shape is: HEAD taken off one branch, steps at the stop
+    // that move no ref at all, and HEAD put back on that branch with nothing else moved.
+    // Anything more — a stash, a branch, a fetch made at the stop — stays its own entry, since
+    // undoing the rebase must not take it away. `None` when the whole came to nothing, as an
+    // abort does.
+    fn finishing(&mut self, entry: JournalEntry) -> Option<JournalEntry> {
+        let Some(branch) = entry.after.head_branch.clone() else {
             return Some(entry);
-        }
-        let mut folded = false;
-        while self
-            .entries
-            .last()
-            .is_some_and(|open| open.left_open && open.leads_to(&entry))
+        };
+        let own = format!("refs/heads/{branch}");
+        if entry.left_open
+            || entry.before.head_branch.is_some()
+            || entry.moved_local_refs().iter().any(|name| *name != own)
         {
-            let Some(open) = self.entries.pop() else {
-                break;
-            };
-            entry.label = open.label;
-            entry.before = open.before;
-            entry.restore = open.restore;
-            folded = true;
-        }
-        if !folded {
             return Some(entry);
         }
-        // The steps at the stop were journaled without the remote's branches, and an undo that
-        // expected them on one side only would read them as moved since.
-        entry.before = entry.before.without_remote_tracking();
-        entry.after = entry.after.without_remote_tracking();
-        (entry.before != entry.after).then_some(entry)
+        let mut reached = entry.before.clone();
+        let mut at = self.entries.len();
+        let start = loop {
+            let Some(open) = at.checked_sub(1).and_then(|i| self.entries.get(i)) else {
+                return Some(entry);
+            };
+            if !open.left_open || !open.leads_to(&reached) || !open.moved_local_refs().is_empty() {
+                return Some(entry);
+            }
+            at -= 1;
+            match (&open.before.head_branch, &open.after.head_branch) {
+                (None, None) => reached = open.before.clone(),
+                (Some(from), None) if *from == branch => break at,
+                _ => return Some(entry),
+            }
+        };
+        let opened = self.entries.remove(start);
+        self.entries.truncate(start);
+        let before = opened.before.without_remote_tracking();
+        let after = entry.after.clone().without_remote_tracking();
+        (before != after).then_some(JournalEntry {
+            label: opened.label,
+            before,
+            after,
+            restore: opened.restore,
+            ..entry
+        })
     }
 
     /// The entry `undo` would reverse.
