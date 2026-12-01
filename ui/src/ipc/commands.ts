@@ -118,11 +118,6 @@ export function unpushedMerges(path: string): Promise<boolean> {
   return invoke<boolean>('unpushed_merges', { path });
 }
 
-/** Whether forcing the current branch's push would remove nothing but commits pushed from here. */
-export function rewrittenSincePush(path: string): Promise<boolean> {
-  return invoke<boolean>('rewritten_since_push', { path });
-}
-
 /**
  * Which refs a repository's graph is walked from.
  *

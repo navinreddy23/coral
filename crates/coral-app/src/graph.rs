@@ -386,18 +386,6 @@ pub async fn unpushed_merges(path: String) -> Result<bool, crate::commands::IpcE
     Ok(loc.merges_since(&runner, "@{upstream}").await?)
 }
 
-/// Whether forcing the current branch's push would remove nothing but commits pushed from here.
-///
-/// # Errors
-/// Propagates git failures, including a branch with no upstream.
-#[tauri::command]
-pub async fn rewritten_since_push(path: String) -> Result<bool, crate::commands::IpcError> {
-    let runner = coral_core::process::GitRunner::discover().await?;
-    let loc =
-        coral_core::repo::RepoLocation::discover(&runner, std::path::Path::new(&path)).await?;
-    Ok(loc.push_replaces_only_own(&runner).await?)
-}
-
 /// A ref placed on the row it belongs to.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
