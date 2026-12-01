@@ -270,18 +270,21 @@ impl Journal {
     // that ends it. Undone one at a time, the first undo put the branch back and left HEAD
     // detached on the rewritten commit with no rebase in progress, so the whole of it is folded
     // into one entry. Only that exact shape is: HEAD taken off one branch, steps at the stop
-    // that move no ref at all, and HEAD put back on that branch with nothing else moved.
-    // Anything more — a stash, a branch, a fetch made at the stop — stays its own entry, since
-    // undoing the rebase must not take it away. `None` when the whole came to nothing, as an
-    // abort does.
+    // that move no ref at all, and HEAD put back on that branch moving nothing but branches —
+    // `--update-refs` carries those pointing inside the range along when it finishes. Anything
+    // more — a stash, a branch, a fetch made at the stop, an autostash git could not put back —
+    // stays its own entry, since undoing the rebase must not take it away. `None` when the
+    // whole came to nothing, as an abort does.
     fn finishing(&mut self, entry: JournalEntry) -> Option<JournalEntry> {
         let Some(branch) = entry.after.head_branch.clone() else {
             return Some(entry);
         };
-        let own = format!("refs/heads/{branch}");
         if entry.left_open
             || entry.before.head_branch.is_some()
-            || entry.moved_local_refs().iter().any(|name| *name != own)
+            || entry
+                .moved_local_refs()
+                .iter()
+                .any(|name| !name.starts_with("refs/heads/"))
         {
             return Some(entry);
         }

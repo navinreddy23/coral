@@ -1434,3 +1434,54 @@ async fn undoing_a_rebase_amended_at_an_edit_stop_is_one_step() {
     );
     assert_eq!(repo.git(["rev-parse", "HEAD"]).trim(), tip);
 }
+
+/// Coral rebases with `--update-refs`, so a branch pointing inside the rebased range moves with
+/// it when the rebase finishes. That move is the rebase's own, and one undo puts both back.
+#[tokio::test]
+async fn undoing_a_rebase_puts_back_the_branches_it_carried_along() {
+    let (repo, trunk, tip) = rebase_that_stops();
+    repo.git(["branch", "stacked", "HEAD"]);
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    let started = repo
+        .command(["rebase", "--update-refs", &trunk])
+        .output()
+        .unwrap();
+    assert!(
+        !started.status.success(),
+        "the rebase stops on the conflict"
+    );
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change(
+        &format!("rebase onto {trunk}"),
+        before,
+        after,
+        Restore::Worktree,
+    )
+    .unwrap();
+    std::fs::write(repo.path().join("a.txt"), "both\n").unwrap();
+    repo.git(["add", "a.txt"]);
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "finish the rebase",
+        &["-c", "core.editor=true", "rebase", "--continue"],
+    )
+    .await;
+    assert_ne!(
+        repo.git(["rev-parse", "stacked"]).trim(),
+        tip,
+        "carried along"
+    );
+
+    let said = loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(said, format!("undid rebase onto {trunk}"));
+    assert_eq!(
+        repo.git(["symbolic-ref", "--short", "HEAD"]).trim(),
+        "feature"
+    );
+    assert_eq!(repo.git(["rev-parse", "feature"]).trim(), tip);
+    assert_eq!(repo.git(["rev-parse", "stacked"]).trim(), tip);
+}
