@@ -1485,3 +1485,47 @@ async fn undoing_a_rebase_puts_back_the_branches_it_carried_along() {
     assert_eq!(repo.git(["rev-parse", "feature"]).trim(), tip);
     assert_eq!(repo.git(["rev-parse", "stacked"]).trim(), tip);
 }
+
+/// The same with the carried branch half way down the range, and the stop a conflict: the undo
+/// is one clean step, on the branch, at its old tip.
+#[tokio::test]
+async fn undoing_an_update_refs_rebase_that_stopped_is_one_clean_step() {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    repo.git(["checkout", "-q", "-b", "feature"]);
+    let repo = repo.write("p.txt", "part\n").commit("part one");
+    repo.git(["branch", "part1"]);
+    let repo = repo.write("a.txt", "feature\n").commit("the feature's a");
+    let tip = repo.git(["rev-parse", "HEAD"]);
+    repo.git(["checkout", "-q", "main"]);
+    let repo = repo.write("a.txt", "trunk\n").commit("the trunk's a");
+    repo.git(["checkout", "-q", "feature"]);
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    let started = repo
+        .command(["rebase", "--update-refs", "main"])
+        .output()
+        .unwrap();
+    assert!(!started.status.success(), "stops on the conflict");
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("rebase onto main", before, after, Restore::Worktree)
+        .unwrap();
+    std::fs::write(repo.path().join("a.txt"), "both\n").unwrap();
+    repo.git(["add", "a.txt"]);
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "finish the rebase",
+        &["-c", "core.editor=true", "rebase", "--continue"],
+    )
+    .await;
+
+    loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), tip);
+    assert_eq!(
+        repo.git(["symbolic-ref", "--short", "HEAD"]).trim(),
+        "feature"
+    );
+    assert_eq!(repo.git(["status", "--short"]), "");
+}

@@ -150,8 +150,8 @@ operations it knows nothing about. It refuses over a dirty worktree, because mov
 underneath uncommitted work silently changes what that work means. Restoring refs also syncs
 the worktree explicitly: checking out the branch you are already on is a no-op, so moving its
 ref underneath would otherwise leave the index describing the old commit. A rebase that stops
-part way is one entry when nothing but HEAD moved at the stop: its steps fold into where it
-began, and an abort leaves nothing of it to undo. Anything else done at the stop stays its own.
+part way is one entry when no branch, tag or stash moved at the stop: its steps fold into where
+it began, and an abort leaves nothing of it to undo. Anything else done at the stop stays its own.
 
 ## Patches
 
