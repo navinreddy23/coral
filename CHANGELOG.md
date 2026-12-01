@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.9.2
+
+### Fixed
+
+- **Undoing a rebase that stopped takes it back in one step.** A rebase that stopped on a
+  conflict or at an `edit`, perhaps amended there, and was then continued took three undos, and
+  the first left HEAD detached on the rewritten commit with no rebase in progress. One undo now
+  puts the branch back where it was, with any branches the rebase carried along, and an aborted
+  rebase leaves nothing of itself to undo. Anything else done at the stop, such as a stash or a
+  new branch, stays an undo of its own.
+- **Choosing another tab leaves the caret where it was.** Once `/` had been used to filter the
+  branch list, every tab chosen afterwards put the caret back in the filter; once Ctrl+Shift+M
+  had been used, every return to the working copy put it in the commit message. The arrows, S
+  or U typed next went into the text field. Each is now answered once, and `/` and
+  Ctrl+Shift+M show their panel when it is away rather than waiting for it to come back, and
+  do nothing while a dialog or the start page is in front.
+- **Each stop of a cherry-pick or revert of several commits puts its own message in the box.**
+  The second stop kept the first commit's message, and an edit made there was committed as the
+  second commit's.
+- **A branch made in a bare repository is made.** New branch and "Create branch here" asked git
+  to check the branch out, which a bare repository cannot, and failed with "this operation must
+  be run in a work tree", leaving no branch at all.
+- **A tab whose folder was moved, renamed or deleted says so**, with Try again and a way to
+  close it, rather than git's "not a git repository" across an empty page. Put back and tried
+  again, the repository opens and the tab is no longer struck through.
+- **The clone form no longer says a key is pinned when none is chosen.**
+- **Naming a branch or a tag from a commit's menu shows an example** of what to type.
+- **A file the working copy cannot read is named plainly**, rather than with git's two lines
+  about `open()` and hashing run together.
+- **"Move commit up" and "Move commit down" say why they are greyed out**, and Move up is greyed
+  out on the newest commit rather than offered and then refused.
+
 ## 1.9.1
 
 ### Changed
