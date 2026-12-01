@@ -3025,7 +3025,9 @@
           1,
           'feature/…',
         ),
-      async (name) => settled(await act({ kind: 'branchCreate', name, at: oid, checkout: true })),
+      // A bare repository keeps branches and checks nothing out.
+      async (name) =>
+        settled(await act({ kind: 'branchCreate', name, at: oid, checkout: info?.isBare !== true })),
       refusal,
     );
   }
@@ -4890,12 +4892,17 @@
       case 'panel.left': return cycleSidebar();
       case 'panel.right': return views.set('details', !views.current.details);
       case 'branch': {
+        // A bare repository keeps branches and checks nothing out.
+        const checkout = info?.isBare !== true;
         void askUntilAccepted(
           '',
           async (initial, refused) => {
             const { choice, text } = await ask({
               title: 'New branch',
-              detail: withRefusal(`Created at ${branch ?? 'HEAD'} and checked out.`, refused),
+              detail: withRefusal(
+                `Created at ${branch ?? 'HEAD'}${checkout ? ' and checked out' : ''}.`,
+                refused,
+              ),
               asksText: true,
               placeholder: 'feature/…',
               initial,
@@ -4903,8 +4910,7 @@
             });
             return choice === null ? null : text;
           },
-          async (name) =>
-            settled(await act({ kind: 'branchCreate', name, at: null, checkout: true })),
+          async (name) => settled(await act({ kind: 'branchCreate', name, at: null, checkout })),
           refusal,
         );
         return;
