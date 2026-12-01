@@ -3333,6 +3333,105 @@ describe('a request made while its panel is away', () => {
   });
 });
 
+describe('the keys that ask for a panel, under something in front', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  function refusingPush() {
+    return {
+      repo_action: (args: { action: { kind: string } }) =>
+        args.action.kind === 'push'
+          ? {
+              what: 'push',
+              conflicted: false,
+              stopped: false,
+              message: '! refs/heads/master:refs/heads/master [rejected] (non-fast-forward)',
+            }
+          : { what: args.action.kind, conflicted: false, stopped: false, message: '' },
+      unpushed_merges: false,
+    };
+  }
+
+  async function refusedDialog(container: HTMLElement): Promise<HTMLElement> {
+    await fireEvent.click(container.querySelector('[aria-label="Push"]') as HTMLButtonElement);
+    return waitFor(() => {
+      const found = document.querySelector('[role="dialog"]');
+      if (!found) throw new Error('no dialog yet');
+      return found as HTMLElement;
+    });
+  }
+
+  /**
+   * `/` under the question a refused push asks moved the caret into the branch filter, and the
+   * Enter that ended the name typed there answered the question with its first choice.
+   */
+  it('leaves the caret in a dialog when / or Ctrl+Shift+M is pressed under it', async () => {
+    const { container } = await shell(refusingPush());
+    await fireEvent.click(container.querySelector('[aria-label="Left panel"]') as HTMLButtonElement);
+    await waitFor(() => {
+      if (!container.querySelector('nav.rail')) throw new Error('no rail yet');
+    });
+    const dialog = await refusedDialog(container);
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+
+    await fireEvent.keyDown(document.activeElement ?? window, { key: '/' });
+    await fireEvent.keyDown(document.activeElement ?? window, { key: 'M', ctrlKey: true, shiftKey: true });
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(container.querySelector('nav.rail'), 'the branch panel stays on its rail').not.toBeNull();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+
+  it('asks for nothing from the start page', async () => {
+    const view = await shell({
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      ssh_keys: [],
+      repo_status: {
+        entries: [{ path: 'a.txt', staged: 'modified', worktree: null, conflict: null }],
+        conflicted: [],
+      },
+    });
+    await fireEvent.keyDown(window, { key: 't', ctrlKey: true });
+    await waitFor(() => {
+      if (!view.container.querySelector('.start')) throw new Error('no start page yet');
+    });
+    (document.activeElement as HTMLElement | null)?.blur();
+    await fireEvent.keyDown(document.body, { key: '/' });
+    await fireEvent.keyDown(document.body, { key: 'M', ctrlKey: true, shiftKey: true });
+
+    (document.activeElement as HTMLElement | null)?.blur();
+    await fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => {
+      if (view.container.querySelector('.start')) throw new Error('still on the start page');
+      if (view.container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    const filter = view.container.querySelector('.filter');
+    const summary = view.container.querySelector('input.summary');
+    expect(document.activeElement === filter || (summary !== null && document.activeElement === summary)).toBe(false);
+  });
+
+  it('opens no commit box in a bare repository', async () => {
+    const { container } = await shell({
+      open_repo: {
+        path: REPO,
+        gitDir: REPO,
+        gitVersion: '2.43.0',
+        head: { kind: 'branch', name: 'master' },
+        state: 'clean',
+        commitGraph: true,
+        isBare: true,
+      },
+    });
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await fireEvent.keyDown(window, { key: 'M', ctrlKey: true, shiftKey: true });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(container.querySelector('input.summary')).toBeNull();
+  });
+});
+
 describe('a gone tab put back', () => {
   beforeEach(() => {
     invoke.mockReset();

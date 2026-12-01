@@ -1274,7 +1274,7 @@
   function focusCommitMessage() {
     // A conflict to settle takes the panel's place, and nothing there can take the caret; a
     // request it could not answer would be answered by the next look at the working copy.
-    if (!info || (merge.inProgress && merge.files.length > 0)) return;
+    if (!info || info.isBare || (merge.inProgress && merge.files.length > 0)) return;
     views.set('details', true);
     pickWip();
     commitDraft.focus();
@@ -1435,6 +1435,9 @@
     if (id === 'files.focus') return onGraph(target) && !covered();
     if (id === 'view.close') return (diff.path !== null || grep.at !== null) && !covered();
     if (id === 'pane.next' || id === 'pane.previous') return !covered();
+    // Each moves the caret into a panel, and under a dialog the Enter that ended what was typed
+    // there answered the dialog; under the start page the panel was not there to answer.
+    if (id === 'filter.focus' || id === 'commit.focus') return !covered();
     return true;
   }
 
