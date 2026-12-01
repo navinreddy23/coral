@@ -78,6 +78,7 @@
   import RefMark from './RefMark.svelte';
   import Toasts from './Toasts.svelte';
   import Splash from './Splash.svelte';
+  import Gone from './Gone.svelte';
   import Start from './Start.svelte';
   import Remotes from './Remotes.svelte';
   import Activity from './Activity.svelte';
@@ -1274,6 +1275,8 @@
 
   /** Whether the repository was gone the last time the window looked. */
   let wasGone = false;
+  /** The tab in front could not be opened because its folder is no longer there. */
+  const gone = $derived(error !== null && tabs.active?.missing === true);
 
   /**
    * Notices a repository going, and coming back.
@@ -5099,6 +5102,8 @@
     try {
       const opened = await open(path);
       info = opened;
+      // Back where it was: the tab marked missing while it was away is not missing now.
+      if (tabs.active?.missing === true) void tabs.refresh();
       // Read once, here. Every await below is a turn in which another tab can be chosen, and
       // choosing one empties `info`: its path read after an await threw, and the throw landed
       // in the catch below and blanked the tab that had just been chosen.
@@ -5147,6 +5152,8 @@
       worktrees.clear();
       stashes.clear();
       error = messageOf(e);
+      // Read again so a tab whose folder has gone is marked as gone, and says so.
+      void tabs.refresh();
     }
   }
 
@@ -6332,7 +6339,7 @@
     {#if graph.transportWarning}
       <p class="banner">{graph.transportWarning}</p>
     {/if}
-    {#if error}
+    {#if error && !gone}
       <p class="banner error">{error}</p>
     {:else if graph.error}
       <p class="banner error">{graph.error}</p>
@@ -6424,6 +6431,12 @@
     "reading the repository" under a banner explaining that it could not be read is a window
     that has hung, whatever it is really doing.
   -->
+  {:else if gone && tabs.active}
+    <Gone
+      name={TabsState.title(tabs.active)}
+      path={tabs.active.path}
+      onClose={() => tabs.active && void tabs.close(tabs.active.id)}
+    />
   {:else if !graph.frame && graph.error === null && error === null}
     <Splash
       repo={loadedPath.split('/').filter(Boolean).at(-1) ?? loadedPath}
