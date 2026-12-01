@@ -118,7 +118,7 @@ export function unpushedMerges(path: string): Promise<boolean> {
   return invoke<boolean>('unpushed_merges', { path });
 }
 
-/** Whether the current branch was rebased, amended or reset since it was last pushed. */
+/** Whether the remote holds a commit pushed from here that the current branch has replaced. */
 export function rewrittenSincePush(path: string): Promise<boolean> {
   return invoke<boolean>('rewritten_since_push', { path });
 }

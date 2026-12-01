@@ -125,15 +125,11 @@ async fn a_merge_not_yet_on_the_upstream_is_noticed_and_plain_commits_are_not() 
 fn pushed() -> TestRepo {
     let repo = TestRepo::new().write("f.txt", "1\n").commit("first");
     let repo = repo.write("f.txt", "2\n").commit("pushed");
-    repo.git(["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    repo.git(["config", "remote.origin.url", "/nowhere"]);
-    repo.git([
-        "config",
-        "remote.origin.fetch",
-        "+refs/heads/*:refs/remotes/origin/*",
-    ]);
-    repo.git(["config", "branch.main.remote", "origin"]);
-    repo.git(["config", "branch.main.merge", "refs/heads/main"]);
+    // A remote of its own on disk, so the push is a real one and leaves git's own record of it.
+    let remote = repo.path().join(".git").join("remote.git");
+    repo.git(["init", "-q", "--bare", remote.to_str().unwrap()]);
+    repo.git(["remote", "add", "origin", remote.to_str().unwrap()]);
+    repo.git(["push", "-q", "-u", "origin", "main"]);
     repo
 }
 
@@ -176,4 +172,29 @@ async fn a_branch_ahead_of_its_upstream_has_not_been_rewritten() {
     let repo = pushed().write("f.txt", "3\n").commit("not pushed yet");
     let (runner, loc) = open(&repo).await;
     assert!(!loc.rewritten_since(&runner, "@{upstream}").await.unwrap());
+}
+
+/// A teammate's commit pulled here by a fast-forward, then the pull undone and the remote
+/// fetched again. The branch once stood at the teammate's commit, but forcing over it would
+/// delete their work, so this is not a rewrite.
+#[tokio::test]
+async fn an_undone_pull_of_a_teammates_commit_is_not_a_rewrite() {
+    let repo = pushed();
+    let pushed_at = repo.git(["rev-parse", "HEAD"]);
+    repo.git(["checkout", "-q", "--detach"]);
+    let repo = repo
+        .write("f.txt", "theirs\n")
+        .commit("a teammate's commit");
+    repo.git(["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(["checkout", "-q", "main"]);
+    // Pull, fast-forward.
+    repo.git(["merge", "--ff-only", "-q", "refs/remotes/origin/main"]);
+    // Undo the pull.
+    repo.git(["reset", "-q", "--hard", &pushed_at]);
+    let repo = repo.write("g.txt", "mine\n").commit("my own commit");
+    let (runner, loc) = open(&repo).await;
+    assert!(
+        !loc.rewritten_since(&runner, "@{upstream}").await.unwrap(),
+        "the remote holds a teammate's commit this branch never pushed"
+    );
 }

@@ -386,8 +386,7 @@ pub async fn unpushed_merges(path: String) -> Result<bool, crate::commands::IpcE
     Ok(loc.merges_since(&runner, "@{upstream}").await?)
 }
 
-/// Whether the current branch was rebased, amended or reset after it was last pushed, so the
-/// remote's commits are ones it replaced rather than somebody else's.
+/// Whether the remote holds a commit pushed from here that the current branch has replaced.
 ///
 /// # Errors
 /// Propagates git failures, including a branch with no upstream.
