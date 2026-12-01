@@ -55,6 +55,52 @@ impl RepoLocation {
         Ok(!out.stdout.is_empty())
     }
 
+    /// Whether the checked-out branch once stood at `base`'s commit and no longer contains
+    /// it: it was rebased, amended or reset after `base` was taken from it.
+    ///
+    /// Asked of the upstream when a push is refused. A remote holding commits this branch has
+    /// replaced is not a remote holding somebody else's work, and pulling there brings the old
+    /// versions back beside the new. The branch's reflog is what tells the two apart; with no
+    /// reflog, it reads as not rewritten, which is what the window assumed before it asked.
+    ///
+    /// # Errors
+    /// Propagates git failures, including a `base` that names nothing, such as `@{upstream}`
+    /// on a branch without one.
+    pub async fn rewritten_since(
+        &self,
+        runner: &GitRunner,
+        base: &str,
+    ) -> Result<bool, CoralError> {
+        let crate::repo::Head::Branch { name } = self.head(runner).await? else {
+            return Ok(false);
+        };
+        if self.is_ancestor(runner, base, "HEAD").await? {
+            return Ok(false);
+        }
+        let at = runner
+            .output(
+                GitCommand::read("rev-parse", self.display_path())
+                    .args(["rev-parse", "--verify"])
+                    .arg(format!("{base}^{{commit}}")),
+            )
+            .await?;
+        let at = String::from_utf8_lossy(&at.stdout).trim().to_owned();
+        let stood = runner
+            .output_allowing(
+                GitCommand::read("rev-list", self.display_path())
+                    .args(["rev-list", "--walk-reflogs"])
+                    .arg(format!("refs/heads/{name}"))
+                    .arg("--"),
+                &[128],
+            )
+            .await?;
+        Ok(stood.code == 0
+            && stood
+                .stdout
+                .split(|b| *b == b'\n')
+                .any(|line| line == at.as_bytes()))
+    }
+
     /// The newest commit both `a` and `b` contain, or `None` for histories that never met.
     ///
     /// What "what does this branch add" is measured from: the tips alone also count everything

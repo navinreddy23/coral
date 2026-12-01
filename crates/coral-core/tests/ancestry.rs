@@ -120,3 +120,60 @@ async fn a_merge_not_yet_on_the_upstream_is_noticed_and_plain_commits_are_not() 
     repo.git(["merge", "--quiet", "--no-edit", "side"]);
     assert!(loc.merges_since(&runner, "@{upstream}").await.unwrap());
 }
+
+/// A branch with an upstream at its tip, as a clone that has just pushed it would have.
+fn pushed() -> TestRepo {
+    let repo = TestRepo::new().write("f.txt", "1\n").commit("first");
+    let repo = repo.write("f.txt", "2\n").commit("pushed");
+    repo.git(["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(["config", "remote.origin.url", "/nowhere"]);
+    repo.git([
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+    repo.git(["config", "branch.main.remote", "origin"]);
+    repo.git(["config", "branch.main.merge", "refs/heads/main"]);
+    repo
+}
+
+/// A push refused after the branch was rebased or amended is a branch whose remote still has
+/// the commits it replaced. Pulling brings those back beside their new versions, so the window
+/// offers forcing first — but only for this, and never when somebody else's work is there.
+#[tokio::test]
+async fn a_branch_rewritten_after_it_was_pushed_is_told_from_one_behind() {
+    let repo = pushed();
+    let (runner, loc) = open(&repo).await;
+    assert!(
+        !loc.rewritten_since(&runner, "@{upstream}").await.unwrap(),
+        "level with its upstream"
+    );
+
+    repo.git(["commit", "-q", "--amend", "-m", "pushed, reworded"]);
+    assert!(
+        loc.rewritten_since(&runner, "@{upstream}").await.unwrap(),
+        "amended after the push"
+    );
+}
+
+#[tokio::test]
+async fn a_branch_whose_upstream_moved_on_has_not_been_rewritten() {
+    let repo = pushed();
+    // Somebody else's commit on the remote, fetched: this branch never stood there.
+    repo.git(["checkout", "-q", "--detach"]);
+    let repo = repo
+        .write("f.txt", "theirs\n")
+        .commit("a teammate's commit");
+    repo.git(["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(["checkout", "-q", "main"]);
+    let repo = repo.write("g.txt", "mine\n").commit("my own commit");
+    let (runner, loc) = open(&repo).await;
+    assert!(!loc.rewritten_since(&runner, "@{upstream}").await.unwrap());
+}
+
+#[tokio::test]
+async fn a_branch_ahead_of_its_upstream_has_not_been_rewritten() {
+    let repo = pushed().write("f.txt", "3\n").commit("not pushed yet");
+    let (runner, loc) = open(&repo).await;
+    assert!(!loc.rewritten_since(&runner, "@{upstream}").await.unwrap());
+}
