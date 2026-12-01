@@ -121,16 +121,10 @@
      */
     collapsed: Record<string, boolean>;
     onCollapse: (section: string, closed: boolean) => void;
-    /**
-     * The caret is wanted in the filter box. Pending until `onFilterFocused` says it was put
-     * there, so a panel that appears again later does not answer it again.
-     */
+    /** The caret is wanted in the filter box, until `onFilterFocused`. */
     focusFilter: boolean;
     onFilterFocused: () => void;
-    /**
-     * A section the window wants brought into view, pending until `onRevealed`. The rail asks
-     * for it: its icons open the panel at one section, often below the fold.
-     */
+    /** A section the rail wants brought into view, until `onRevealed`. */
     reveal: string | null;
     onRevealed: () => void;
     /**

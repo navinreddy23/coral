@@ -396,7 +396,7 @@
       case 'zoom.in': views.set('zoom', stepZoom(views.current.zoom, 1)); break;
       case 'zoom.out': views.set('zoom', stepZoom(views.current.zoom, -1)); break;
       case 'zoom.reset': views.set('zoom', 1); break;
-      case 'filter.focus': filterWanted = true; break;
+      case 'filter.focus': askForTheFilter(); break;
       case 'commit': void recordCommit(false); break;
       case 'commit.stageAll': void recordCommit(true); break;
       case 'commit.focus': focusCommitMessage(); break;
@@ -525,8 +525,15 @@
       })
       .catch(() => undefined);
   });
-  /** Bumped to ask the branch panel for the caret; see the prop's own note. */
   let filterWanted = $state(false);
+  // The panel is shown for it, so the request is answered at once: one left waiting was
+  // answered whenever the panel next appeared, minutes later and on another tab, and the keys
+  // typed at the graph went into the field.
+  function askForTheFilter() {
+    if (!info) return;
+    if (views.current.sidebar !== 'open') views.set('sidebar', 'open');
+    filterWanted = true;
+  }
   const merge = new MergeState();
 
   /**
@@ -1267,7 +1274,10 @@
 
   /** Shows the working copy and puts the caret in the summary field. */
   function focusCommitMessage() {
-    if (!info) return;
+    // A conflict to settle takes the panel's place, and nothing there can take the caret; a
+    // request it could not answer would be answered by the next look at the working copy.
+    if (!info || (merge.inProgress && merge.files.length > 0)) return;
+    views.set('details', true);
     pickWip();
     commitDraft.focus();
   }
@@ -5396,6 +5406,9 @@
    */
   function leaveTheRepository() {
     question?.answer(null, '');
+    filterWanted = false;
+    revealSection = null;
+    commitDraft.caretTaken();
     menu = null;
     showRemotes = null;
     showSubmodule = null;

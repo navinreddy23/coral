@@ -58,13 +58,7 @@ export class CommitState {
     this.coAuthors = this.coAuthors.filter((w) => w !== who);
   }
 
-  /**
-   * The caret has been asked for in the summary field and the panel has not put it there yet.
-   *
-   * Pending until answered rather than a counter: a counter the panel compared with what it
-   * had seen answered the last request ever made each time the panel appeared again, and a
-   * counter it seeded on appearing missed the request that made it appear.
-   */
+  /** The caret is asked for in the summary field and the panel has not put it there yet. */
   caretWanted = $state(false);
 
   /** Subject, blank line, body — which is the shape every git tool expects. */

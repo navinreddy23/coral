@@ -3264,6 +3264,75 @@ describe('a request made by the action that shows the panel', () => {
   });
 });
 
+describe('a request made while its panel is away', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  /**
+   * Left waiting, a request was answered whenever the panel next appeared: `/` pressed with
+   * the branch panel on the rail put the caret in the filter minutes later, on another tab.
+   */
+  it('shows the branch panel for /, and the panel does not take the caret again later', async () => {
+    const { container } = await shell();
+    await fireEvent.click(container.querySelector('[aria-label="Left panel"]') as HTMLButtonElement);
+    await waitFor(() => {
+      if (!container.querySelector('nav.rail')) throw new Error('no rail yet');
+    });
+    await fireEvent.keyDown(window, { key: '/' });
+    const filter = await waitFor(() => {
+      const found = container.querySelector('.filter');
+      if (!found) throw new Error('the panel is not shown');
+      return found;
+    });
+    await waitFor(() => expect(document.activeElement).toBe(filter));
+
+    (document.activeElement as HTMLElement | null)?.blur();
+    // Away to the rail, then hidden, then back.
+    for (let i = 0; i < 3; i += 1) {
+      await fireEvent.keyDown(window, { key: '\\', ctrlKey: true });
+    }
+    const again = await waitFor(() => {
+      const found = container.querySelector('.filter');
+      if (!found) throw new Error('the panel is not back');
+      return found;
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(document.activeElement).not.toBe(again);
+  });
+
+  it('shows the right panel for Ctrl+Shift+M, and a later look at the working copy leaves the caret alone', async () => {
+    const { container } = await shell({
+      repo_status: {
+        entries: [{ path: 'a.txt', staged: 'modified', worktree: null, conflict: null }],
+        conflicted: [],
+      },
+    });
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await waitFor(() => expect(container.querySelector('input.summary')).toBeNull());
+    await fireEvent.keyDown(window, { key: 'M', ctrlKey: true, shiftKey: true });
+    const summary = await waitFor(() => {
+      const found = container.querySelector('input.summary');
+      if (!found) throw new Error('the panel is not shown');
+      return found;
+    });
+    await waitFor(() => expect(document.activeElement).toBe(summary));
+
+    (document.activeElement as HTMLElement | null)?.blur();
+    const row = container.querySelectorAll('li.row')[1] as HTMLElement;
+    await fireEvent.click(row.querySelector('button.hit') as HTMLButtonElement);
+    await fireEvent.click(container.querySelector('button.row.wip') as HTMLButtonElement);
+    const later = await waitFor(() => {
+      const found = container.querySelector('input.summary');
+      if (!found) throw new Error('no staging panel');
+      return found;
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(document.activeElement).not.toBe(later);
+  });
+});
+
 describe('a gone tab put back', () => {
   beforeEach(() => {
     invoke.mockReset();
