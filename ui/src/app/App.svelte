@@ -1937,8 +1937,9 @@
     // so with a merge here the pull that keeps it leads. A failure reads as no merge, which
     // is the offer this made before it asked.
     const merged = !tag && (await unpushedMerges(at).catch(() => false));
-    // Asked of the checked-out branch only, which is what a push naming no ref sends.
-    const mine = !tag && (action.refspec ?? null) === null;
+    // Only for the push that names neither remote nor ref: that one goes to the target the
+    // engine asks about, and its lease is against that same ref.
+    const mine = !tag && (action.refspec ?? null) === null && (action.remote ?? null) === null;
     const rewritten = mine && (await rewrittenSincePush(at).catch(() => false));
     const branch = refusedBranch(message, merged, rewritten);
     const { choice } = await ask({

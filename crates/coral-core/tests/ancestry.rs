@@ -141,13 +141,13 @@ async fn a_branch_rewritten_after_it_was_pushed_is_told_from_one_behind() {
     let repo = pushed();
     let (runner, loc) = open(&repo).await;
     assert!(
-        !loc.rewritten_since(&runner, "@{upstream}").await.unwrap(),
+        !loc.push_replaces_only_own(&runner).await.unwrap(),
         "level with its upstream"
     );
 
     repo.git(["commit", "-q", "--amend", "-m", "pushed, reworded"]);
     assert!(
-        loc.rewritten_since(&runner, "@{upstream}").await.unwrap(),
+        loc.push_replaces_only_own(&runner).await.unwrap(),
         "amended after the push"
     );
 }
@@ -164,14 +164,14 @@ async fn a_branch_whose_upstream_moved_on_has_not_been_rewritten() {
     repo.git(["checkout", "-q", "main"]);
     let repo = repo.write("g.txt", "mine\n").commit("my own commit");
     let (runner, loc) = open(&repo).await;
-    assert!(!loc.rewritten_since(&runner, "@{upstream}").await.unwrap());
+    assert!(!loc.push_replaces_only_own(&runner).await.unwrap());
 }
 
 #[tokio::test]
 async fn a_branch_ahead_of_its_upstream_has_not_been_rewritten() {
     let repo = pushed().write("f.txt", "3\n").commit("not pushed yet");
     let (runner, loc) = open(&repo).await;
-    assert!(!loc.rewritten_since(&runner, "@{upstream}").await.unwrap());
+    assert!(!loc.push_replaces_only_own(&runner).await.unwrap());
 }
 
 /// A teammate's commit pulled here by a fast-forward, then the pull undone and the remote
@@ -194,7 +194,88 @@ async fn an_undone_pull_of_a_teammates_commit_is_not_a_rewrite() {
     let repo = repo.write("g.txt", "mine\n").commit("my own commit");
     let (runner, loc) = open(&repo).await;
     assert!(
-        !loc.rewritten_since(&runner, "@{upstream}").await.unwrap(),
+        !loc.push_replaces_only_own(&runner).await.unwrap(),
         "the remote holds a teammate's commit this branch never pushed"
     );
+}
+
+/// The push goes to `origin/<branch>`, and so does its lease, whatever the branch follows. A
+/// branch made from `origin/main` follows it; asking about `origin/main` while a teammate's
+/// commit sat on `origin/feature` made forcing lead, and the force deleted it.
+#[tokio::test]
+async fn a_teammates_commit_where_the_push_goes_is_not_replaced_whatever_the_upstream() {
+    let repo = pushed();
+    let remote = repo.path().join(".git").join("remote.git");
+    let mate = repo.path().join(".git").join("mate");
+    let mate = mate.to_str().unwrap();
+    repo.git(["checkout", "-q", "-b", "feature", "origin/main"]);
+    let repo = repo.write("feat.txt", "mine\n").commit("my feature");
+    repo.git(["push", "-q", "origin", "feature"]);
+    repo.git([
+        "clone",
+        "-q",
+        "-b",
+        "feature",
+        remote.to_str().unwrap(),
+        mate,
+    ]);
+    std::fs::write(format!("{mate}/theirs.txt"), "theirs\n").unwrap();
+    repo.git(["-C", mate, "add", "theirs.txt"]);
+    repo.git(["-C", mate, "commit", "-q", "-m", "a teammate's commit"]);
+    repo.git(["-C", mate, "push", "-q", "origin", "feature"]);
+    repo.git(["checkout", "-q", "main"]);
+    let repo = repo.write("m.txt", "on main\n").commit("my main commit");
+    repo.git(["push", "-q", "origin", "main"]);
+    repo.git(["checkout", "-q", "feature"]);
+    let repo = repo.write("feat.txt", "more\n").commit("more feature");
+    repo.git(["fetch", "-q", "origin"]);
+    let (runner, loc) = open(&repo).await;
+    assert!(!loc.push_replaces_only_own(&runner).await.unwrap());
+}
+
+/// Pulled a teammate's commit, pushed one of mine on top, then took both off the branch: the
+/// remote's tip is mine, but forcing would delete theirs under it.
+#[tokio::test]
+async fn a_teammates_commit_under_one_pushed_from_here_is_not_replaced() {
+    let repo = pushed();
+    let base = repo.git(["rev-parse", "HEAD"]);
+    let remote = repo.path().join(".git").join("remote.git");
+    let mate = repo.path().join(".git").join("mate");
+    let mate = mate.to_str().unwrap();
+    repo.git(["clone", "-q", "-b", "main", remote.to_str().unwrap(), mate]);
+    std::fs::write(format!("{mate}/theirs.txt"), "theirs\n").unwrap();
+    repo.git(["-C", mate, "add", "theirs.txt"]);
+    repo.git(["-C", mate, "commit", "-q", "-m", "a teammate's commit"]);
+    repo.git(["-C", mate, "push", "-q", "origin", "main"]);
+    repo.git(["pull", "-q", "--ff-only"]);
+    let repo = repo.write("g.txt", "mine\n").commit("my commit");
+    repo.git(["push", "-q"]);
+    repo.git(["reset", "-q", "--hard", base.trim()]);
+    let repo = repo
+        .write("g.txt", "mine, again\n")
+        .commit("my commit, again");
+    let (runner, loc) = open(&repo).await;
+    assert!(!loc.push_replaces_only_own(&runner).await.unwrap());
+}
+
+/// A shared branch rebased here: the teammate's commit on it is carried along as a new copy,
+/// so forcing loses nothing of theirs, and the rebase's own pushed commits were replaced.
+#[tokio::test]
+async fn a_shared_branch_rebased_here_is_replaced_by_its_own_copies() {
+    let repo = pushed();
+    let remote = repo.path().join(".git").join("remote.git");
+    let mate = repo.path().join(".git").join("mate");
+    let mate = mate.to_str().unwrap();
+    repo.git(["clone", "-q", "-b", "main", remote.to_str().unwrap(), mate]);
+    std::fs::write(format!("{mate}/theirs.txt"), "theirs\n").unwrap();
+    repo.git(["-C", mate, "add", "theirs.txt"]);
+    repo.git(["-C", mate, "commit", "-q", "-m", "a teammate's commit"]);
+    repo.git(["-C", mate, "push", "-q", "origin", "main"]);
+    repo.git(["pull", "-q", "--ff-only"]);
+    let repo = repo.write("g.txt", "mine\n").commit("my commit");
+    repo.git(["push", "-q"]);
+    // Reworded: a new commit with the same change, as a rebase or an amend leaves.
+    repo.git(["commit", "-q", "--amend", "-m", "my commit, reworded"]);
+    let (runner, loc) = open(&repo).await;
+    assert!(loc.push_replaces_only_own(&runner).await.unwrap());
 }

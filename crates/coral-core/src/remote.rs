@@ -532,6 +532,20 @@ impl RepoLocation {
         }
     }
 
+    /// Whether forcing the current branch's push would remove nothing but commits pushed from here.
+    ///
+    /// # Errors
+    /// Propagates git failures.
+    pub async fn push_replaces_only_own(&self, runner: &GitRunner) -> Result<bool, CoralError> {
+        // Asked of where the push and its lease go, which is not always the upstream: a branch
+        // made from `origin/main` follows it and still pushes to `origin/<branch>`.
+        let Some((remote, branch)) = self.first_push_target(runner).await? else {
+            return Ok(false);
+        };
+        self.replaces_only_own(runner, &format!("refs/remotes/{remote}/{branch}"))
+            .await
+    }
+
     /// Where a branch with no upstream should be pushed the first time.
     ///
     /// `origin` when there is one, since that is what a clone makes and what everything else

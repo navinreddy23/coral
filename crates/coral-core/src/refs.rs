@@ -55,58 +55,92 @@ impl RepoLocation {
         Ok(!out.stdout.is_empty())
     }
 
-    /// Whether the remote-tracking `base` holds a commit pushed from here that HEAD has replaced.
-    ///
-    /// # Errors
-    /// Propagates git failures, including a `base` that names nothing, such as `@{upstream}`
-    /// on a branch without one.
-    pub async fn rewritten_since(
+    // Whether forcing the remote-tracking `tracking` to HEAD removes nothing but commits this
+    // clone pushed. A force removes the commits there that HEAD lacks, less those HEAD has a
+    // copy of, which is what a rebase or an amend leaves. Each must have reached the ref by a
+    // push from here and none by a fetch or a pull: the ref's own reflog says which, "update by
+    // push" for a push. A teammate's commit fetched and later taken off the branch, or sitting
+    // under one pushed from here, makes the answer no; so does a ref with no reflog to ask.
+    pub(crate) async fn replaces_only_own(
         &self,
         runner: &GitRunner,
-        base: &str,
+        tracking: &str,
     ) -> Result<bool, CoralError> {
         if !matches!(self.head(runner).await?, crate::repo::Head::Branch { .. }) {
             return Ok(false);
         }
-        if self.is_ancestor(runner, base, "HEAD").await? {
+        let dir = self.display_path();
+        let there = runner
+            .output_allowing(
+                GitCommand::read("rev-parse", dir)
+                    .args(["rev-parse", "--verify", "--quiet"])
+                    .arg(format!("{tracking}^{{commit}}")),
+                &[1],
+            )
+            .await?;
+        if there.code != 0 || self.is_ancestor(runner, tracking, "HEAD").await? {
             return Ok(false);
         }
-        let dir = self.display_path();
-        let tracking = runner
+        let lost = runner
             .output(
-                GitCommand::read("rev-parse", dir)
-                    .args(["rev-parse", "--symbolic-full-name"])
-                    .arg(base),
+                GitCommand::read("rev-list", dir)
+                    .args(["rev-list", "--cherry-pick", "--right-only"])
+                    .arg(format!("HEAD...{tracking}"))
+                    .arg("--"),
             )
             .await?;
-        let tracking = String::from_utf8_lossy(&tracking.stdout).trim().to_owned();
-        let at = runner
-            .output(
-                GitCommand::read("rev-parse", dir)
-                    .args(["rev-parse", "--verify"])
-                    .arg(format!("{base}^{{commit}}")),
-            )
-            .await?;
-        let at = String::from_utf8_lossy(&at.stdout).trim().to_owned();
-        // Only a commit this clone pushed is one it can have replaced. Having merely stood
-        // there is not enough: a fast-forward pull of a teammate's commit, undone, stood there
-        // too, and forcing over it deletes their work. git writes "update by push" in the
-        // remote-tracking ref's reflog for each push, and something else for a fetch.
         let moves = runner
             .output_allowing(
                 GitCommand::read("log", dir)
                     .args(["log", "--walk-reflogs", "--format=%H%x00%gs"])
-                    .arg(&tracking)
+                    .arg(tracking)
                     .arg("--"),
                 &[128],
             )
             .await?;
-        let pushed = format!("{at}\0update by push");
-        Ok(moves.code == 0
-            && moves
-                .stdout
-                .split(|b| *b == b'\n')
-                .any(|line| line.starts_with(pushed.as_bytes())))
+        let (mut pushed, mut fetched) = (Vec::new(), Vec::new());
+        for line in String::from_utf8_lossy(&moves.stdout).lines() {
+            let Some((oid, said)) = line.split_once('\0') else {
+                continue;
+            };
+            if said.starts_with("update by push") {
+                pushed.push(oid.to_owned());
+            } else {
+                fetched.push(oid.to_owned());
+            }
+        }
+        let ours = self.missing_from_head(runner, pushed).await?;
+        let theirs = self.missing_from_head(runner, fetched).await?;
+        Ok(!ours.is_empty()
+            && String::from_utf8_lossy(&lost.stdout)
+                .lines()
+                .all(|oid| ours.contains(oid) && !theirs.contains(oid)))
+    }
+
+    // Every commit reachable from `tips` that HEAD does not contain. `--ignore-missing`, since a
+    // reflog can name a commit something other than git has pruned.
+    async fn missing_from_head(
+        &self,
+        runner: &GitRunner,
+        mut tips: Vec<String>,
+    ) -> Result<std::collections::HashSet<String>, CoralError> {
+        tips.sort_unstable();
+        tips.dedup();
+        if tips.is_empty() {
+            return Ok(std::collections::HashSet::new());
+        }
+        let out = runner
+            .output(
+                GitCommand::read("rev-list", self.display_path())
+                    .args(["rev-list", "--ignore-missing"])
+                    .args(&tips)
+                    .args(["--not", "HEAD", "--"]),
+            )
+            .await?;
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect())
     }
 
     /// The newest commit both `a` and `b` contain, or `None` for histories that never met.
