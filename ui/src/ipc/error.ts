@@ -54,6 +54,12 @@ export function codeOf(cause: unknown): string | null {
  * as it was written.
  */
 function plainly(message: string): string {
+  // A working-copy file git may not open. Its two lines ran together on screen and named
+  // `open()` and hashing, neither of which the reader did.
+  const unreadable = /open\("([^"\n]+)"\): Permission denied/u.exec(message);
+  if (unreadable !== null) {
+    return `Coral cannot read ${unreadable[1] ?? 'a file'}: its permissions do not allow it.`;
+  }
   const withoutExit = message.replace(/^git \S+ exited with -?\d+:[ \t]*/u, '');
   const said = withoutExit.replace(/^(?:fatal|error):[ \t]*/u, '').trim();
   // A message that was nothing but the machinery leaves nothing to show, and an empty toast

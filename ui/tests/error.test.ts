@@ -23,6 +23,20 @@ describe('reading what went wrong', () => {
     expect(said).not.toContain('object Object');
   });
 
+  it('says plainly that a file cannot be read', () => {
+    // A file without read permission in the working copy: git's two lines ran together under
+    // the file's name as `open("locked.txt"): Permission denied fatal: cannot hash locked.txt`.
+    const refused = {
+      code: 'git',
+      message:
+        'git diff exited with 128: error: open("notes/locked.txt"): Permission denied\n' +
+        'fatal: cannot hash notes/locked.txt',
+    };
+    expect(messageOf(refused)).toBe(
+      'Coral cannot read notes/locked.txt: its permissions do not allow it.',
+    );
+  });
+
   it('handles the ordinary cases', () => {
     expect(messageOf(new Error('boom'))).toBe('boom');
     expect(messageOf('just a string')).toBe('just a string');
