@@ -59,12 +59,13 @@ export class CommitState {
   }
 
   /**
-   * Bumped to ask the panel to put the caret in the summary field.
+   * The caret has been asked for in the summary field and the panel has not put it there yet.
    *
-   * A counter rather than a flag, so asking twice in a row asks twice: the panel reacts to the
-   * value changing, and a flag set to true while already true is not a change.
+   * Pending until answered rather than a counter: a counter the panel compared with what it
+   * had seen answered the last request ever made each time the panel appeared again, and a
+   * counter it seeded on appearing missed the request that made it appear.
    */
-  focusTick = $state(0);
+  caretWanted = $state(false);
 
   /** Subject, blank line, body — which is the shape every git tool expects. */
   message = $derived(
@@ -188,7 +189,11 @@ export class CommitState {
   }
 
   focus(): void {
-    this.focusTick += 1;
+    this.caretWanted = true;
+  }
+
+  caretTaken(): void {
+    this.caretWanted = false;
   }
 
   clear(): void {

@@ -3207,3 +3207,59 @@ describe('a reload that finishes after another tab is in front', () => {
     expect(names).toEqual(['What can be done with only-in-two']);
   });
 });
+
+describe('a request made by the action that shows the panel', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('scrolls the section a rail icon stands for into view', async () => {
+    const scrolled: Element[] = [];
+    const was = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    try {
+      const { container } = await shell();
+      await fireEvent.click(container.querySelector('[aria-label="Left panel"]') as HTMLButtonElement);
+      await waitFor(() => {
+        if (!container.querySelector('nav.rail')) throw new Error('no rail yet');
+      });
+      await fireEvent.click(container.querySelector('nav.rail [aria-label="Tags"]') as HTMLElement);
+      await waitFor(() => {
+        if (!container.querySelector('aside')) throw new Error('the panel is not back');
+      });
+      await new Promise((r) => setTimeout(r, 50));
+      const tags = container.querySelector('section[data-section="tags"]');
+      expect(tags).not.toBeNull();
+      expect(scrolled, 'the tags section was scrolled into view').toContain(tags);
+    } finally {
+      Element.prototype.scrollIntoView = was;
+    }
+  });
+
+  it('puts the caret in the message when Ctrl+Shift+M is pressed with a commit selected', async () => {
+    const { container } = await shell({
+      repo_status: {
+        entries: [{ path: 'a.txt', staged: 'modified', worktree: null, conflict: null }],
+        conflicted: [],
+      },
+    });
+    const row = container.querySelectorAll('li.row')[1] as HTMLElement;
+    await fireEvent.click(row.querySelector('button.hit') as HTMLButtonElement);
+    await waitFor(() => {
+      if (!row.classList.contains('selected')) throw new Error('not selected yet');
+    });
+    expect(container.querySelector('input.summary'), 'no staging panel while a commit is selected').toBeNull();
+
+    await fireEvent.keyDown(window, { key: 'M', ctrlKey: true, shiftKey: true });
+    const summary = await waitFor(() => {
+      const found = container.querySelector('input.summary');
+      if (!found) throw new Error('no staging panel yet');
+      return found;
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(document.activeElement).toBe(summary);
+  });
+});

@@ -396,7 +396,7 @@
       case 'zoom.in': views.set('zoom', stepZoom(views.current.zoom, 1)); break;
       case 'zoom.out': views.set('zoom', stepZoom(views.current.zoom, -1)); break;
       case 'zoom.reset': views.set('zoom', 1); break;
-      case 'filter.focus': filterTick += 1; break;
+      case 'filter.focus': filterWanted = true; break;
       case 'commit': void recordCommit(false); break;
       case 'commit.stageAll': void recordCommit(true); break;
       case 'commit.focus': focusCommitMessage(); break;
@@ -526,7 +526,7 @@
       .catch(() => undefined);
   });
   /** Bumped to ask the branch panel for the caret; see the prop's own note. */
-  let filterTick = $state(0);
+  let filterWanted = $state(false);
   const merge = new MergeState();
 
   /**
@@ -857,17 +857,16 @@
    * Opens the panel at one of its sections, which is what a rail icon does.
    *
    * The section is expanded on the way in — a rail icon that opened the panel onto a heading
-   * with nothing under it would be a click that appeared not to work — and the counter is what
-   * the panel watches to scroll it into view.
+   * with nothing under it would be a click that appeared not to work — and the section is left
+   * asked for until the panel, which appears with it, has scrolled it into view.
    */
   function openSidebarAt(section: string): void {
     views.set('sidebar', 'open');
     if (views.current.collapsed[section]) views.setCollapsed(section, false);
-    revealSection = { key: section, tick: revealSection.tick + 1 };
+    revealSection = section;
   }
 
-  /** Which section the panel was last asked to show, and how many times. */
-  let revealSection = $state<{ key: string; tick: number }>({ key: '', tick: 0 });
+  let revealSection = $state<string | null>(null);
 
   /**
    * How many rows each of the panel's sections holds, for the rail's tooltips.
@@ -6492,8 +6491,10 @@
         onOpenChecks={(pr, found) => void openInBrowser(found.url ?? pr.webUrl)}
         pullRequestLabel={forgeOf(hosting.view?.host?.kind).requests}
         quote={(n) => quoteRequest(hosting.view?.host?.kind, n)}
-        focusFilter={filterTick}
+        focusFilter={filterWanted}
+        onFilterFocused={() => (filterWanted = false)}
         reveal={revealSection}
+        onRevealed={() => (revealSection = null)}
         collapsed={views.current.collapsed}
         onCollapse={(section, closed) => views.setCollapsed(section, closed)}
         onOpenPullRequest={(pr: PullRequest) => void openInBrowser(pr.webUrl)}

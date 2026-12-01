@@ -1,7 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { byVersionDescending } from './version';
-  import { Nudge } from './nudge';
   import type { Checks, PullRequest } from '../ipc/commands';
   import type { Remote, Submodule, Worktree } from '../ipc/types';
   import type { IconName } from './icon';
@@ -46,7 +45,9 @@
     collapsed,
     onCollapse,
     focusFilter,
+    onFilterFocused,
     reveal,
+    onRevealed,
     scope,
     onToggleHidden,
     onLeaveSolo,
@@ -121,21 +122,17 @@
     collapsed: Record<string, boolean>;
     onCollapse: (section: string, closed: boolean) => void;
     /**
-     * Bumped by the window to put the caret in the filter box.
-     *
-     * A counter rather than a flag: pressing the key twice has to work twice, and a flag set
-     * to true while already true is not a change for an effect to see.
+     * The caret is wanted in the filter box. Pending until `onFilterFocused` says it was put
+     * there, so a panel that appears again later does not answer it again.
      */
-    focusFilter: number;
+    focusFilter: boolean;
+    onFilterFocused: () => void;
     /**
-     * A section the window wants brought into view, and a counter saying how often.
-     *
-     * The rail asks for this: its icons open the panel at one section, and on a repository
-     * with a long branch list the section asked for is often below the fold. A counter for
-     * the same reason `focusFilter` is one — asking twice for the same section has to work
-     * twice.
+     * A section the window wants brought into view, pending until `onRevealed`. The rail asks
+     * for it: its icons open the panel at one section, often below the fold.
      */
-    reveal: { key: string; tick: number };
+    reveal: string | null;
+    onRevealed: () => void;
     /**
      * Which refs the graph is walked from, by full name.
      *
@@ -202,22 +199,22 @@
 
   let filter = $state('');
   let filterField = $state<HTMLInputElement | null>(null);
-  // Only when asked, never on mount: an effect that reads the counter runs once as the panel
-  // appears, and the window would open with the caret in the filter box, so the arrow keys
-  // typed at the graph went into a text field instead.
-  const filterAsked = new Nudge(untrack(() => focusFilter));
+  // Only when asked and not yet answered: answering on every mount opened the window, and
+  // every tab chosen after `/` had once been pressed, with the caret in the filter box, so the
+  // arrow keys typed at the graph went into a text field instead.
   $effect(() => {
-    if (!filterAsked.fresh(focusFilter)) return;
+    if (!focusFilter) return;
     filterField?.focus();
     filterField?.select();
+    untrack(onFilterFocused);
   });
 
   let panel = $state<HTMLElement | null>(null);
-  const revealAsked = new Nudge(untrack(() => reveal.tick));
   $effect(() => {
-    if (!revealAsked.fresh(reveal.tick)) return;
-    const at = panel?.querySelector(`section[data-section="${reveal.key}"]`);
+    if (reveal === null) return;
+    const at = panel?.querySelector(`section[data-section="${reveal}"]`);
     at?.scrollIntoView?.({ block: 'nearest' });
+    untrack(onRevealed);
   });
   /**
    * Sections rendered in full, by key.
