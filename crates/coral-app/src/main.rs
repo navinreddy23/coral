@@ -147,6 +147,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync +
         graph::repo_refs,
         graph::rev_ancestry,
         graph::unpushed_merges,
+        graph::rewritten_since_push,
         graph::repo_stashes,
         graph::graph_row_of,
         graph::graph_rewalk,

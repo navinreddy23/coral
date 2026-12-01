@@ -118,6 +118,11 @@ export function unpushedMerges(path: string): Promise<boolean> {
   return invoke<boolean>('unpushed_merges', { path });
 }
 
+/** Whether the current branch was rebased, amended or reset since it was last pushed. */
+export function rewrittenSincePush(path: string): Promise<boolean> {
+  return invoke<boolean>('rewritten_since_push', { path });
+}
+
 /**
  * Which refs a repository's graph is walked from.
  *

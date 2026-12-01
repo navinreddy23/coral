@@ -38,6 +38,7 @@
     pickPatchFiles,
     revAncestry,
     unpushedMerges,
+    rewrittenSincePush,
     type PullRequest,
   } from '../ipc/commands';
   import type { Ancestry, BlobSide, Verdict } from '../ipc/types';
@@ -180,6 +181,7 @@
   import { AutoFetchState } from '../state/autofetch.svelte';
   import { isTextTarget, keyEventOf, resolve, tabJump } from '../state/shortcuts';
   import { land, placeOf } from './rows';
+  import { MERGE_KEPT, refusedBranch } from './refusal';
   import { cycleRegion } from './region';
   import Shortcuts from './Shortcuts.svelte';
   import TabBar from './TabBar.svelte';
@@ -1790,10 +1792,6 @@
   }
 
   /** Why a branch with a merge the remote has not seen is better pulled by merging. */
-  const MERGE_KEPT =
-    'This branch has a merge the remote has not seen. Rebasing would replay what it brought ' +
-    'in as new commits and ask its conflicts again; merging keeps it.';
-
   /**
    * A pull that cannot fast-forward, put as the choice it actually is.
    *
@@ -1927,12 +1925,11 @@
     // A rebase replays a merge's incoming commits as new ones and asks its conflicts again,
     // so with a merge here the pull that keeps it leads. A failure reads as no merge, which
     // is the offer this made before it asked.
-    const merged =
-      !tag && (await unpushedMerges(at).catch(() => false));
-    const pulls = [
-      { id: 'rebase', label: 'Pull and rebase', primary: !merged },
-      { id: 'merge', label: 'Pull and merge', primary: merged },
-    ];
+    const merged = !tag && (await unpushedMerges(at).catch(() => false));
+    // Asked of the checked-out branch only, which is what a push naming no ref sends.
+    const mine = !tag && (action.refspec ?? null) === null;
+    const rewritten = mine && (await rewrittenSincePush(at).catch(() => false));
+    const branch = refusedBranch(message, merged, rewritten);
     const { choice } = await ask({
       title: 'The remote refused it',
       detail: tag
@@ -1940,19 +1937,11 @@
           `The remote already has a tag called ${name}, pointing somewhere else. Forcing ` +
           'replaces it, and git allows that only while nobody else has moved it since Coral ' +
           'read it. Anyone who has already fetched the old one keeps it until they delete it.'
-        : `${message.trim()}\n\n` +
-          'The remote has commits this branch does not. Pulling brings them in and keeps ' +
-          'them. Forcing replaces them with what is here, and git allows it only while ' +
-          'nobody else has moved the branch since Coral last fetched it.' +
-          (merged
-            ? `\n\n${MERGE_KEPT}`
-            : ''),
+        : branch.detail,
       asksText: false,
       placeholder: '',
       initial: '',
-      choices: tag
-        ? [{ id: 'force', label: `Replace ${name} on the remote` }]
-        : [...(merged ? pulls.reverse() : pulls), { id: 'force', label: 'Force push' }],
+      choices: tag ? [{ id: 'force', label: `Replace ${name} on the remote` }] : branch.choices,
     });
     if (choice === 'rebase' || choice === 'merge') {
       if (await act({ kind: 'pull', remote: action.remote, mode: choice }, at)) toasts.dismiss(notice);
