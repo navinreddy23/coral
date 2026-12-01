@@ -7,6 +7,7 @@
   import Changes, { kindOf, markOf } from './Changes.svelte';
   import LockMark from './LockMark.svelte';
   import { rows } from './rows';
+  import { Nudge } from './nudge';
   import Misspellings from './Misspellings.svelte';
   import type { MenuItem } from './Menu.svelte';
   import { buildTree } from '../diff/tree';
@@ -247,12 +248,11 @@
   }
   // Only when asked. The panel appears whenever the working copy is selected, and taking the
   // caret every time it did would put keystrokes meant for the list into the message.
-  let focusedAt = 0;
+  const caretAsked = new Nudge(untrack(() => draft.focusTick));
   // A folded message box is opened first: the caret was asked for, and it cannot go into a
   // field that is not there.
   $effect(() => {
-    if (draft.focusTick === focusedAt) return;
-    focusedAt = draft.focusTick;
+    if (!caretAsked.fresh(draft.focusTick)) return;
     untrack(() => sections.open('compose'));
     void tick().then(() => summaryField?.focus());
   });

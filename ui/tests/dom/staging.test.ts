@@ -480,6 +480,17 @@ describe('the staging panel sections', () => {
     expect(onCommit).toHaveBeenCalledOnce();
   });
 
+  it('leaves the caret alone when it appears after the caret was asked for', async () => {
+    // The panel is mounted again each time the working copy is selected. Once the message had
+    // been asked for, every later look at the working copy put the caret in it, and S or U
+    // typed at the list went in as text.
+    const commit = new CommitState();
+    commit.focus();
+    const { container } = await panel({ commit });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(document.activeElement).not.toBe(container.querySelector('.summary'));
+  });
+
   it('opens a folded message box when the caret is asked for', async () => {
     const sections = new SectionsState();
     sections.toggle('compose');

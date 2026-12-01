@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { byVersionDescending } from './version';
+  import { Nudge } from './nudge';
   import type { Checks, PullRequest } from '../ipc/commands';
   import type { Remote, Submodule, Worktree } from '../ipc/types';
   import type { IconName } from './icon';
@@ -203,19 +205,17 @@
   // Only when asked, never on mount: an effect that reads the counter runs once as the panel
   // appears, and the window would open with the caret in the filter box, so the arrow keys
   // typed at the graph went into a text field instead.
-  let focusedAt = 0;
+  const filterAsked = new Nudge(untrack(() => focusFilter));
   $effect(() => {
-    if (focusFilter === focusedAt) return;
-    focusedAt = focusFilter;
+    if (!filterAsked.fresh(focusFilter)) return;
     filterField?.focus();
     filterField?.select();
   });
 
   let panel = $state<HTMLElement | null>(null);
-  let revealedAt = 0;
+  const revealAsked = new Nudge(untrack(() => reveal.tick));
   $effect(() => {
-    if (reveal.tick === revealedAt) return;
-    revealedAt = reveal.tick;
+    if (!revealAsked.fresh(reveal.tick)) return;
     const at = panel?.querySelector(`section[data-section="${reveal.key}"]`);
     at?.scrollIntoView?.({ block: 'nearest' });
   });

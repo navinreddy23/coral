@@ -658,6 +658,25 @@ describe('the stash list', () => {
   });
 });
 
+describe('the caret the filter is asked for', () => {
+  /**
+   * The sidebar is mounted again each time a tab is chosen. Once `/` had been pressed, every
+   * tab chosen afterwards put the caret in the filter, and the arrows or S typed at the graph
+   * went into the text field instead.
+   */
+  it('is not taken by a sidebar that appears after the asking', async () => {
+    const { container } = mount({ focusFilter: 2 });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(document.activeElement).not.toBe(container.querySelector('.filter'));
+  });
+
+  it('is taken when asked for after the sidebar is there', async () => {
+    const { container, rerender } = mount({ focusFilter: 2 });
+    await rerender({ focusFilter: 3 });
+    expect(document.activeElement).toBe(container.querySelector('.filter'));
+  });
+});
+
 describe('the filter and the counts beside each section', () => {
   /**
    * Every heading carries a count of what is under it. Two of them used to report the whole
