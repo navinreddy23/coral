@@ -1,7 +1,8 @@
 <script lang="ts">
-  const { name, path, onClose }: {
+  const { name, path, onRetry, onClose }: {
     name: string;
     path: string;
+    onRetry: () => void;
     onClose: () => void;
   } = $props();
 </script>
@@ -14,10 +15,13 @@
 <div class="gone" role="status">
   <h2>{name} is not where it was</h2>
   <p>
-    Nothing is at <span class="mono">{path}</span> any more: the folder was moved, renamed or
-    deleted. Put it back and choose this tab again, or close the tab.
+    There is no repository at <span class="mono">{path}</span> any more: it was moved, renamed
+    or deleted. Put it back and try again, or close the tab.
   </p>
-  <button onclick={onClose}>Close this tab</button>
+  <div class="actions">
+    <button class="primary" onclick={onRetry}>Try again</button>
+    <button onclick={onClose}>Close this tab</button>
+  </div>
 </div>
 
 <style>
@@ -35,4 +39,7 @@
     background: var(--bg-2); color: var(--fg-0);
   }
   button:hover { background: var(--bg-3); }
+  .actions { display: flex; gap: var(--space-2); }
+  .primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+  .primary:hover { background: var(--accent); filter: brightness(1.08); }
 </style>

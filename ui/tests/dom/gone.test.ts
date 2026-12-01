@@ -14,21 +14,31 @@ describe('a tab whose repository has gone', () => {
 
   it('says plainly what happened and how it comes back', () => {
     const { container } = render(Gone, {
-      props: { name: 'doomed', path: '/work/doomed', onClose: () => {} },
+      props: { name: 'doomed', path: '/work/doomed', onRetry: () => {}, onClose: () => {} },
     });
     const said = (container.textContent ?? '').replace(/\s+/gu, ' ');
     expect(said).toContain('doomed is not where it was');
     expect(said).toContain('/work/doomed');
     expect(said).toContain('moved, renamed or deleted');
+    expect(said).toContain('There is no repository at');
     expect(said).not.toContain('not a git repository');
   });
 
   it('closes the tab when asked', async () => {
     const onClose = vi.fn();
     const { getByRole } = render(Gone, {
-      props: { name: 'doomed', path: '/work/doomed', onClose },
+      props: { name: 'doomed', path: '/work/doomed', onRetry: () => {}, onClose },
     });
     await fireEvent.click(getByRole('button', { name: 'Close this tab' }));
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('looks again when asked', async () => {
+    const onRetry = vi.fn();
+    const { getByRole } = render(Gone, {
+      props: { name: 'doomed', path: '/work/doomed', onRetry, onClose: () => {} },
+    });
+    await fireEvent.click(getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledOnce();
   });
 });

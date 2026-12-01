@@ -3263,3 +3263,81 @@ describe('a request made by the action that shows the panel', () => {
     expect(document.activeElement).toBe(summary);
   });
 });
+
+describe('a gone tab put back', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('opens again when its folder is back and Try again is pressed', async () => {
+    const okOpen = answers().open_repo as Record<string, unknown>;
+    let back = false;
+    const session = () => ({ tabs: [{ id: 1, path: REPO, group: null, missing: !back }], active: 1, groups: [] });
+    wire({
+      initial_repo: '.',
+      open_repo: (args: { path: string }) => {
+        if (!back) throw new Error(`not a git repository: ${REPO}`);
+        return { ...okOpen, path: args.path };
+      },
+      session_get: session,
+      tab_open: session,
+      tab_activate: session,
+    });
+    const view = render(App);
+    await waitFor(() => {
+      if (!(view.container.textContent ?? '').includes('is not where it was')) throw new Error('no gone page yet');
+    });
+    // The folder is put back, and, as the page says, tried again.
+    back = true;
+    const retry = [...view.container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Try again');
+    await fireEvent.click(retry as HTMLElement);
+    await waitFor(
+      () => {
+        if ((view.container.textContent ?? '').includes('is not where it was')) throw new Error('still gone');
+        if (view.container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+      },
+      { timeout: 1500 },
+    );
+  });
+});
+
+describe('a gone tab chosen again', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('opens again when another tab is chosen and then this one', async () => {
+    const other = { id: 2, path: '/other', group: null, missing: false };
+    const away = { tabs: [{ id: 1, path: REPO, group: null, missing: true }, other], active: 1, groups: [] };
+    const okOpen = answers().open_repo as Record<string, unknown>;
+    let back = false;
+    wire({
+      open_repo: (args: { path: string }) => {
+        if (args.path === REPO && !back) throw new Error(`not a git repository: ${REPO}`);
+        return { ...okOpen, path: args.path };
+      },
+      initial_repo: '.',
+      session_get: () => ({ ...away, tabs: away.tabs.map((t) => (t.id === 1 ? { ...t, missing: !back } : t)) }),
+      tab_open: away,
+      tab_activate: (args: { id: number }) => ({ ...away, active: args.id }),
+    });
+    const view = render(App);
+    await waitFor(() => {
+      if (!(view.container.textContent ?? '').includes('is not where it was')) throw new Error('no gone page yet');
+    });
+    back = true;
+    const picks = [...view.container.querySelectorAll('button.pick')] as HTMLElement[];
+    await fireEvent.click(picks[1] as HTMLElement);
+    await new Promise((r) => setTimeout(r, 100));
+    await fireEvent.click(picks[0] as HTMLElement);
+    await waitFor(
+      () => {
+        if ((view.container.textContent ?? '').includes('is not where it was')) throw new Error('still gone');
+        if (view.container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+      },
+      { timeout: 1500 },
+    );
+  });
+});

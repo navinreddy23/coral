@@ -1274,8 +1274,17 @@
 
   /** Whether the repository was gone the last time the window looked. */
   let wasGone = false;
-  /** The tab in front could not be opened because its folder is no longer there. */
+  // The tab in front could not be opened because its folder is no longer there.
   const gone = $derived(error !== null && tabs.active?.missing === true);
+
+  // Choosing the tab already in front loads nothing, so a folder put back is opened from here.
+  async function lookAgain() {
+    await tabs.refresh();
+    const path = tabs.workingPath;
+    if (!path) return;
+    loadedPath = path;
+    await load(path);
+  }
 
   /**
    * Notices a repository going, and coming back.
@@ -5101,7 +5110,6 @@
     try {
       const opened = await open(path);
       info = opened;
-      // Back where it was: the tab marked missing while it was away is not missing now.
       if (tabs.active?.missing === true) void tabs.refresh();
       // Read once, here. Every await below is a turn in which another tab can be chosen, and
       // choosing one empties `info`: its path read after an await threw, and the throw landed
@@ -6434,6 +6442,7 @@
     <Gone
       name={TabsState.title(tabs.active)}
       path={tabs.active.path}
+      onRetry={() => void lookAgain()}
       onClose={() => tabs.active && void tabs.close(tabs.active.id)}
     />
   {:else if !graph.frame && graph.error === null && error === null}
