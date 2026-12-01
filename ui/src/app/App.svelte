@@ -758,13 +758,14 @@
     detail: string,
     initial: string,
     lines = 1,
+    placeholder = '',
   ): Promise<string | null> {
     const { choice, text } = await ask({
       title,
       detail,
       asksText: true,
       lines,
-      placeholder: '',
+      placeholder,
       initial,
       choices: [{ id: 'ok', label: 'OK', primary: true }],
     });
@@ -3026,7 +3027,13 @@
     await askUntilAccepted(
       '',
       (initial, refused) =>
-        askText('Create branch here', withRefusal(`At ${oid.slice(0, 8)}.`, refused), initial),
+        askText(
+          'Create branch here',
+          withRefusal(`At ${oid.slice(0, 8)}.`, refused),
+          initial,
+          1,
+          'feature/…',
+        ),
       async (name) => settled(await act({ kind: 'branchCreate', name, at: oid, checkout: true })),
       refusal,
     );
@@ -3047,6 +3054,8 @@
           'Keep this commit on a branch',
           withRefusal(`At ${oid.slice(0, 8)}. You stay where you are.`, refused),
           initial,
+          1,
+          'feature/…',
         ),
       async (name) => settled(await act({ kind: 'branchCreate', name, at: oid, checkout: false })),
       refusal,
@@ -3061,6 +3070,8 @@
           annotated ? 'Create annotated tag here' : 'Create tag here',
           withRefusal(`At ${oid.slice(0, 8)}.`, refused),
           initial,
+          1,
+          'v1.2.0',
         ),
       async (name) => {
         let message: string | null = null;
