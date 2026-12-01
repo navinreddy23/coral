@@ -575,7 +575,7 @@
       commitDraft.withdraw();
       return;
     }
-    if (commitDraft.untouched) commitDraft.prepare(said);
+    commitDraft.offer(said);
   });
 
   /**

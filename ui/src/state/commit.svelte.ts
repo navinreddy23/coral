@@ -143,6 +143,17 @@ export class CommitState {
   }
 
   /**
+   * Fills the draft in from git's prepared message, unless the box holds something of the
+   * user's: it is empty, holds the template, or holds the message git prepared before this one
+   * as git wrote it. That last one is git's, not the user's — an operation that stops at one
+   * commit after another prepares each one's message in turn.
+   */
+  offer(message: string): void {
+    const asPrepared = this.#prepared !== null && this.message === this.#prepared;
+    if (this.untouched || asPrepared) this.prepare(message);
+  }
+
+  /**
    * Takes a prepared message back when the operation it belonged to is over.
    *
    * A merge finished from the conflict tool never passes through this panel, so nothing

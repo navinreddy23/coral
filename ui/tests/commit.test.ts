@@ -91,6 +91,39 @@ describe('the message git prepared', () => {
   });
 });
 
+describe('the next message git prepares', () => {
+  /**
+   * A cherry-pick of two commits that stops at each prepares each one's message in turn. The
+   * box kept the first one's at the second stop, over git's own file saying the second's, and
+   * an edit made there went in as the second commit's message.
+   */
+  it('replaces the last one while it is still as git wrote it', () => {
+    const draft = new CommitState();
+    draft.offer('ledger: round amounts to cents');
+    draft.offer('tests: rounding');
+    expect(draft.summary).toBe('tests: rounding');
+    expect(draft.edited()).toBeNull();
+  });
+
+  it('leaves the last one alone once it has been edited', () => {
+    const draft = new CommitState();
+    draft.offer('ledger: round amounts to cents');
+    draft.summary = 'ledger: round to whole cents';
+    draft.offer('tests: rounding');
+    expect(draft.summary).toBe('ledger: round to whole cents');
+  });
+
+  it('fills an empty box, and leaves alone one somebody typed in', () => {
+    const empty = new CommitState();
+    empty.offer('tests: rounding');
+    expect(empty.summary).toBe('tests: rounding');
+    const typed = new CommitState();
+    typed.summary = 'my own words';
+    typed.offer('tests: rounding');
+    expect(typed.summary).toBe('my own words');
+  });
+});
+
 describe('taking a prepared message back', () => {
   /**
    * A merge finished from the conflict tool never passes through the commit panel, so nothing
