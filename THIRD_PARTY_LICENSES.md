@@ -4139,7 +4139,7 @@ THE SOFTWARE.
 
 ## MIT License
 
-Used by: `sha2 0.11.2`
+Used by: `sha2 0.11.3`
 
 ```
 Copyright (c) 2016-2026 The RustCrypto Project Developers
