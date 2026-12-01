@@ -436,7 +436,7 @@ describe('the commit menu', () => {
   it('moves a commit without asking, since nothing is lost by it', async () => {
     // Reordering is undoable through the journal and destroys nothing, so a confirmation here
     // would only be in the way.
-    const { container } = await shell({ rev_ancestry: 'same' });
+    const { container } = await shell({ rev_ancestry: 'behind' });
     await openMenu(container);
     await fireEvent.click(itemNamed(container, 'Move commit up'));
 
@@ -486,7 +486,21 @@ describe('the commit menu', () => {
       expect(itemNamed(container, label).hasAttribute('disabled'), label).toBe(true);
     }
     expect(itemNamed(container, 'Edit commit message').textContent).toContain('not on master');
+    // Every one of them says why, the two moves as well: they sat greyed out with nothing
+    // beside them, among items that each gave the reason.
+    for (const label of ['Move commit up', 'Move commit down']) {
+      expect(itemNamed(container, label).textContent, label).toContain('not on master');
+    }
     expect(itemNamed(container, 'Cherry pick commit…').hasAttribute('disabled')).toBe(false);
+  });
+
+  it('offers no move up for the newest commit, and says why', async () => {
+    // The engine refuses it, "this is the newest commit", but only once it had been chosen.
+    const { container } = await shell({ rev_ancestry: 'same' });
+    await openMenu(container);
+    expect(disabledItem(container, 'Move commit up')).toBe(true);
+    expect(itemNamed(container, 'Move commit up').textContent).toContain('it is the newest');
+    expect(disabledItem(container, 'Move commit down')).toBe(false);
   });
 
   it('drops nothing when the question is dismissed', async () => {

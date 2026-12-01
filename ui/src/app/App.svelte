@@ -2962,13 +2962,15 @@
         {
           kind: 'item',
           label: 'Move commit up',
-          disabled: offBranch !== null,
+          hint: offBranch ?? (where === 'same' ? 'it is the newest' : undefined),
+          disabled: offBranch !== null || where === 'same',
           worktree: true,
           run: () => void act({ kind: 'rewrite', rev: oid, how: 'moveNewer', message: null }),
         },
         {
           kind: 'item',
           label: 'Move commit down',
+          hint: offBranch ?? undefined,
           disabled: offBranch !== null,
           worktree: true,
           run: () => void act({ kind: 'rewrite', rev: oid, how: 'moveOlder', message: null }),
