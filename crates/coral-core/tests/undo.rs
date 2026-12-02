@@ -1435,8 +1435,9 @@ async fn undoing_a_rebase_amended_at_an_edit_stop_is_one_step() {
     assert_eq!(repo.git(["rev-parse", "HEAD"]).trim(), tip);
 }
 
-/// Coral rebases with `--update-refs`, so a branch pointing inside the rebased range moves with
-/// it when the rebase finishes. That move is the rebase's own, and one undo puts both back.
+/// With `rebase.updateRefs` set (or the CLI's `--update-refs`), a branch pointing inside the
+/// rebased range moves with it when the rebase finishes. That move is the rebase's own, and one
+/// undo puts both back.
 #[tokio::test]
 async fn undoing_a_rebase_puts_back_the_branches_it_carried_along() {
     let (repo, trunk, tip) = rebase_that_stops();
