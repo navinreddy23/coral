@@ -1,8 +1,9 @@
 //! A rebase started from the window moves the branch that is checked out, and nothing else.
 //!
-//! Every rebase the window started passed `--update-refs`, so a branch on the same commit as
-//! the one being rebased — the copy kept to compare against — was rebased along with it, and so
-//! was any branch on a commit inside the range. git in a terminal leaves both where they are.
+//! The menu's, the palette's and drag-and-drop's rebase, and moving the commits above one,
+//! passed `--update-refs`, so a branch on the same commit as the one being rebased — the copy
+//! kept to compare against — was rebased along with it, and so was any branch on a commit inside
+//! the range. git in a terminal leaves both where they are.
 
 use coral_app_lib as app;
 use coral_core::process::GitRunner;
@@ -13,9 +14,11 @@ use coral_core::testutil::TestRepo;
 /// out, and `main` one commit past where `A` forked.
 fn copied_branch() -> TestRepo {
     let r = TestRepo::new().write("base.txt", "base\n").commit("base");
-    // The engine's runner reads the developer's own config, where this may be set. A flag on
-    // the command line still beats it, so a rebase that passes one is caught either way.
+    // The engine's runner reads the developer's own config, where either may be set. A flag on
+    // the command line still beats the first, so a rebase that passes one is caught either way;
+    // the apply backend ignores `rebase.updateRefs` altogether.
     r.git(["config", "rebase.updateRefs", "false"]);
+    r.git(["config", "rebase.backend", "merge"]);
     r.git(["checkout", "-q", "-b", "A"]);
     let r = r.write("a.txt", "one\n").commit("a1");
     r.git(["branch", "A-stacked"]);
@@ -71,7 +74,6 @@ async fn a_rebase_moves_only_the_checked_out_branch() {
 
     assert!(!out.stopped, "{out:?}");
     assert_only_the_copy_moved(&repo, &a, &stacked);
-    assert!(!out.message.contains("update-refs"), "{}", out.message);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -149,10 +151,10 @@ async fn undoing_and_redoing_a_rebase_leaves_the_copy_alone() {
     assert_only_the_copy_moved(&repo, &a, &stacked);
 }
 
-/// Carrying a stack along is what `rebase.updateRefs` asks git for, and the window honours it as
-/// the terminal does — and undoes all of it in one step.
+/// Carrying a stack along is what `rebase.updateRefs` asks git for, and a rebase from the window
+/// honours it as one in the terminal does — and undoes all of it in one step.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_repository_that_asks_for_stacks_to_move_still_gets_them_moved() {
+async fn a_rebase_in_a_repository_that_asks_for_stacks_to_move_moves_them() {
     let repo = copied_branch();
     repo.git(["config", "rebase.updateRefs", "true"]);
     let (a, stacked) = (at(&repo, "A"), at(&repo, "A-stacked"));

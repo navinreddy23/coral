@@ -927,7 +927,7 @@ async fn run_refs(
         }
         Action::Rebase { onto, from } => {
             // No --update-refs: it also moved a branch on the same commit, which is usually the
-            // copy kept to compare against. Stacks move when `rebase.updateRefs` asks for it.
+            // copy kept to compare against. Stacks move here when `rebase.updateRefs` asks.
             let out = match from {
                 None => loc.rebase(runner, &onto, false).await?,
                 Some(from) => loc.rebase_onto(runner, &onto, &from, false).await?,

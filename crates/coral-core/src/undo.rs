@@ -271,9 +271,9 @@ impl Journal {
     // detached on the rewritten commit with no rebase in progress, so the whole of it is folded
     // into one entry. Only that exact shape is: HEAD taken off one branch, steps at the stop
     // that move no local ref, and HEAD put back on that branch moving nothing but branches —
-    // with `rebase.updateRefs` set, those inside the range move when it finishes. Anything
-    // more — a stash, a branch or a tag made at the stop, an autostash git could not put back —
-    // stays its own entry, since undoing the rebase must not take it away. The remote's
+    // with `rebase.updateRefs` or `--update-refs`, those inside the range move as it finishes.
+    // Anything more — a stash, a branch or a tag made at the stop, an autostash git could not
+    // put back — stays its own entry, since undoing the rebase must not take it away. The remote's
     // branches are left out of the comparison and of the folded entry alike, so a fetch at the
     // stop is neither undone nor in the way. `None` when the whole came to nothing, as an
     // abort does.
