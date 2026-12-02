@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.9.3
+
+### Changed
+
+- **Every toolbar action is named under its icon, and the row sits on the window's centre.**
+  The toolbar was a run of bare icons against the breadcrumb, named only in their tooltips.
+  Each action now carries its word under the icon, the whole stack is the button, and the
+  terminal joins the row as a group of its own; the two panel toggles stay at the right edge.
+  Pull's and Push's choices hug their buttons as one control. Neither a branch name nor
+  stepping into a submodule moves a button. On a narrower window the words close up, and below
+  1080 pixels they go, leaving the icons and their tooltips; inside a submodule the breadcrumb
+  shows its names without the small labels over them rather than cutting all three.
+- **The toolbar's icons are redrawn as one set**, in the shapes other git clients use: pull and
+  push an arrow into and out of a tray, fetch an arrow leaving the cloud, stash and pop an arrow
+  into and out of the stash box, patch a page with a plus over a minus, the terminal a prompt
+  in a window.
+- **A dialog opens below the toolbar**, so the rebase list and the folder picker no longer cut
+  across the words under its icons, and on a short window nor do the palette, clean-up or
+  account dialogs.
+
 ## 1.9.2
 
 ### Fixed
