@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.9.4
+
+### Fixed
+
+- **Rebasing a branch moves that branch and no other.** Every rebase started from the commit
+  menu, the palette, a branch dropped on another, or "Move the commits above this onto…" also
+  moved every other branch on the commits it replayed. With A and A-rebase on one commit,
+  rebasing A-rebase onto main rebased A as well, so the copy kept to compare against was gone,
+  and a branch on an older commit of A went with it. Other branches now stay where they are,
+  as they do when git rebases in a terminal. To have a stack of branches carried along by these
+  rebases, set `rebase.updateRefs`, as in a terminal; one undo still puts every branch back.
+
 ## 1.9.3
 
 ### Changed
