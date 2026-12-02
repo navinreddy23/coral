@@ -117,7 +117,7 @@
 <style>
   .scrim {
     position: fixed; inset: 0; z-index: 30; background: var(--scrim);
-    display: flex; justify-content: center; align-items: flex-start; padding-top: 14vh;
+    display: flex; justify-content: center; align-items: flex-start; padding-top: max(14vh, var(--dialog-top));
   }
   .sheet {
     width: min(480px, 90vw); max-height: 70vh; overflow-y: auto; padding: var(--space-4);

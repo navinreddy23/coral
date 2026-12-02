@@ -235,6 +235,24 @@ describe('a glyph in the middle of a sentence', () => {
   });
 });
 
+describe('a dialog opened from the top of the window', () => {
+  /**
+   * Each one sits a share of the window's height down, and on a 900-pixel window the rebase
+   * list's 8vh put its top edge across the toolbar's captions: the glyphs showed over it and
+   * the words under them were cut away. A short window does the same to the rest.
+   */
+  it('opens no higher than the foot of the toolbar', () => {
+    const scrims = componentStyles()
+      .map((c) => ({ name: c.name, rule: /\.scrim\s*\{([^}]*)\}/u.exec(c.css)?.[1] ?? '' }))
+      .filter((s) => /align-items:\s*flex-start/u.test(s.rule) && /padding-top:[^;]*vh/u.test(s.rule));
+    expect(scrims.length, 'the dialogs placed from the top').toBeGreaterThan(4);
+    for (const { name, rule } of scrims) {
+      expect(rule, name).toMatch(/padding-top:\s*max\([^;]*vh[^;]*var\(--dialog-top\)/u);
+    }
+    expect(tokens('light').get('dialog-top'), 'measured from the toolbar').toMatch(/var\(--toolbar-h\)/u);
+  });
+});
+
 describe('scrollbars while an overlay has the window', () => {
   /**
    * WebKitGTK draws a scroller's bar above page content, so the commit list's thumb ran down

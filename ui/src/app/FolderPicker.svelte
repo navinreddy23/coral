@@ -149,7 +149,7 @@
 <style>
   .scrim {
     position: fixed; inset: 0; z-index: 30; background: var(--scrim);
-    display: flex; justify-content: center; align-items: flex-start; padding-top: 8vh;
+    display: flex; justify-content: center; align-items: flex-start; padding-top: max(8vh, var(--dialog-top));
   }
   .panel {
     width: min(560px, 92vw); max-height: 80vh; display: flex; flex-direction: column;
