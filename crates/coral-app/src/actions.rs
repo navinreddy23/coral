@@ -926,11 +926,11 @@ async fn run_refs(
             return Ok(Done::from(&out));
         }
         Action::Rebase { onto, from } => {
-            // --update-refs carries any branches pointing inside the rebased range along with
-            // it, which is what stops a stack of review branches being left behind.
+            // No --update-refs: it also moved a branch on the same commit, which is usually the
+            // copy kept to compare against. Stacks move when `rebase.updateRefs` asks for it.
             let out = match from {
-                None => loc.rebase(runner, &onto, true).await?,
-                Some(from) => loc.rebase_onto(runner, &onto, &from, true).await?,
+                None => loc.rebase(runner, &onto, false).await?,
+                Some(from) => loc.rebase_onto(runner, &onto, &from, false).await?,
             };
             return Ok(Done::from(&out));
         }
