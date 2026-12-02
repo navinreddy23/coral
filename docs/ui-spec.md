@@ -516,12 +516,14 @@ is stroked and its pupil is solid, a page is stroked and the line added to it is
 is what gives a glyph somewhere for the eye to land; a set drawn entirely in hairlines of one
 weight reads as grey noise at sixteen pixels, which is what the first attempt did.
 
-The toolbar's four are drawn from git rather than from file transfer. Pull and push were a
-download arrow and an upload arrow — what every application that moves bytes uses; the bar is
-where a commit comes from now, the solid disc is where it ends up, and the two mirror each
-other. Stash and pop put that disc into the same box the sidebar heads its stash list with.
-Patch is a page with one line added and one removed, rather than a page with a plus on it,
-which is what "new file" looks like everywhere.
+The toolbar's glyphs are drawn at twenty pixels as one family, and use the metaphors other git
+clients and the desktop have already taught: the caption names the action, so the glyph only
+has to confirm it. They share one filled arrowhead. Pull lands an arrow in an open tray and
+push lifts one out of it; fetch is the remote, a cloud, with the arrow leaving it; stash and
+pop put the arrow into the lidded box the sidebar heads its stash list with, and the filled lid
+is what keeps it from reading as pull's tray. Undo and redo are hook arrows, patch is a page
+with a plus over a minus, which is how a diff marks its lines, and the terminal is a prompt in
+a window.
 
 Stroke weight is not stored with a glyph — `Icon.svelte` derives it from the size asked for, so
 one on an eleven-pixel branch pill and one in a twenty-pixel button land on the same optical

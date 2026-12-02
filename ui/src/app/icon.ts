@@ -11,12 +11,10 @@
  * one weight, and at sixteen pixels a row of it read as grey noise — nothing in any glyph was
  * heavy enough to land on first. Fill is what gives a glyph somewhere for the eye to go.
  *
- * The four the toolbar leans on hardest are drawn from git rather than from file transfer.
- * Pull and push were a download arrow and an upload arrow, which is what every application
- * that moves bytes uses; here the bar is where a commit comes from, the solid disc is where it
- * ends up, and the two mirror each other. Stash and pop put that disc onto a shelf and take it
- * back off. Patch is a page with one line added and one removed, rather than a page with a plus
- * on it, which is what "new file" looks like everywhere there is.
+ * The toolbar's glyphs are drawn for twenty pixels, where they stand over a caption. The word
+ * carries the meaning, so each glyph uses the metaphor other git clients and the desktop have
+ * already taught rather than one invented here, and they share one arrowhead — nine units wide
+ * and 5.6 deep — so the six that point somewhere read as a set.
  *
  * A 24-unit square with the drawing inside 2..22, round caps and joins. Stroke weight is not
  * stored here — `Icon.svelte` derives it from the size it is asked for, so a glyph at eleven
@@ -35,8 +33,8 @@ export interface Glyph {
 
 export const ICONS = {
   /* ── history ─────────────────────────────────────────────────────────────────────── */
-  undo: { paths: ['M6.5 11.5h8.5a5 5 0 0 1 0 10h-4.5'], solid: ['M8.6 5.6 2.6 11.5l6 5.9Z'] },
-  redo: { paths: ['M17.5 11.5H9a5 5 0 0 0 0 10h4.5'], solid: ['M15.4 5.6l6 5.9-6 5.9Z'] },
+  undo: { paths: ['M8 8.6h7.4a5.6 5.6 0 0 1 0 11.2H10'], solid: ['M3 8.6 8.6 4.1v9Z'] },
+  redo: { paths: ['M16 8.6H8.6a5.6 5.6 0 0 0 0 11.2H14'], solid: ['M21 8.6 15.4 4.1v9Z'] },
   clock: {
     paths: ['M12 3.2a8.8 8.8 0 1 0 0 17.6 8.8 8.8 0 0 0 0-17.6Z', 'M12 7.4V12l3.2 1.9'],
     dots: [[12, 12, 1.5]],
@@ -44,34 +42,32 @@ export const ICONS = {
 
   /* ── the remote ──────────────────────────────────────────────────────────────────── */
   /*
-   * Fetch goes and looks; pull brings something back and lands it. So fetch circles a commit
-   * and pull arrives on one — which is also what tells the two apart in a toolbar, where two
-   * arrows a centimetre apart would not.
+   * Fetch comes down from the remote and lands nowhere, so it is the cloud with the arrow
+   * leaving it; pull lands in the tray, push leaves it. Cloud above and tray below give the
+   * three neighbours different silhouettes, not only arrows pointing different ways.
    */
   fetch: {
-    paths: ['M19.5 12a7.5 7.5 0 1 1-2.2-5.3'],
-    solid: ['M20.2 3.4 20.9 9.6l-5.9-2Z'],
-    dots: [[12, 12, 2.6]],
+    paths: [
+      'M7.4 13.8H7a3.7 3.7 0 0 1-.4-7.38 6.2 6.2 0 0 1 10.9.98 3.21 3.21 0 0 1 .3 6.4h-1.2',
+      'M12 9v7.4',
+    ],
+    solid: ['M12 21.4 7.5 15.8h9Z'],
   },
-  /* The bar is where the commit comes from and the disc is where it ends up. Push is the same
-     drawing turned over, which is the whole of the difference between them. */
   pull: {
-    paths: ['M4 3.5h16', 'M12 6.5v4.5'],
-    solid: ['M12 15.4 8 10.2h8Z'],
-    dots: [[12, 19.6, 2.6]],
+    paths: ['M3.6 14.2v4.4a2 2 0 0 0 2 2h12.8a2 2 0 0 0 2-2v-4.4', 'M12 3v8.4'],
+    solid: ['M12 16.4 7.5 10.8h9Z'],
   },
   push: {
-    paths: ['M4 20.5h16', 'M12 17.5V13'],
-    solid: ['M12 8.6 16 13.8H8Z'],
-    dots: [[12, 4.4, 2.6]],
+    paths: ['M3.6 14.2v4.4a2 2 0 0 0 2 2h12.8a2 2 0 0 0 2-2v-4.4', 'M12 8v8.4'],
+    solid: ['M12 3 16.5 8.6h-9Z'],
   },
   cloud: { solid: ['M6.6 19.4a4.6 4.6 0 0 1-.7-9.15 6.1 6.1 0 0 1 11.8 1.5A4.1 4.1 0 0 1 17.2 19.4Z'] },
 
   /* ── the working copy ────────────────────────────────────────────────────────────── */
   /* One lane, two commits, and a second lane peeling off to a third. */
   branch: {
-    paths: ['M6 7.4v9.2', 'M6 12h6a4 4 0 0 0 4-4V7.4'],
-    dots: [[6, 4.6, 2.7], [6, 19.4, 2.7], [16, 4.6, 2.7]],
+    paths: ['M7 7.6v8.8', 'M7 13.2h5.6a4.4 4.4 0 0 0 4.4-4.4V7.6'],
+    dots: [[7, 4.8, 2.6], [7, 19.2, 2.6], [17, 4.8, 2.6]],
   },
   /* One node on a lane, which is what a row of the graph is. */
   commit: { paths: ['M12 3v5.4', 'M12 15.6V21'], dots: [[12, 12, 3.6]] },
@@ -91,37 +87,42 @@ export const ICONS = {
     solid: ['M3.4 3.4h17.2a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H3.4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z'],
   },
   /*
-   * Into the box, and back out of it — the same box the sidebar puts over its stash list.
-   *
-   * A shelf was tried first and had to go: a shelf with an arrow over it has the same
-   * silhouette as pull and push do, and the two pairs sit in adjacent groups on the toolbar.
-   * A box does not look like a bar.
+   * Into the lidded box and back out of it, the box the sidebar heads its stash list with. Its
+   * filled lid is what keeps it from reading as pull's open tray one group along; it is thin,
+   * so the arrowhead stays the one mass the eye lands on and the pair weighs what its
+   * neighbours do.
    */
   stashPush: {
-    paths: ['M12 2.6v2.6', 'M5.2 15.6h13.6v3.8a1.6 1.6 0 0 1-1.6 1.6H6.8a1.6 1.6 0 0 1-1.6-1.6Z'],
+    paths: ['M12 2.6v3.4', 'M4.6 15v3.8a1.8 1.8 0 0 0 1.8 1.8h11.2a1.8 1.8 0 0 0 1.8-1.8V15'],
     solid: [
-      'M12 11.4 7.8 5.2h8.4Z',
-      'M3.6 12.4h16.8a1 1 0 0 1 1 1v1.2a1 1 0 0 1-1 1H3.6a1 1 0 0 1-1-1v-1.2a1 1 0 0 1 1-1Z',
+      'M12 11 7.5 5.4h9Z',
+      'M4 12.2h16a.8.8 0 0 1 .8.8v.8a.8.8 0 0 1-.8.8H4a.8.8 0 0 1-.8-.8V13a.8.8 0 0 1 .8-.8Z',
     ],
   },
   stashPop: {
-    paths: ['M12 11.4V8.8', 'M5.2 15.6h13.6v3.8a1.6 1.6 0 0 1-1.6 1.6H6.8a1.6 1.6 0 0 1-1.6-1.6Z'],
+    paths: ['M12 8v2', 'M4.6 15v3.8a1.8 1.8 0 0 0 1.8 1.8h11.2a1.8 1.8 0 0 0 1.8-1.8V15'],
     solid: [
-      'M12 2.6 16.2 8.8H7.8Z',
-      'M3.6 12.4h16.8a1 1 0 0 1 1 1v1.2a1 1 0 0 1-1 1H3.6a1 1 0 0 1-1-1v-1.2a1 1 0 0 1 1-1Z',
+      'M12 2.6 16.5 8.2h-9Z',
+      'M4 12.2h16a.8.8 0 0 1 .8.8v.8a.8.8 0 0 1-.8.8H4a.8.8 0 0 1-.8-.8V13a.8.8 0 0 1 .8-.8Z',
     ],
   },
-  /* A page with one line added and one taken away. Not a page with a plus on it, which is what
-     "new file" looks like in every application there is. */
+  /* A page with a plus over a minus, which is how a diff marks its lines. */
   patch: {
     paths: [
-      'M13.6 2.5H7A1.5 1.5 0 0 0 5.5 4v16A1.5 1.5 0 0 0 7 21.5h10a1.5 1.5 0 0 0 1.5-1.5V7.4Z',
-      'M13.6 2.5v4.9h4.9',
-      'M8.8 16.6h6.4',
+      'M14 2.6H7.4a1.8 1.8 0 0 0-1.8 1.8v15.2a1.8 1.8 0 0 0 1.8 1.8h9.2a1.8 1.8 0 0 0 1.8-1.8V7Z',
+      'M12 9v5',
+      'M9.5 11.5h5',
+      'M9.5 17h5',
     ],
-    solid: ['M8.8 11.2h6.4v2.4H8.8Z'],
+    solid: ['M14 2.6 18.4 7H14Z'],
   },
-  terminal: { paths: ['M4.5 6.5 10 12l-5.5 5.5'], solid: ['M12.5 15.6h7v2.4h-7Z'] },
+  terminal: {
+    paths: [
+      'M2.8 5.8a2 2 0 0 1 2-2h14.4a2 2 0 0 1 2 2v12.4a2 2 0 0 1-2 2H4.8a2 2 0 0 1-2-2Z',
+      'M6.8 8.6 10.2 12l-3.4 3.4',
+    ],
+    solid: ['M12 14.4h5.2v2H12Z'],
+  },
 
   /* ── a file and what happened to it ──────────────────────────────────────────────── */
   file: {
