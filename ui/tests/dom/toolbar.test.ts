@@ -37,20 +37,38 @@ function buttons(container: HTMLElement): HTMLButtonElement[] {
 }
 
 describe('the toolbar', () => {
-  it('offers every action it used to, in the order it used to', () => {
-    // The words are gone from the face of the buttons; nothing else about them is.
+  it('offers every action it used to, with the terminal last in the palette', () => {
     const { container } = bar();
     expect(buttons(container).map((b) => b.getAttribute('aria-label'))).toEqual([
-      'Undo', 'Redo', 'Fetch', 'Pull', 'Push', 'Branch', 'Stash', 'Pop', 'Patch',
-      'Left panel', 'Right panel', 'Terminal',
+      'Undo', 'Redo', 'Fetch', 'Pull', 'Push', 'Branch', 'Stash', 'Pop', 'Patch', 'Terminal',
+      'Left panel', 'Right panel',
     ]);
   });
 
+  it('names every action in the palette under its icon', () => {
+    const palette = [...bar().container.querySelectorAll('.actions button.action')];
+    expect(palette).toHaveLength(10);
+    for (const button of palette) {
+      const label = button.querySelector('.caption');
+      expect(label?.textContent, button.getAttribute('aria-label') ?? '')
+        .toBe(button.getAttribute('aria-label'));
+      expect(label?.previousElementSibling?.tagName.toLowerCase(), 'the icon comes first').toBe('svg');
+    }
+  });
+
   it('gives every button a name a screen reader can read', () => {
-    // This is now the only name they have, so it is not decoration.
+    // The visible label hides on a narrow window, and the panel toggles never had one, so
+    // this is the name that is always there.
     for (const button of buttons(bar().container)) {
       expect(button.getAttribute('aria-label')?.length ?? 0).toBeGreaterThan(0);
     }
+  });
+
+  it('marks only the toggles as pressed or not', () => {
+    const pressable = buttons(bar().container)
+      .filter((b) => b.hasAttribute('aria-pressed'))
+      .map((b) => b.getAttribute('aria-label'));
+    expect(pressable).toEqual(['Terminal', 'Left panel', 'Right panel']);
   });
 
   it('names the action first in the tooltip, then what it does', () => {
@@ -85,9 +103,9 @@ describe('the toolbar', () => {
     }
   });
 
-  it('separates the three groups with a rule rather than with space', () => {
+  it('separates the four groups with a rule rather than with space', () => {
     // Space is the first thing a narrow window takes away, and the groups have to survive it.
-    expect(bar().container.querySelectorAll('.actions .rule')).toHaveLength(2);
+    expect(bar().container.querySelectorAll('.actions .rule')).toHaveLength(3);
   });
 
   it('offers a choice beside pull and push, and beside nothing else', () => {
@@ -96,12 +114,33 @@ describe('the toolbar', () => {
     expect(carets).toEqual(['Choose how to pull', 'Choose what to push']);
   });
 
-  it('keeps the parts of the window at the far end, away from the repository actions', () => {
-    // They act on the window, not on the repository, and sitting inside the run of git actions
-    // is what made that unclear.
+  it('joins each caret to the button it chooses for', () => {
+    // One control with a choice attached, not two buttons that happen to be neighbours.
+    const splits = [...bar().container.querySelectorAll('.actions .split')];
+    expect(splits.map((s) => s.querySelector('button.action')?.getAttribute('aria-label')))
+      .toEqual(['Pull', 'Push']);
+    for (const split of splits) expect(split.querySelector('button.caret')).not.toBeNull();
+  });
+
+  it('puts the terminal in a group of its own at the end of the palette', () => {
+    // It acts on neither the history nor the remote nor the working copy, so it gets a rule of
+    // its own, but it is used as often as they are, so it sits with them.
     const { container } = bar();
-    for (const label of ['Left panel', 'Right panel', 'Terminal']) {
-      expect(container.querySelector(`.trailing [aria-label="${label}"]`), label).not.toBeNull();
+    const terminal = container.querySelector('.actions [aria-label="Terminal"]');
+    expect(terminal).not.toBeNull();
+    const rules = [...container.querySelectorAll('.actions .rule')];
+    const last = rules.at(-1);
+    expect(last?.compareDocumentPosition(terminal as Node))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(last?.nextElementSibling).toBe(terminal);
+  });
+
+  it('keeps the two panel toggles at the far end, as window controls without words', () => {
+    const { container } = bar();
+    for (const label of ['Left panel', 'Right panel']) {
+      const button = container.querySelector(`.trailing [aria-label="${label}"]`);
+      expect(button, label).not.toBeNull();
+      expect(button?.querySelector('.caption'), label).toBeNull();
       expect(container.querySelector(`.actions [aria-label="${label}"]`), label).toBeNull();
     }
   });
@@ -214,23 +253,41 @@ describe('the toolbar', () => {
 });
 
 describe('where the buttons are', () => {
+  /** Every rule the mounted components brought, as text. happy-dom does not lay out. */
+  function rules(): string[] {
+    return [...document.styleSheets]
+      .flatMap((sheet) => [...(sheet.cssRules ?? [])])
+      .map((r) => r.cssText);
+  }
+
+  it('centres the palette on the window, between two columns of equal width', () => {
+    // `minmax(0, 1fr)`, not `1fr`: a bare `1fr` will not go below its content, so a submodule's
+    // longer crumb pushed the palette off the centre line on a narrower window.
+    bar();
+    const toolbar = rules().find((text) => /^\.toolbar[^{\s]*\s*\{/u.test(text));
+    expect(toolbar).toMatch(/grid-template-columns:\s*minmax\(0(px)?,\s*1fr\) auto minmax\(0(px)?,\s*1fr\)/u);
+  });
+
+  it('drops the words before the palette runs into the breadcrumb', () => {
+    // A narrow window keeps every action and its tooltip; only the visible label goes.
+    bar();
+    const narrow = rules().find((text) => /^@media[^{]*max-width/u.test(text) && /\.caption/u.test(text));
+    expect(narrow, 'a narrow-window rule for the labels').toBeDefined();
+    expect(narrow).toMatch(/display:\s*none/u);
+  });
+
   /**
-   * The actions begin where the breadcrumb ends, so a breadcrumb sized to its text moved every
-   * button whenever the branch name did. Checking out `feature/hand-test` after `main` slid
-   * Fetch, Pull, Push and the rest more than two button widths to the right, and a hand
-   * reaching for one pressed another. happy-dom does not lay out, so this reads the rule.
+   * A breadcrumb that could grow with its text once moved every button whenever the branch
+   * name did: checking out `feature/hand-test` after `main` slid Fetch, Pull, Push and the rest
+   * more than two button widths, and a hand reaching for one pressed another.
    */
   it('does not let the branch name move them', () => {
     const { container } = bar();
-    const rule = [...document.styleSheets]
-      .flatMap((sheet) => [...(sheet.cssRules ?? [])])
-      .map((r) => r.cssText)
-      .find((text) => /\.where[^{]*\{/u.test(text) && /flex-basis/u.test(text));
-    expect(rule, 'the breadcrumb has a width of its own').toBeDefined();
-    expect(rule).toMatch(/flex-grow:\s*0/u);
+    const rule = rules().find((text) => /\.where[^{]*\{/u.test(text) && /max-width:\s*var\(--crumb\)/u.test(text));
+    expect(rule, 'the breadcrumb has a cap of its own').toBeDefined();
     expect(rule, 'and clips rather than growing').toMatch(/overflow:\s*hidden/u);
-    // A basis in pixels, not `auto`: `auto` is the content's width, which is the fault. The
-    // pixels come from the element, since a submodule needs a third step's worth of them.
+    expect(rule, 'and gives way to a narrow window').toMatch(/min-width:\s*0/u);
+    // The cap comes from the element, since a submodule needs a third step's worth of it.
     const where = container.querySelector('.where') as HTMLElement;
     expect(where.style.getPropertyValue('--crumb')).toMatch(/^\d+px$/u);
   });
@@ -243,6 +300,23 @@ describe('where the buttons are', () => {
    * The width still does not follow the branch name; it follows whether a submodule is open,
    * which is a step the reader took deliberately and expects the row to answer.
    */
+  it('drops the step names of a submodule crumb on a narrower window, rather than cutting them', () => {
+    // The palette holds the centre, so a three-step crumb gets less room than it wants below
+    // 1320px with German captions. Cut, its labels read "REPOSI…", "SUBMO…", "BRA…", which looks broken; the names
+    // alone, with the chevrons between them, still say where you are.
+    expect(bar({ submodule: 'vendor/lib' }).container.querySelector('.toolbar.deep')).not.toBeNull();
+    cleanup();
+    expect(bar().container.querySelector('.toolbar.deep')).toBeNull();
+    const narrow = [...document.styleSheets]
+      .flatMap((sheet) => [...(sheet.cssRules ?? [])])
+      .map((r) => r.cssText)
+      .find((text) => /^@media[^{]*max-width/u.test(text) && /\.deep[^{]*\.label/u.test(text));
+    expect(narrow, 'a narrow-window rule for a deep crumb').toBeDefined();
+    // With its label gone, the submodule step still says what it is.
+    expect(narrow).toMatch(/\.deep[^{]*\.kind[^{]*\{\s*display:\s*flex/u);
+    expect(bar({ submodule: 'vendor/lib' }).container.querySelector('.step.sub .kind svg')).not.toBeNull();
+  });
+
   it('makes room for the third step, and only for that', () => {
     const width = (over: Record<string, unknown>) => {
       cleanup();

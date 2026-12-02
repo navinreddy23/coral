@@ -104,13 +104,12 @@
   }
 
   /**
-   * Grouped as git groups them: history, then the remote, then the working copy. A rule is
-   * drawn between groups rather than extra space, so the row stays one wide on a narrow
-   * window.
+   * Grouped as git groups them: history, then the remote, then the working copy, with the
+   * terminal in a group of its own because it acts on none of them. A rule is drawn between
+   * groups rather than extra space, so the groups stay told apart on a narrow window.
    *
-   * Everything here acts on the repository. Preferences do not, which is why they sit in the
-   * window's own chrome beside the theme switch instead. The terminal is the one thing here
-   * that acts on neither, and it sits alone at the far end for that reason.
+   * Preferences do not act on the repository, which is why they sit in the window's own chrome
+   * beside the theme switch instead.
    */
   const NO_REMOTE = 'No remote yet: add one in the side panel';
 
@@ -194,15 +193,18 @@
           : 'apply a patch file somebody sent',
       },
     ],
+    [
+      {
+        name: 'terminal',
+        label: t('toolbar.terminal'),
+        icon: 'terminal',
+        hint: 'a shell in this repository',
+        binding: 'terminal',
+        on: terminalOpen,
+      },
+    ],
   ]);
 
-  /*
-   * The parts of the window, as opposed to the things that act on the repository.
-   *
-   * They sit together at the far end for that reason. On a narrow window this is the row
-   * somebody reaches for first: the two side panels take three hundred pixels between them,
-   * which is most of a diff.
-   */
   /**
    * What the left panel's button draws and does, in each of the panel's three states.
    *
@@ -237,22 +239,13 @@
       on: rightPanel,
       disabled: !rightPanelUsable,
     },
-    {
-      name: 'terminal',
-      label: t('toolbar.terminal'),
-      icon: 'terminal',
-      hint: 'a shell in this repository',
-      binding: 'terminal',
-      on: terminalOpen,
-    },
   ]);
 
   /**
    * What a button says when the pointer rests on it.
    *
-   * The name comes first because the buttons carry no label of their own now: this is the
-   * only place the word appears, and burying it after an explanation would make the tooltip
-   * something to read rather than something to glance at.
+   * The name comes first: on a narrow window, and on the panel toggles always, this is the
+   * only place the word appears.
    */
   function tip(action: Action): string {
     const keys = action.binding === undefined ? null : keysOf(action.binding);
@@ -267,7 +260,7 @@
   const crumb = $derived(submodule?.split('/').filter(Boolean).at(-1) ?? null);
 </script>
 
-<div class="toolbar">
+<div class="toolbar" class:deep={submodule !== null}>
   <!--
     The repository, the submodule being looked at inside it, then the branch. The submodule
     carries its own way out, since it is a step into the tab rather than a tab of its own.
@@ -290,6 +283,7 @@
       <span class="sep"><Icon name="chevronRight" size={12} /></span>
       <span class="step sub">
         <Close quiet label={t('toolbar.backTo', { repo })} onclick={onLeaveSubmodule} />
+        <span class="kind" aria-hidden="true"><Icon name="folder" size={12} /></span>
         <span class="col">
           <span class="label">{t('toolbar.crumb.submodule')}</span>
           <span class="value" title={submodule}>{crumb}</span>
@@ -307,27 +301,23 @@
     {#each groups as group, i (i)}
       {#if i > 0}<span class="rule" aria-hidden="true"></span>{/if}
       {#each group as action (action.name)}
-        <button
-          class="action"
-          disabled={busy || action.disabled === true}
-          title={tip(action)}
-          aria-label={action.label}
-          onclick={() => onAction(action.name)}
-        >
-          <Icon name={action.icon} size={17} />
-        </button>
-        {#if action.name === 'pull'}
-          <!-- How a pull integrates is a real choice, and it belongs on the button that
-               would otherwise make it silently. -->
-          <button class="caret" disabled={busy || remoteless} title={t('toolbar.pullMenu')} onclick={onPullMenu}>
-            <Icon name="chevronDown" size={11} />
-          </button>
-        {/if}
-        {#if action.name === 'push'}
-          <!-- Tags do not travel with a push; git sends them only when they are asked for. -->
-          <button class="caret" disabled={busy || remoteless} title={t('toolbar.pushMenu')} onclick={onPushMenu}>
-            <Icon name="chevronDown" size={11} />
-          </button>
+        {#if action.name === 'pull' || action.name === 'push'}
+          <!-- How a pull integrates is a real choice, and it belongs on the button that would
+               otherwise make it silently. Tags do not travel with a push; git sends them only
+               when they are asked for. -->
+          <div class="split">
+            {@render button(action)}
+            <button
+              class="caret"
+              disabled={busy || remoteless}
+              title={t(action.name === 'pull' ? 'toolbar.pullMenu' : 'toolbar.pushMenu')}
+              onclick={action.name === 'pull' ? onPullMenu : onPushMenu}
+            >
+              <Icon name="chevronDown" size={12} />
+            </button>
+          </div>
+        {:else}
+          {@render button(action)}
         {/if}
       {/each}
     {/each}
@@ -337,42 +327,54 @@
     {#each parts as part (part.name)}
       <button
         class="action"
-        class:on={part.name === 'terminal' && part.on}
         disabled={part.disabled}
         title={tip(part)}
         aria-label={part.label}
         aria-pressed={part.on}
         onclick={() => onAction(part.name)}
       >
-        <Icon name={part.icon} size={17} />
+        <Icon name={part.icon} size={18} />
       </button>
     {/each}
   </div>
 </div>
 
+{#snippet button(action: Action)}
+  <!-- The terminal is the window's, not the repository's, so a running action leaves it be. -->
+  <button
+    class="action labelled"
+    class:on={action.name === 'terminal' && action.on}
+    disabled={(busy && action.name !== 'terminal') || action.disabled === true}
+    title={tip(action)}
+    aria-label={action.label}
+    aria-pressed={action.on}
+    onclick={() => onAction(action.name)}
+  >
+    <Icon name={action.icon} size={20} />
+    <span class="caption">{action.label}</span>
+  </button>
+{/snippet}
+
 <style>
   /*
-   * Left to right rather than centred. The buttons carry no words now, so the row is half
-   * what it was; a cluster of icons floated in the middle of a wide window reads as debris,
-   * where a run of them against the breadcrumb reads as a toolbar.
+   * Three columns, the outer two of equal width whatever they hold, so the palette sits on the
+   * window's centre line and nothing beside it can move it. With the outer columns sized to
+   * their content instead, stepping into a submodule pushed every button 80 to 150 pixels to
+   * the right on a window narrower than 1440.
    */
   .toolbar {
-    display: flex; align-items: center; gap: var(--space-4);
-    height: var(--toolbar-h); box-sizing: border-box; padding: 0 var(--space-3) 0 var(--space-4);
+    display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center;
+    gap: var(--space-4);
+    height: var(--toolbar-h); box-sizing: border-box; padding: 0 var(--space-4);
     background: var(--bg-1);
   }
   /*
-   * A column of its own width, not of its contents'.
-   *
-   * The actions begin where this ends, so sizing it to the text moved every button whenever
-   * the branch name did: checking out `feature/hand-test` after `main` slid Fetch, Pull, Push
-   * and the rest sixty-six pixels to the right, which is more than two buttons. Reaching for
-   * one and pressing another is not something a toolbar may do. The names elide instead, and
-   * each carries the whole of itself in its tooltip.
+   * No wider than the steps it has need, and narrower when the window is: the names elide, and
+   * each carries the whole of itself in its tooltip. A submodule's third step raises the cap.
    */
   .where {
     display: flex; align-items: center; gap: var(--space-2);
-    flex: 0 0 var(--crumb); min-width: 0; overflow: hidden;
+    max-width: var(--crumb); min-width: 0; overflow: hidden;
   }
   .step, .col { display: flex; flex-direction: column; line-height: 1.15; min-width: 0; }
   .step.sub { flex-direction: row; align-items: center; gap: var(--space-1); }
@@ -400,45 +402,105 @@
     max-width: 22em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .sep { color: var(--border-strong); flex: 0 0 auto; display: flex; align-items: center; }
-  /* The way out of the submodule sits on the crumb itself, which is the only place it reads
-     as belonging to that step rather than to the toolbar. */
+  /* What the submodule step is when its label is not there to say so: the sidebar's own glyph
+     for submodules. Without it "hands › × lib › main" read as a path, the × as removing lib. */
+  .kind { display: none; color: var(--fg-2); flex: 0 0 auto; }
 
-  .actions { display: flex; align-items: center; gap: 1px; min-width: 0; }
+  .actions { display: flex; align-items: center; gap: 2px; }
   /* A rule rather than a gap: the groups have to stay told apart on a window narrow enough
      that spacing would be the first thing squeezed. */
   .rule {
-    width: 1px; height: 18px; margin: 0 var(--space-2);
+    width: 1px; height: 28px; margin: 0 var(--space-2);
     background: var(--border); flex: 0 0 auto;
   }
-  /* The terminal is the one control here that acts on the window rather than the repository,
-     so it sits at the far end with the row's whole width between them. */
-  .trailing { margin-left: auto; display: flex; align-items: center; }
+  .trailing { justify-self: end; display: flex; align-items: center; gap: 2px; }
 
   .action {
     display: flex; align-items: center; justify-content: center;
-    width: 28px; height: 28px; padding: 0; cursor: pointer;
+    width: 32px; height: 32px; padding: 0; cursor: pointer;
     font: inherit;
-    background: var(--bg-1); border: 1px solid transparent; border-radius: var(--radius-1);
+    background: var(--bg-1); border: 0; border-radius: var(--radius-1);
     color: var(--fg-1);
     transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+  }
+  /* The word under the glyph, as a desktop toolbar sets it: the glyph is what the eye finds
+     again, the word is what makes it mean something the first time. The whole stack is the
+     target, so it is as easy to hit as the row is tall. */
+  .action.labelled {
+    flex-direction: column; justify-content: flex-start; gap: 2px;
+    width: auto; min-width: 48px; height: 44px; padding: 5px 6px 4px;
+  }
+  .caption {
+    font-size: var(--text-xs); font-weight: var(--weight-medium); line-height: 13px;
+    white-space: nowrap;
   }
   .action:hover:not(:disabled) { background: var(--bg-2); color: var(--fg-0); }
   /* Pressed reads as pressed rather than as another hover: the surface goes under the page
      instead of above it. */
   .action:active:not(:disabled) { background: var(--bg-3); transition: none; }
-  /* A toggle that is on stays lit, so the terminal button says whether the pane is showing. */
+  /*
+   * A toggle that is on stays lit, so the terminal button says whether the pane is showing, and
+   * stays lit under the pointer: going grey there showed it as off just before the click that
+   * turns it off. The word stays in the ordinary ink, so the lit tile is not the loudest thing
+   * on the bar.
+   */
   .action.on { background: var(--accent-soft); color: var(--accent-ink); }
-  .action:disabled { color: var(--fg-2); cursor: default; opacity: 0.45; }
+  .action.on:hover:not(:disabled), .action.on:active:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 22%, var(--bg-1)); color: var(--accent-ink);
+  }
+  .action.on .caption { color: var(--fg-1); }
+  .action:disabled { cursor: default; opacity: 0.5; }
 
-  /* Against the button it belongs to rather than in the gap between two, and narrow, so the
-     pair reads as one control with a choice attached. */
+  /*
+   * A button with a choice attached. The caret hugs its own button and keeps a gap after it,
+   * since a caret midway between Pull and Push read as belonging to either. The two light
+   * together under the pointer, so they read as one control, with a rule and a darker caret
+   * saying which half the click lands in. The chevron sits on the glyph's line rather than the
+   * stack's middle, and the caret is wide enough to hit on purpose.
+   */
+  .split { display: flex; margin-right: 4px; }
+  .split .action.labelled {
+    min-width: 40px; padding-right: 0;
+    border-top-right-radius: 0; border-bottom-right-radius: 0;
+  }
   .caret {
-    display: flex; align-items: center; justify-content: center;
-    width: 24px; height: 28px; padding: 0; margin-right: 2px; cursor: pointer;
-    font: inherit; background: var(--bg-1); border: 0; border-radius: var(--radius-1);
+    display: flex; align-items: flex-start; justify-content: flex-start;
+    width: 24px; height: 44px; padding: 9px 0 0 2px; cursor: pointer;
+    font: inherit; background: var(--bg-1); border: 0;
+    border-radius: 0 var(--radius-1) var(--radius-1) 0;
     color: var(--fg-2);
     transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
   }
-  .caret:hover:not(:disabled) { background: var(--bg-2); color: var(--fg-0); }
-  .caret:disabled { opacity: 0.4; cursor: default; }
+  .split:hover .action:not(:disabled), .split:hover .caret:not(:disabled) {
+    background: var(--bg-2); color: var(--fg-0);
+  }
+  .split:hover .caret:not(:disabled) { box-shadow: inset 1px 0 0 var(--border-strong); }
+  .split .caret:hover:not(:disabled) { background: var(--bg-3); }
+  .caret:disabled { opacity: 0.5; cursor: default; }
+
+  /*
+   * Narrower, the palette first gives up the air around each caption, then the captions
+   * themselves, so the breadcrumb keeps room for a repository and a branch; the name stays in
+   * the tooltip and in what a screen reader is told. Measured with German captions, the widest.
+   */
+  /* A submodule's crumb is three steps, about 290px, and below this the centred palette leaves
+     it less than that with German captions: the names stay, the small labels over them go
+     rather than being cut. */
+  @media (max-width: 1319px) {
+    .toolbar.deep .label { display: none; }
+    .toolbar.deep .kind { display: flex; }
+  }
+  @media (max-width: 1239px) {
+    .action.labelled { min-width: 44px; padding-inline: 3px; }
+    .split .action.labelled { min-width: 38px; padding-right: 0; }
+    .rule { margin: 0 var(--space-1); }
+  }
+  @media (max-width: 1079px) {
+    .toolbar { gap: var(--space-3); padding: 0 var(--space-3); }
+    .caption { display: none; }
+    .action.labelled, .split .action.labelled {
+      justify-content: center; min-width: 0; width: 32px; height: 32px; padding: 0;
+    }
+    .caret { height: 32px; padding: 0 0 0 1px; align-items: center; }
+  }
 </style>

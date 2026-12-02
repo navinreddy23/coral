@@ -416,7 +416,7 @@
 
   /* The three bars that frame the window. */
   --strip-h: 40px;
-  --toolbar-h: 40px;
+  --toolbar-h: 52px;
   --statusbar-h: 24px;
 
   /*
