@@ -158,7 +158,7 @@
 <style>
   .scrim {
     position: fixed; inset: 0; z-index: 30; background: var(--scrim);
-    display: flex; justify-content: center; align-items: flex-start; padding-top: 18vh;
+    display: flex; justify-content: center; align-items: flex-start; padding-top: max(18vh, var(--dialog-top));
   }
   .panel {
     width: min(440px, 90vw); padding: var(--space-4);

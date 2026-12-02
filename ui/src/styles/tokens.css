@@ -416,8 +416,11 @@
 
   /* The three bars that frame the window. */
   --strip-h: 40px;
-  --toolbar-h: 40px;
+  --toolbar-h: 52px;
   --statusbar-h: 24px;
+  /* The highest a dialog opens: under the window's own chrome, never across the toolbar's
+     captions, however short the window. */
+  --dialog-top: calc(var(--strip-h) + var(--toolbar-h) + var(--space-2));
 
   /*
    * Short enough that a hover feels immediate and long enough that it is not a flicker.

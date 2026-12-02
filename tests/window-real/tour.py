@@ -58,12 +58,12 @@ check(region(500, 590, 20, 20) != rest, "a column handle shows under the pointer
 move(1300, 860)
 
 # The working copy, its staging panel, and a diff side by side.
-click(700, 95)
+click(700, 107)
 shot("staging")
 
 # The panel's sections. Each step is undone before the next, and checked back to the picture
 # it started from, so the stops after this one find the panel as shipped.
-LISTS = (1110, 165, 300, 450)
+LISTS = (1110, 177, 300, 450)
 
 
 def same(a, b):
@@ -75,21 +75,21 @@ def same(a, b):
 move(700, 893)
 settle()
 shipped = region(*LISTS)
-click(1160, 149)
+click(1160, 161)
 move(700, 893)
 settle()
 check(not same(region(*LISTS), shipped), "the unstaged list folds to its heading")
 shot("sections-folded")
-click(1160, 149)
+click(1160, 161)
 move(700, 893)
 settle()
 check(same(region(*LISTS), shipped), "and unfolds to the panel it was")
-x.drag(1252, 368, 1252, 280)
+x.drag(1252, 359, 1252, 271)
 move(700, 893)
 settle()
 check(not same(region(*LISTS), shipped), "the divider between the lists follows a drag")
 shot("sections-dragged")
-click(1252, 280, times=2)
+click(1252, 271, times=2)
 move(700, 893)
 settle()
 check(same(region(*LISTS), shipped), "and a double-click puts it back")
@@ -97,9 +97,9 @@ check(same(region(*LISTS), shipped), "and a double-click puts it back")
 # A file in the list opens its diff in place of the graph, and the diff goes side by side.
 # Checked rather than assumed: a click a few pixels below the file row used to photograph the
 # graph under this name, and the tour passed.
-HEADER = (270, 86, 780, 24)
+HEADER = (270, 98, 780, 24)
 graph_top = region(*HEADER)
-click(1150, 246)
+click(1150, 258)
 move(700, 893)
 settle()
 inline = region(*HEADER)
@@ -120,12 +120,12 @@ def coloured(px, py, w, h):
 # fixture's TypeScript has `const`, `function` and `return` on screen.
 check(coloured(330, 140, 700, 400), "the code in a diff is coloured by what it is")
 shot("diff-coloured")
-click(798, 99)
+click(798, 111)
 move(700, 893)
 settle()
 check(region(*HEADER) != inline, "the diff goes side by side")
 shot("diff-split")
-click(1042, 98)
+click(1042, 110)
 move(700, 893)
 settle()
 
@@ -140,9 +140,9 @@ WHITE = (255, 255, 255)
 # Four lines of page part each commit row from the next, two at the foot of one band and two at
 # the head of the one under it, and the lane lines run on through the gap rather than stopping
 # at it.
-# Rows are 28 pixels from the list's top at 81, the working copy's row first; ten commits
+# Rows are 28 pixels from the list's top at 93, the working copy's row first; ten commits
 # follow it on this fixture.
-feet = [108 + 28 * i for i in range(1, 11)]
+feet = [120 + 28 * i for i in range(1, 11)]
 check(all(colour(600, y + d) == WHITE for y in feet for d in (-1, 0, 1, 2)),
       "every commit row is parted from the next by a gap")
 check(all(colour(600, y - 2) != WHITE and colour(600, y + 3) != WHITE for y in feet),
@@ -245,37 +245,37 @@ move(700, 893)
 settle()
 
 # A commit's own panel: the message boxed in the interface face, its author under it.
-click(700, 152)
+click(700, 164)
 shot("commit-details")
 
 # The same panel comparing a commit with the working copy, asked for from its menu.
 # The header is read once the menu is open: right-clicking selects the commit, which changes
 # the panel by itself, and read before that the check passed whatever the item did — it did
 # when a new item moved this one and the click landed on its neighbour.
-DETAILS_HEAD = (1085, 95, 330, 30)
-click(700, 263, button=3)
+DETAILS_HEAD = (1085, 107, 330, 30)
+click(700, 275, button=3)
 settle()
 own = region(*DETAILS_HEAD)
-click(820, 668)
+click(820, 680)
 move(700, 893)
 settle()
 check(region(*DETAILS_HEAD) != own, "a commit compares with the working tree from its menu")
 shot("compare-worktree")
-click(1135, 218)
+click(1135, 230)
 move(700, 893)
 settle()
 
 # The branch panel, its tags opened and folded again.
 move(700, 893)
 settle()
-TAGS = (16, 375, 220, 40)
+TAGS = (16, 387, 220, 40)
 folded = region(*TAGS)
-click(80, 363)
+click(80, 375)
 move(700, 893)
 settle()
 check(region(*TAGS) != folded, "the tags open under their heading")
 shot("sidebar")
-click(80, 363)
+click(80, 375)
 move(700, 893)
 settle()
 check(region(*TAGS) == folded, "and fold away again")
@@ -298,7 +298,7 @@ settle()
 # TypeScript as it is typed, and goes on Escape.
 keys("Control_L", "Shift_L", "f")
 settle()
-HITS = (270, 185, 700, 120)
+HITS = (270, 197, 700, 120)
 empty = region(*HITS)
 type_text("laneX")
 settle(quiet=2.0)

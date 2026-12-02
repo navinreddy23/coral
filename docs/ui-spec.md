@@ -110,16 +110,26 @@ through.
 
 ## Toolbar
 
-Forty pixels, left-aligned, and icons alone. Undo and Redo, disabled when the journal is empty;
-Fetch, Pull with a caret for how it integrates, Push with a caret for what it sends; Branch,
-Stash, Pop, and Patch, which writes the commits between two picked ones out as a series or
-takes a patch file in. The terminal toggle sits at the far end, because it is the one control
-on the row that acts on the window rather than on the repository.
+Fifty-two pixels, with the palette centred on the window and each action named under its icon.
+Undo and Redo, disabled when the journal is empty; Fetch, Pull with a caret for how it
+integrates, Push with a caret for what it sends; Branch, Stash, Pop, and Patch, which writes the
+commits between two picked ones out as a series or takes a patch file in; then the terminal in a
+group of its own. A rule parts the groups. The breadcrumb holds the left edge at a fixed width,
+and the two panel toggles, which are window controls, sit icon-only at the right.
 
-The words are in the tooltips rather than on the buttons: the name first, then what the action
-does, then its keystroke where it has one — read from the same binding table the shortcut sheet
-is built from, so a shortcut is written down once. Every button also carries an accessible
-name, which is now the only name it has.
+Each caret hugs its button as one split control, with a gap after it so it cannot be read as
+the next button's: the two light together under the pointer, with a rule between them and the
+caret a step darker on its own. The terminal stays lit under the pointer. The outer columns are
+equal whatever they hold, so nothing beside the palette moves it, not a branch name and not a
+submodule's third step; the breadcrumb elides instead, and inside a submodule below 1320px it
+shows the names without the small labels over them rather than cutting all three, with the
+sidebar's folder glyph saying which step is the submodule. Below 1240px
+the captions lose their side padding, and below 1080px they go, leaving glyphs alone.
+
+The tooltip says the name first, then what the action does, then its keystroke where it has one
+— read from the same binding table the shortcut sheet is built from, so a shortcut is written
+down once. Every button carries an accessible name, which is the only name a panel toggle has,
+and the only one any button has on a narrow window.
 
 The graph filter is not here. It is opened over the list it searches with `Ctrl+F`, with a
 result count and up and down through the matches. Words match the message, author, path or
@@ -516,12 +526,14 @@ is stroked and its pupil is solid, a page is stroked and the line added to it is
 is what gives a glyph somewhere for the eye to land; a set drawn entirely in hairlines of one
 weight reads as grey noise at sixteen pixels, which is what the first attempt did.
 
-The toolbar's four are drawn from git rather than from file transfer. Pull and push were a
-download arrow and an upload arrow — what every application that moves bytes uses; the bar is
-where a commit comes from now, the solid disc is where it ends up, and the two mirror each
-other. Stash and pop put that disc into the same box the sidebar heads its stash list with.
-Patch is a page with one line added and one removed, rather than a page with a plus on it,
-which is what "new file" looks like everywhere.
+The toolbar's glyphs are drawn at twenty pixels as one family, and use the metaphors other git
+clients and the desktop have already taught: the caption names the action, so the glyph only
+has to confirm it. They share one filled arrowhead. Pull lands an arrow in an open tray and
+push lifts one out of it; fetch is the remote, a cloud, with the arrow leaving it; stash and
+pop put the arrow into the lidded box the sidebar heads its stash list with, and the filled lid
+is what keeps it from reading as pull's tray. Undo and redo are hook arrows, patch is a page
+with a plus over a minus, which is how a diff marks its lines, and the terminal is a prompt in
+a window.
 
 Stroke weight is not stored with a glyph — `Icon.svelte` derives it from the size asked for, so
 one on an eleven-pixel branch pill and one in a twenty-pixel button land on the same optical

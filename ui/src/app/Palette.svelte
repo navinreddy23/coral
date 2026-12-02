@@ -99,7 +99,7 @@
     position: fixed; inset: 0; z-index: 20;
     background: var(--scrim);
     display: flex; justify-content: center; align-items: flex-start;
-    padding-top: 12vh;
+    padding-top: max(12vh, var(--dialog-top));
   }
   .panel {
     width: min(600px, 90vw); max-height: 60vh; display: flex; flex-direction: column;
