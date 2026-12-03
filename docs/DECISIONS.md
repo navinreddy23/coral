@@ -432,10 +432,20 @@ Getting that level onto every connection without changing which key any of them 
   before Coral's wins, since ssh takes the first, and that connection is not seen.
 - Only git's own transports and jumps are watched. A hook that runs ssh, a `-q`, or a command
   line that already says where ssh logs (`-E`, `-y`) gets the real ssh untouched.
+- Nor anything asked to log below INFO. ssh prints a server's banner straight to stderr from
+  INFO up, and in its log an error line looks like an INFO line, so at `LogLevel ERROR` the
+  relay could not keep git's errors as they were. It hands ssh over untouched and the action's
+  log says why no key is named. Knowing the level is an `ssh -G`, which runs a `Match exec` in
+  the user's config a second time; that is the price of not guessing.
+- A wrapper on `PATH` that runs "the first other ssh" finds the relay, and the relay the
+  wrapper. The relay knows it has been reached through something it ran, because the `-E` it
+  added is still in the arguments, which a jump's fresh ssh never carries, and then skips what
+  it has already handed to.
 
 Measured against a real sshd (`just ssh-test`): git's exit, output and errors are byte for byte
 the same with and without the relay, for a key taken, a wrong account, a refusal, no answer,
-`-q` and `LogLevel=ERROR`, and every key logged matches what sshd says it was offered.
+`-q`, `LogLevel=ERROR` with a server banner, and such a wrapper, and every key logged matches
+what sshd says it was offered.
 
 Not on Windows. Git for Windows puts its own `usr/bin`, with its own ssh, before anything on
 `PATH`, so a link there is never reached, and a relay that cannot be tested here is not shipped.

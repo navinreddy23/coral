@@ -49,9 +49,15 @@ pub async fn record(repo: &str, trail: Option<&SshTrail>, watch: Watch) {
     };
     let connections = trail.connections();
     if connections.is_empty() {
-        if watch == Watch::Everything
-            && let Some(note) = unwatched(repo, trail.relayed()).await
-        {
+        if watch != Watch::Everything {
+            return;
+        }
+        let note = if trail.quiet() {
+            Some(QUIET.to_owned())
+        } else {
+            unwatched(repo, trail.relayed()).await
+        };
+        if let Some(note) = note {
             activity::note(repo, Level::Info, note);
         }
         return;
@@ -60,6 +66,11 @@ pub async fn record(repo: &str, trail: Option<&SshTrail>, watch: Watch) {
         activity::note(repo, level, line);
     }
 }
+
+/// Said when ssh was asked to log below INFO, where the relay leaves it alone: see
+/// `coral_core::relay`.
+pub const QUIET: &str = "ssh: ssh is set to log only errors (LogLevel ERROR or quieter), so \
+                         Coral left it alone, and which key it offered is not known.";
 
 /// The lines for these connections, as `watch` filters them.
 #[must_use]

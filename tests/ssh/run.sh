@@ -541,6 +541,16 @@ if [ -n "${CORAL_BIN:-}" ]; then
         sleep 0.25
     done
     kill -0 "$SSHD_PID" 2>/dev/null || { cat "$DIR/sshd-auth.log" >&2; fail "sshd would not start again"; }
+    # sshd reads its configuration again on a HUP, under the same pid, once it listens again.
+    reload_sshd() {
+        kill -HUP "$SSHD_PID"
+        sleep 1
+        for _ in $(seq 1 40); do
+            (exec 3<>/dev/tcp/127.0.0.1/"$PORT") 2>/dev/null && return
+            sleep 0.25
+        done
+        fail "sshd did not come back after a reload"
+    }
 
     # The throwaway host options again, without the level: the relay's own has to come first
     # to be ssh's, and a wrapper that puts one before it hides the connection. And by ssh's
@@ -681,14 +691,44 @@ for c in d.get("ssh") or [c for t in d.get("tested", []) for c in t["connections
             cmp -s "$DIR/$name.plain.$part" "$DIR/$name.relay.$part" \
                 || { diff "$DIR/$name.plain.$part" "$DIR/$name.relay.$part" >&2; fail "$name: git's $part differs behind the relay"; }
         done
-        [ -n "$(ls "$DIR/trail-$name")" ] || [ "$4" = unwatched ] || fail "$name: nothing was logged"
+        ls "$DIR/trail-$name"/*.log >/dev/null 2>&1 || [ "$4" = unwatched ] || fail "$name: nothing was logged"
     }
     same_both_ways taken "$(pin bob)" "$direct_url" watched
     same_both_ways wrong "$(pin alice)" "$direct_url" watched
     same_both_ways refused "$(pin dave)" "$direct_url" watched
     same_both_ways noanswer "$(pin bob) -o ConnectTimeout=5" "ssh://$(id -un)@127.0.0.1:1/project.git" watched
     same_both_ways quiet "$(pin dave) -q" "$direct_url" unwatched
-    same_both_ways errors-only "$(pin dave) -o LogLevel=ERROR" "$direct_url" watched
+    # Below INFO ssh is handed over untouched, since its log cannot tell an INFO line from an
+    # error, and the trail says why there is nothing in it.
+    same_both_ways errors-only "$(pin dave) -o LogLevel=ERROR" "$direct_url" unwatched
+    ls "$DIR/trail-errors-only"/*.quiet >/dev/null 2>&1 || fail "errors-only: no mark saying why nothing was logged"
+    ls "$DIR/trail-errors-only"/*.log >/dev/null 2>&1 && fail "errors-only: logged at a level that hides INFO"
+    # A server's banner, which ssh prints from INFO up and not at ERROR, behind the relay too.
+    printf 'CORAL-FIXTURE-BANNER\n' > "$DIR/banner"
+    printf 'Banner %s\n' "$DIR/banner" >> "$DIR/sshd_config"
+    reload_sshd
+    (cd "$DIR" && PATH="$DIR/bin:$PATH" GIT_SSH_COMMAND="$(pin bob)" git ls-remote "$direct_url") >/dev/null 2>"$DIR/banner.err" || true
+    grep -q CORAL-FIXTURE-BANNER "$DIR/banner.err" || fail "the server shows no banner to test with"
+    same_both_ways banner "$(pin bob) -o LogLevel=ERROR" "$direct_url" unwatched
+    sed -i.bak '/^Banner /d' "$DIR/sshd_config"
+    reload_sshd
+    # A wrapper on PATH that runs the first ssh that is not itself finds the relay, and the
+    # relay must not hand it back to the wrapper. With the throwaway host options, so the
+    # passwd home's known_hosts is never read.
+    mkdir -p "$DIR/firstother"
+    cat > "$DIR/firstother/ssh" <<'WRAP'
+#!/usr/bin/env bash
+me=$(readlink -f "$0")
+IFS=:
+for dir in $PATH; do
+    if [ -x "$dir/ssh" ] && [ "$(readlink -f "$dir/ssh")" != "$me" ]; then
+        exec -a ssh "$dir/ssh" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$@"
+    fi
+done
+echo "no ssh" >&2; exit 127
+WRAP
+    chmod +x "$DIR/firstother/ssh"
+    same_both_ways wrapped "$(pin bob)" "$direct_url" watched "$DIR/firstother"
     say "ok   behind the relay git sees what it saw without it, and every connection is logged"
 
     # 26. A jump on the way is logged as one, and none of its -v reaches git.
@@ -704,11 +744,10 @@ Host *
   IdentitiesOnly yes
   StrictHostKeyChecking no
   UserKnownHostsFile /dev/null
-  LogLevel ERROR
 CONF
         same_both_ways jump "ssh -F $DIR/jump_config" "ssh://target/project.git" watched
         grep -q debug "$DIR/jump.relay.err" && fail "the jump's -v reached git"
-        [ "$(ls "$DIR/trail-jump" | wc -l)" -eq 2 ] || fail "the jump and the connection are two logs"
+        [ "$(ls "$DIR/trail-jump"/*.log | wc -l)" -eq 2 ] || fail "the jump and the connection are two logs"
         grep -qh "channel_connect_stdio_fwd: 127.0.0.2:$PORT" "$DIR/trail-jump"/*.log || fail "the jump does not say where it went"
         # Through a wrapper that names ssh by its path, the jump runs without the relay. It is
         # not seen, and still says nothing it would not have said.

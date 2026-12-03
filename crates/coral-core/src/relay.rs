@@ -20,6 +20,12 @@
 //! asked for. And a `ControlPersist` master keeps no pipe of git's open behind it, which is
 //! what hangs a fetch.
 //!
+//! Not below INFO. ssh prints a server's banner straight to stderr from INFO up, and its log
+//! marks an error no differently from an INFO line, so at `LogLevel ERROR` or quieter the
+//! relay could not keep git's errors as they were: it hands ssh over untouched, and leaves a
+//! mark saying why nothing was logged. Knowing the level costs an `ssh -G`, which runs a
+//! `Match exec` a second time.
+//!
 //! Unix only. Git for Windows puts its own `usr/bin` before anything on `PATH`, so a link
 //! there would never be reached; the window says which key is configured instead.
 
@@ -32,9 +38,12 @@ use crate::sshlog::SshConnection;
 
 /// Where a relayed ssh writes its log: the trail of the action it belongs to.
 pub const TRAIL_VAR: &str = "CORAL_SSH_TRAIL";
-/// How many relays deep this is. A wrapper script that runs `ssh` by name would otherwise
-/// reach the relay again, and the relay the wrapper, for ever.
+/// How many relays deep this is, a last stop for a loop nothing else caught.
 const DEPTH_VAR: &str = "CORAL_SSH_DEPTH";
+/// The programs relays have handed this ssh to, in order.
+const PASSED_VAR: &str = "CORAL_SSH_PASSED";
+/// ssh's own number for INFO, below which the relay stands aside.
+const INFO: u8 = 3;
 
 /// What git runs on the far side. Nothing else is watched: a hook that runs ssh, or a tool of
 /// the user's, gets the real ssh untouched.
@@ -130,6 +139,16 @@ impl SshTrail {
             .flat_map(|bytes| crate::sshlog::parse(&String::from_utf8_lossy(&bytes)))
             .collect()
     }
+
+    /// Whether ssh ran asked to log below INFO, which the relay leaves alone.
+    #[must_use]
+    pub fn quiet(&self) -> bool {
+        std::fs::read_dir(self.dir.path()).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "quiet"))
+        })
+    }
 }
 
 #[cfg(unix)]
@@ -156,21 +175,68 @@ pub fn run(args: &[OsString]) -> i32 {
         eprintln!("coral: the ssh on PATH runs ssh by name, which reaches Coral's relay again");
         return 255;
     }
-    let Some(program) = real_ssh() else {
+    let trail = std::env::var_os(TRAIL_VAR).map(PathBuf::from);
+    let mut passed = passed_on();
+    // Reached again through a wrapper on PATH that a relay ran: the file it added is still in
+    // the arguments. That wrapper has had its turn, so it is skipped, or each would hand ssh to
+    // the other for ever. A jump is a fresh ssh, carries no such file, and skips nothing.
+    if !trail.as_deref().is_some_and(|t| carries_mark(args, t)) {
+        passed.clear();
+    }
+    let Some(program) = real_ssh(&passed) else {
         eprintln!("ssh: command not found");
         return 127;
     };
-    let mut ssh = command(&program, depth);
-    let read = Arguments::read(args);
-    let log = std::env::var_os(TRAIL_VAR)
-        .map(PathBuf::from)
-        .filter(|_| read.watched())
-        .and_then(|trail| log_in(&trail));
-    let Some(log) = log else {
-        ssh.args(args);
-        return handed_over(ssh);
+    passed.push(program.clone());
+    let to = Ssh {
+        program,
+        depth,
+        passed,
     };
-    let level = resolved_level(&program, args, depth).unwrap_or_else(|| read.level());
+    let read = Arguments::read(args);
+    match trail.filter(|_| read.watched()) {
+        Some(trail) => watched(&to, args, &trail, &read),
+        None => handed_over(to.command().args(args)),
+    }
+}
+
+/// The real ssh this relay hands to, and what the relays before it handed to.
+struct Ssh {
+    program: PathBuf,
+    depth: u32,
+    passed: Vec<PathBuf>,
+}
+
+impl Ssh {
+    /// The real ssh, one relay deeper.
+    fn command(&self) -> std::process::Command {
+        let mut ssh = std::process::Command::new(&self.program);
+        ssh.env(DEPTH_VAR, (self.depth + 1).to_string());
+        if let Ok(passed) = std::env::join_paths(&self.passed) {
+            ssh.env(PASSED_VAR, passed);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            // The name ssh gives itself to a `ProxyJump`, which then reaches the relay as well
+            // and is logged rather than printing its `-v` lines into git's output.
+            ssh.arg0("ssh");
+        }
+        ssh
+    }
+}
+
+/// Runs ssh logging into the trail, writing back what it would have shown.
+fn watched(to: &Ssh, args: &[OsString], trail: &Path, read: &Arguments) -> i32 {
+    let level = resolved_level(to, args, trail).unwrap_or_else(|| read.level());
+    if level < INFO {
+        let _ = file_in(trail, "quiet");
+        return handed_over(to.command().args(args));
+    }
+    let Some(log) = file_in(trail, "log") else {
+        return handed_over(to.command().args(args));
+    };
+    let mut ssh = to.command();
     // First, where ssh lets an option win over the same one later and over its config.
     ssh.arg("-o")
         .arg("LogLevel=DEBUG1")
@@ -186,25 +252,16 @@ pub fn run(args: &[OsString]) -> i32 {
     }
 }
 
-/// The real ssh, one relay deeper.
-fn command(program: &Path, depth: u32) -> std::process::Command {
-    let mut ssh = std::process::Command::new(program);
-    ssh.env(DEPTH_VAR, (depth + 1).to_string());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        // The name ssh gives itself to a `ProxyJump`, which then reaches the relay as well and
-        // is logged rather than printing its `-v` lines into git's output.
-        ssh.arg0("ssh");
-    }
-    ssh
-}
-
 /// The level ssh logs at with these arguments, as ssh itself resolves it: from them, from
 /// `~/.ssh/config`, and from whatever a wrapper on PATH adds. `ssh -G` prints the configuration
-/// it would connect with and connects to nothing.
-fn resolved_level(program: &Path, args: &[OsString], depth: u32) -> Option<u8> {
-    let out = command(program, depth)
+/// it would connect with and connects to nothing; the `-E` into the trail is the mark that
+/// lets a wrapper's own `ssh` past it.
+fn resolved_level(to: &Ssh, args: &[OsString], trail: &Path) -> Option<u8> {
+    let mark = file_in(trail, "level")?;
+    let out = to
+        .command()
+        .arg("-E")
+        .arg(&mark)
         .arg("-G")
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -217,6 +274,19 @@ fn resolved_level(program: &Path, args: &[OsString], depth: u32) -> Option<u8> {
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .find_map(|line| level_named(line.strip_prefix("loglevel ")?.trim()))
+}
+
+/// The programs relays before this one handed to.
+fn passed_on() -> Vec<PathBuf> {
+    std::env::var_os(PASSED_VAR)
+        .map(|v| std::env::split_paths(&v).collect())
+        .unwrap_or_default()
+}
+
+/// Whether the arguments send ssh's log into the trail, which only a relay does.
+fn carries_mark(args: &[OsString], trail: &Path) -> bool {
+    args.windows(2)
+        .any(|pair| pair[0] == "-E" && Path::new(&pair[1]).parent() == Some(trail))
 }
 
 /// Waits for ssh, writing back what it logs as it logs it.
@@ -248,14 +318,15 @@ fn followed(mut child: std::process::Child, log: &Path, level: u8) -> i32 {
     }
 }
 
-/// The first `ssh` on `PATH` that is not this program.
-fn real_ssh() -> Option<PathBuf> {
+/// The first `ssh` on `PATH` that is neither this program nor one of `skipped`.
+fn real_ssh(skipped: &[PathBuf]) -> Option<PathBuf> {
     // Both sides resolved: macOS reports the link this was started through, Linux the target.
     let me = std::env::current_exe().and_then(std::fs::canonicalize).ok();
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|dir| dir.join(if cfg!(windows) { "ssh.exe" } else { "ssh" }))
         .filter(|candidate| runnable(candidate))
+        .filter(|candidate| !skipped.contains(candidate))
         .find(|candidate| std::fs::canonicalize(candidate).ok() != me)
 }
 
@@ -272,22 +343,22 @@ fn runnable(path: &Path) -> bool {
 
 /// A file of this process's own in the trail, or `None` when it cannot be written, which
 /// leaves the connection unwatched rather than failing it.
-fn log_in(trail: &Path) -> Option<PathBuf> {
+fn file_in(trail: &Path, kind: &str) -> Option<PathBuf> {
     let started = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let log = trail.join(format!("{started:020}-{}.log", std::process::id()));
+    let file = trail.join(format!("{started:020}-{}.{kind}", std::process::id()));
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&log)
+        .open(&file)
         .ok()
-        .map(|_| log)
+        .map(|_| file)
 }
 
 /// Becomes the real ssh, unwatched.
 #[cfg(unix)]
-fn handed_over(mut ssh: std::process::Command) -> i32 {
+fn handed_over(ssh: &mut std::process::Command) -> i32 {
     use std::os::unix::process::CommandExt as _;
     let e = ssh.exec();
     eprintln!("ssh: {e}");
@@ -295,7 +366,7 @@ fn handed_over(mut ssh: std::process::Command) -> i32 {
 }
 
 #[cfg(not(unix))]
-fn handed_over(mut ssh: std::process::Command) -> i32 {
+fn handed_over(ssh: &mut std::process::Command) -> i32 {
     match ssh.status() {
         Ok(status) => code(status),
         Err(e) => {
@@ -471,7 +542,12 @@ impl Arguments {
         }
         let first = self.command.join(" ");
         let program = first.split_whitespace().next().unwrap_or_default();
-        TRANSPORTS.contains(&program.trim_matches(['\'', '"']))
+        // By its name, whatever its directory: `remote.<name>.uploadpack` may give a path.
+        let program = Path::new(program.trim_matches(['\'', '"']))
+            .file_name()
+            .and_then(OsStr::to_str)
+            .unwrap_or_default();
+        TRANSPORTS.contains(&program)
     }
 
     /// The level ssh was asked for on its command line, for when `ssh -G` cannot say.
@@ -536,6 +612,37 @@ mod tests {
         // A hook, a deploy script, a terminal: none of them asked to be logged.
         assert!(!Arguments::read(&args(&["example.org", "uptime"])).watched());
         assert!(!Arguments::read(&args(&["-T", "git@github.com"])).watched());
+    }
+
+    #[test]
+    fn a_transport_given_by_its_path_is_still_git_s() {
+        // `remote.origin.uploadpack` set to a full path; found by review, logged nothing.
+        let read = Arguments::read(&args(&[
+            "git@example.org",
+            "/usr/local/bin/git-upload-pack '/group/project.git'",
+        ]));
+        assert!(read.watched());
+        assert!(!Arguments::read(&args(&["example.org", "/usr/bin/uptime"])).watched());
+    }
+
+    #[test]
+    fn only_a_log_into_the_trail_marks_a_relay_s_own_arguments() {
+        // Through a wrapper the relay ran, its `-E` is still there; a jump's ssh has none, and
+        // a log of the user's own elsewhere is not the mark.
+        let trail = Path::new("/tmp/coral-ssh-x");
+        let ours = args(&[
+            "-o",
+            "LogLevel=DEBUG1",
+            "-E",
+            "/tmp/coral-ssh-x/1-2.log",
+            "host",
+        ]);
+        assert!(carries_mark(&ours, trail));
+        assert!(!carries_mark(&args(&["-W", "[h]:22", "jump"]), trail));
+        assert!(!carries_mark(
+            &args(&["-E", "/home/me/ssh.log", "host"]),
+            trail
+        ));
     }
 
     #[test]
