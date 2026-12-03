@@ -58,6 +58,31 @@ impl Tabs {
         })
     }
 
+    /// The file the session in use is kept in, which is what says whose it is.
+    #[must_use]
+    pub fn file(&self) -> PathBuf {
+        self.held().path.clone()
+    }
+
+    /// Opens a repository in the session kept at `file`, answering with the session in use.
+    ///
+    /// Opening reads git before it records anything, and the profile can change meanwhile.
+    /// The repository belongs to the profile it was asked for in, so it is written there, on
+    /// disk, rather than into whichever profile has since taken the window — and to none at
+    /// all when that profile has been deleted, whose folder must not be made again.
+    pub fn opened_in(&self, file: &Path, path: &str) -> Session {
+        let mut held = self.held();
+        if held.path == file {
+            held.session.open(PathBuf::from(path));
+            save(&held.session, &held.path);
+        } else if file.parent().is_some_and(Path::is_dir) {
+            let mut theirs = Session::load(file);
+            theirs.open(PathBuf::from(path));
+            save(&theirs, file);
+        }
+        held.session.clone()
+    }
+
     /// Applies a change and writes the result.
     ///
     /// A failed write is not worth refusing the change over — the tab is already open — so it
@@ -113,16 +138,19 @@ pub async fn tab_open(
     // is often somewhere inside the repository rather than its root. Taken as given, that is a
     // tab named for a subdirectory showing the whole repository, and a second tab for the same
     // repository as soon as it is opened again by its root.
+    // Whose it is, taken before git is asked anything: a profile chosen while that runs is not
+    // the one this repository was opened in.
+    let (tabs_for, recents_for) = (tabs.file(), recents.file());
     let Some(root) = root_of(&path).await else {
         // No repository there. The tab is still made, because it is what carries the reason on
         // screen, but nothing goes on the list of repositories to open again.
-        return Ok(tabs.opened(&path));
+        return Ok(tabs.opened_in(&tabs_for, &path));
     };
     // Recorded here rather than wherever a repository is read, because this is the moment the
     // user chose one. Reloading after a commit is not choosing, and neither is stepping into a
     // submodule.
-    recents.opened(&root);
-    Ok(tabs.opened(&root))
+    recents.opened_in(&recents_for, &root);
+    Ok(tabs.opened_in(&tabs_for, &root))
 }
 
 /// The root of the repository `path` is in, however far inside it the path points.

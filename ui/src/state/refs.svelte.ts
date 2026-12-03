@@ -1,6 +1,7 @@
 import { repoRefs, repoSubmodules, type PlacedRef } from '../ipc/commands';
 import type { Submodule } from '../ipc/types';
 import { messageOf } from '../ipc/error';
+import { front } from './front';
 
 export type { PlacedRef };
 
@@ -46,14 +47,15 @@ export class RefsState {
   #path = '';
 
   async load(path: string): Promise<void> {
+    if (!front.admits(path)) return;
     this.#path = path;
     this.error = null;
     try {
       const all = await repoRefs(path);
-      if (this.#path !== path) return;
+      if (this.#path !== path || !front.admits(path)) return;
       this.all = all;
     } catch (e) {
-      if (this.#path !== path) return;
+      if (this.#path !== path || !front.admits(path)) return;
       this.error = messageOf(e);
       this.all = [];
     }
@@ -69,13 +71,13 @@ export class RefsState {
    * ref and has to be noticed as a change to the files.
    */
   async loadSubmodules(path: string): Promise<void> {
-    if (this.#path !== path) return;
+    if (this.#path !== path || !front.admits(path)) return;
     try {
       const submodules = await repoSubmodules(path);
-      if (this.#path !== path) return;
+      if (this.#path !== path || !front.admits(path)) return;
       this.submodules = submodules;
     } catch {
-      if (this.#path === path) this.submodules = [];
+      if (this.#path === path && front.admits(path)) this.submodules = [];
     }
   }
 

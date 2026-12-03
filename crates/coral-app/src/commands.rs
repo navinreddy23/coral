@@ -71,8 +71,16 @@ pub fn initial_repo() -> String {
 #[tauri::command]
 pub async fn open_repo(path: String) -> Result<RepoInfo, IpcError> {
     tracing::info!(path, "open_repo");
+    let asked = std::path::Path::new(&path);
+    // A tab is kept by its repository's own folder, so a folder that is not one any more — a
+    // submodule taken out with `deinit`, a `.git` deleted — is gone, as the session already
+    // marks it. git would look upward from it and the tab would show the repository around
+    // it, its graph and its tags and its actions, under this one's name.
+    if !coral_core::repo::present(asked) {
+        return Err(coral_core::CoralError::NotARepository(asked.to_path_buf()).into());
+    }
     let runner = GitRunner::discover().await?;
-    let loc = RepoLocation::discover(&runner, std::path::Path::new(&path)).await?;
+    let loc = RepoLocation::discover(&runner, asked).await?;
     Ok(loc.info(&runner).await?)
 }
 

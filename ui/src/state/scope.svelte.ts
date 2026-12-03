@@ -1,5 +1,6 @@
 import { graphScope, setGraphScope, type RepoScope } from '../ipc/commands';
 import { messageOf } from '../ipc/error';
+import { front } from './front';
 
 export type { RepoScope };
 
@@ -47,13 +48,14 @@ export class ScopeState {
   #path = '';
 
   async load(path: string): Promise<void> {
+    if (!front.admits(path)) return;
     this.#path = path;
     try {
       const held = await graphScope(path);
-      if (this.#path !== path) return;
+      if (this.#path !== path || !front.admits(path)) return;
       this.take(held);
     } catch (e) {
-      if (this.#path !== path) return;
+      if (this.#path !== path || !front.admits(path)) return;
       // A repository whose scope cannot be read still has to open, showing everything.
       this.error = messageOf(e);
       this.solo = null;
@@ -121,11 +123,11 @@ export class ScopeState {
     this.#path = path;
     try {
       const kept = await setGraphScope(path, scope);
-      if (this.#path !== path) return;
+      if (this.#path !== path || !front.admits(path)) return;
       this.take(kept);
       this.error = null;
     } catch (e) {
-      if (this.#path !== path) return;
+      if (this.#path !== path || !front.admits(path)) return;
       this.error = messageOf(e);
     }
   }

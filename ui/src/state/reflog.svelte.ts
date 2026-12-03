@@ -1,6 +1,7 @@
 import { repoReflog } from '../ipc/reflog';
 import type { ReflogEntry } from '../ipc/types';
 import { messageOf } from '../ipc/error';
+import { front } from './front';
 
 /**
  * Where HEAD has been, for finding a commit that a reset, a rebase or a deleted branch left
@@ -23,15 +24,16 @@ export class ReflogState {
   #path = '';
 
   async load(path: string): Promise<void> {
+    if (!front.admits(path)) return;
     this.#path = path;
     this.loading = true;
     this.error = null;
     try {
       const entries = await repoReflog(path);
-      if (this.#path !== path) return;
+      if (this.#path !== path || !front.admits(path)) return;
       this.entries = entries;
     } catch (e) {
-      if (this.#path !== path) return;
+      if (this.#path !== path || !front.admits(path)) return;
       this.entries = [];
       this.error = messageOf(e);
     } finally {

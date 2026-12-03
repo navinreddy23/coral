@@ -149,6 +149,7 @@
   } from '../ipc/commands';
   import { GraphState } from '../state/graph.svelte';
   import { RefsState } from '../state/refs.svelte';
+  import { front } from '../state/front';
   import { ScopeState } from '../state/scope.svelte';
   import Icon from './Icon.svelte';
   import Close from './Close.svelte';
@@ -946,7 +947,9 @@
     void graphRowOf(path, oid).then(
       (row) => {
         // The answer can arrive after another checkout has already moved HEAD on.
-        if (info?.head.kind === 'detached' && info.head.oid === oid) detachedRow = row;
+        if (info?.path === path && info.head.kind === 'detached' && info.head.oid === oid) {
+          detachedRow = row;
+        }
       },
       () => {
         detachedRow = null;
@@ -1830,6 +1833,7 @@
   async function offerToIntegrate(action: Extract<Action, { kind: 'pull' }>, at: string) {
     const branch = headName ?? 'This branch';
     const merged = await unpushedMerges(at).catch(() => false);
+    if (!inFront(at)) return;
     const { choice } = await ask({
       title: `${branch} and the remote have both moved`,
       detail:
@@ -1953,6 +1957,7 @@
     // is the offer this made before it asked.
     const merged =
       !tag && (await unpushedMerges(at).catch(() => false));
+    if (!inFront(at)) return;
     const pulls = [
       { id: 'rebase', label: 'Pull and rebase', primary: !merged },
       { id: 'merge', label: 'Pull and merge', primary: merged },
@@ -2412,19 +2417,23 @@
    * until it is deleted there too", with nothing offering to do that.
    */
   async function deleteRemoteTag(name: string, remote: string) {
+    const at = info?.path;
+    if (at === undefined) return;
     // Asked first, because the menu cannot know: a tag never pushed was offered for deletion
     // from the remote, and confirming it ended in git's "remote ref does not exist".
     // A remote that cannot be reached is left to the push below to report.
-    if (info) {
-      const held = await remoteHasTag(info.path, remote, name).catch(() => true);
-      if (!held) {
-        toasts.push(
-          'info',
-          `${remote} has no tag ${name}`,
-          'It was never pushed there, or it has gone already.',
-        );
-        return;
-      }
+    const held = await remoteHasTag(at, remote, name).catch(() => true);
+    // Another repository came to the front while the remote was asked. The question would be
+    // put under its name, and confirming it deleted that repository's tag of the same name
+    // from its own remote.
+    if (!inFront(at)) return;
+    if (!held) {
+      toasts.push(
+        'info',
+        `${remote} has no tag ${name}`,
+        'It was never pushed there, or it has gone already.',
+      );
+      return;
     }
     const { choice } = await ask({
       title: `Delete ${name} from ${remote}?`,
@@ -2437,7 +2446,7 @@
       choices: [{ id: 'delete', label: `Delete ${name} from ${remote}`, danger: true }],
     });
     if (choice !== 'delete') return;
-    await act({
+    const push: Action = {
       kind: 'push',
       remote,
       setUpstream: false,
@@ -2445,7 +2454,8 @@
       tags: false,
       forceWithLease: false,
       delete: true,
-    });
+    };
+    await act(push, at);
   }
 
   /** The menu items for pushing one tag: one remote, or a choice of them. */
@@ -2709,9 +2719,12 @@
    */
   async function mainlineFor(oid: string, verb: string): Promise<number | null | undefined> {
     if (!info) return undefined;
-    const parents = await commitDetail(info.path, oid)
+    const path = info.path;
+    const parents = await commitDetail(path, oid)
       .then((d) => d.commit.parents)
       .catch(() => []);
+    // Read in another repository than the one in front now: the commit is not this one's.
+    if (!inFront(path)) return null;
     if (parents.length < 2) return undefined;
 
     const { choice } = await ask({
@@ -2734,17 +2747,19 @@
 
   /** Undoes one commit, asking which side to keep when it is a merge. */
   async function revertCommit(oid: string) {
+    const at = info?.path ?? null;
     const mainline = await mainlineFor(oid, 'revert');
     if (mainline === null) return;
-    await act({ kind: 'revert', revs: [oid], mainline });
+    await act({ kind: 'revert', revs: [oid], mainline }, at);
   }
 
   async function cherryPick(oid: string) {
+    const at = info?.path ?? null;
     const mainline = await mainlineFor(oid, 'cherry pick');
     if (mainline === null) return;
     const commit = await commitPicked(1);
     if (commit === null) return;
-    await act({ kind: 'cherryPick', revs: [oid], commit, mainline });
+    await act({ kind: 'cherryPick', revs: [oid], commit, mainline }, at);
   }
 
   async function cherryPickMany(revs: string[]) {
@@ -2842,6 +2857,7 @@
     const path = info.path;
     diff.close();
     let row = await graphRowOf(path, oid).catch(() => null);
+    if (!inFront(path)) return;
     if (row === null && (scope.solo !== null || scope.hidden.length > 0)) {
       const { choice } = await ask({
         title: 'That commit is outside what the graph shows',
@@ -3160,8 +3176,10 @@
    */
   async function applyPatch() {
     if (!info) return;
-    const files = await pickPatchFiles('Which patch files should be applied?', info?.path);
-    if (files.length === 0) return;
+    const at = info.path;
+    const files = await pickPatchFiles('Which patch files should be applied?', at);
+    // Picked for the repository the picker was opened over, not whichever is in front now.
+    if (files.length === 0 || !inFront(at)) return;
     const { choice } = await ask({
       title: files.length === 1 ? 'Commit the patch?' : `Commit the ${files.length} patches?`,
       detail:
@@ -3177,7 +3195,7 @@
       ],
     });
     if (choice === null) return;
-    await act({ kind: 'applyPatch', files, commit: choice === 'yes' });
+    await act({ kind: 'applyPatch', files, commit: choice === 'yes' }, at);
   }
 
   /**
@@ -3203,7 +3221,9 @@
     // How many, before a directory is chosen. Two commits picked far apart is a file per
     // commit between them, and on a repository the size of the kernel that is very nearly a
     // million and a half files written into whichever folder was clicked.
-    const count = await patchRangeSize(info.path, pair.from.oid, pair.to.oid).catch(() => -1);
+    const at = info.path;
+    const count = await patchRangeSize(at, pair.from.oid, pair.to.oid).catch(() => -1);
+    if (!inFront(at)) return;
     if (count === 0) {
       toasts.push('warn', 'Nothing to write', 'There are no commits between those two.');
       return;
@@ -3225,15 +3245,16 @@
       if (choice !== 'yes') return;
     }
 
-    const where = await pickDirectory('Where should the patches be written?', info?.path);
-    if (where === null) return;
-    await act({ kind: 'patch', rev: pair.to.oid, from: pair.from.oid, directory: where });
+    const where = await pickDirectory('Where should the patches be written?', at);
+    if (where === null || !inFront(at)) return;
+    await act({ kind: 'patch', rev: pair.to.oid, from: pair.from.oid, directory: where }, at);
   }
 
   async function patchOf(oid: string) {
-    const where = await pickDirectory('Where should the patch be written?', info?.path);
-    if (where === null) return;
-    await act({ kind: 'patch', rev: oid, from: null, directory: where });
+    const at = info?.path;
+    const where = await pickDirectory('Where should the patch be written?', at);
+    if (where === null || at === undefined || !inFront(at)) return;
+    await act({ kind: 'patch', rev: oid, from: null, directory: where }, at);
   }
 
   /**
@@ -3246,9 +3267,11 @@
    */
   async function reword(oid: string, summary: string) {
     if (!info) return;
-    const whole = await commitDetail(info.path, oid)
+    const at = info.path;
+    const whole = await commitDetail(at, oid)
       .then((d) => (d.commit.body === '' ? d.commit.summary : `${d.commit.summary}\n\n${d.commit.body}`))
       .catch(() => summary);
+    if (!inFront(at)) return;
     const message = await askText(
       'Edit commit message',
       'Everything above this commit is replayed, so their object ids change.',
@@ -3256,7 +3279,7 @@
       10,
     );
     if (message === null || message.trim() === '') return;
-    await act({ kind: 'rewrite', rev: oid, how: 'reword', message: message.trim() });
+    await act({ kind: 'rewrite', rev: oid, how: 'reword', message: message.trim() }, at);
   }
 
   /**
@@ -3267,7 +3290,10 @@
     const typed = await askText('Create a branch from an issue', 'The issue\'s number.', '');
     const number = Number((typed ?? '').replace(/^\D+/u, ''));
     if (!Number.isInteger(number) || number <= 0) return;
+    const at = info?.path;
     const found = await hosting.issue(number);
+    // The issue is on the host of the repository that was in front when it was asked for.
+    if (at === undefined || !inFront(at)) return;
     if (found === null) {
       toasts.push('error', `Could not read issue ${number}`, 'It may not exist, or the token cannot see it.');
       return;
@@ -3278,7 +3304,7 @@
       found.branch,
     );
     if (name === null || name.trim() === '') return;
-    await act({ kind: 'branchCreate', name: name.trim(), at: null, checkout: true });
+    await act({ kind: 'branchCreate', name: name.trim(), at: null, checkout: true }, at);
   }
 
   /**
@@ -3361,6 +3387,7 @@
     if (!info) return;
     const path = info.path;
     await worktree.fixup(oid);
+    if (!inFront(path)) return;
     if (worktree.error !== null) {
       toasts.push('error', 'The fixup was not made', worktree.error);
       return;
@@ -3972,6 +3999,7 @@
     if (!info) return;
     const path = info.path;
     const current = await commitNote(path, oid).catch(() => null);
+    if (!inFront(path)) return;
     const { choice, text } = await ask({
       title: current === null ? `Add a note to ${oid.slice(0, 8)}` : `Note on ${oid.slice(0, 8)}`,
       detail:
@@ -4279,9 +4307,12 @@
     const at = { x: event.clientX, y: event.clientY };
     const busy = worktree.busy;
     const unborn = info?.head.kind === 'unborn';
+    const repo = info?.path;
     // A new file can be put in LFS before its first commit, which is the best time to; only a
     // file the repository already has can be locked.
     const lfsPart = await lfsItems(entry.path, entry.worktree !== 'untracked');
+    // Its items act on the tab in front, and one chosen during the wait is not this file's.
+    if (!inFront(repo)) return;
     // git lists a directory nobody has added as one entry, `build/`, rather than its files.
     const thing = entry.path.endsWith('/') ? 'folder' : 'file';
     const items: MenuItem[] = [
@@ -5022,6 +5053,9 @@
    * commits.
    */
   async function rewalkForScope(path: string) {
+    // The walk held is the repository in front's; a change of scope finishing after it was
+    // left must not throw that walk away.
+    if (!front.admits(path)) return;
     graph.forget();
     await graph.open(path);
     await refs.load(path);
@@ -5129,10 +5163,18 @@
   }
 
   async function load(path: string) {
+    // Said before anything is asked, so every store refuses the repository being left from
+    // here on, whoever asks about it and however late.
+    front.set(path);
     error = null;
     forgetTheLastRepository();
+    // A newer load, or a profile change, has put something else in front. Everything below
+    // is an answer about this repository, and none of it belongs under that one.
+    const left = () => !front.admits(path);
     try {
       const opened = await open(path);
+      if (left()) return;
+      front.alias(opened.path);
       info = opened;
       if (tabs.active?.missing === true) void tabs.refresh();
       // Read once, here. Every await below is a turn in which another tab can be chosen, and
@@ -5155,13 +5197,17 @@
       // with it.
       const status = worktree.load(at);
       await graph.open(at);
+      if (left()) return;
       await refs.load(at);
+      if (left()) return;
       await stashes.load(at);
       await status;
+      if (left()) return;
       void worktrees.load(at);
       // A repository can be opened mid-merge, so the tool has to be there on arrival rather
       // than only after an action of ours stopped.
       await merge.load(at);
+      if (left()) return;
       void bisect.load(at);
       void remotes.load(at);
       // Deliberately not awaited: a host that is slow or unreachable must not hold up the
@@ -5173,6 +5219,9 @@
       // Its tracker is what an `ABC-123` in a message links to.
       void repoConfig.load(at);
     } catch (e) {
+      // Failing to open a repository that has since been left says nothing about the one in
+      // front, and blanking it would.
+      if (left()) return;
       // Nothing is open. The tab is named for the path that failed, and the last repository's
       // rows under that name are worse than an empty pane with the reason across the top:
       // every count along the bottom and every name in the crumb would be another tab's.
@@ -5225,6 +5274,15 @@
     scope.clear();
     worktree.clear();
     worktrees.clear();
+    // The panels and bars beside the graph, each of which acts on the repository it read:
+    // left up, the remotes listed were another repository's to prune and the bisect bar's
+    // verdicts landed on this one.
+    remotes.clear();
+    hosting.clear();
+    bisect.clear();
+    lfs.clear();
+    tools.clear();
+    repoConfig.clear();
     showSubmodule = null;
     submoduleAt = null;
     submoduleKey = null;
@@ -5353,7 +5411,15 @@
 
   /** Puts the current repository away and takes up whatever the incoming profile had open. */
   function adoptWorkspace(session: Session) {
+    // Nothing is in front until the incoming profile's tab is read, so a load of the outgoing
+    // repository still walking cannot fill the incoming one's panels when it ends.
+    front.set('');
+    // The effect below only puts the last repository away when there was one; with the path
+    // cleared here it never sees one, and a question asked about it would be answered there.
+    leaveTheRepository();
     forgetTheLastRepository();
+    signing.clear();
+    ssh.clear();
     graph.forget();
     terminal.open = false;
     info = null;
@@ -5452,8 +5518,12 @@
     // Read here rather than when a repository opens: it is only ever shown on this page, and
     // it is two git invocations nobody waiting for a graph should pay for.
     void repoIdentity(path)
-      .then((read) => (identity = read))
-      .catch(() => (identity = null));
+      .then((read) => {
+        if (front.admits(path)) identity = read;
+      })
+      .catch(() => {
+        if (front.admits(path)) identity = null;
+      });
   });
 
   /**

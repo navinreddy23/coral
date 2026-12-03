@@ -2,6 +2,7 @@ import { checkBinaryTransport, graphFrame, graphRewalk, rowMetadata } from '../i
 import type { CommitMeta } from '../ipc/types';
 import { covers, frameStartFor, FrameFlag, type Frame } from '../graph/frame';
 import { messageOf } from '../ipc/error';
+import { front } from './front';
 
 /**
  * The graph for one repository.
@@ -138,7 +139,7 @@ export class GraphState {
       try {
         const next = await graphFrame(path, start, false);
         // A tab switch or a reload may have landed while this was in flight.
-        if (this.#wantedStart === start && this.#path === path) this.frame = next;
+        if (this.#wantedStart === start && this.#path === path && front.admits(path)) this.frame = next;
       } catch (e) {
         if (this.#wantedStart === start) this.#wantedStart = -1;
         this.error = messageOf(e);
@@ -186,6 +187,7 @@ export class GraphState {
   }
 
   async open(path: string): Promise<void> {
+    if (!front.admits(path)) return;
     this.loading = true;
     this.error = null;
     // A frame belonging to the repository being left has to go, or the window shows one
@@ -209,6 +211,9 @@ export class GraphState {
       // Opening means walking. The engine holds one walk per repository and would otherwise
       // hand back the one it already has, which is why a commit made since did not appear.
       await graphRewalk(path);
+      // Left during the walk: reading even its first rows of a repository that size is seconds
+      // more of the engine's time spent on a window nobody is looking at.
+      if (this.#path !== path || !front.admits(path)) return;
 
       // The rows now mean something different, so what has been read for which row does too.
       // What was read is kept: it is keyed by object id, and a commit's message does not
@@ -226,7 +231,7 @@ export class GraphState {
         // The repository may have been left while this was being walked. Assigning it anyway
         // is what put one repository's commits under another repository's name, and made the
         // loading screen vanish because there was suddenly a frame to show.
-        if (this.#path !== path) return;
+        if (this.#path !== path || !front.admits(path)) return;
         this.frame = first;
         this.#framePath = path;
         // What arrived, not what was asked for. The engine holds the walk between visits, so
@@ -237,7 +242,7 @@ export class GraphState {
       }
 
       const full = await graphFrame(path, 0, false);
-      if (this.#path !== path) return;
+      if (this.#path !== path || !front.admits(path)) return;
       this.frame = full;
       this.#framePath = path;
       this.provisional = false;
@@ -248,7 +253,7 @@ export class GraphState {
       this.#inFlight.clear();
       this.#loaded.clear();
     } catch (e) {
-      if (this.#path !== path) return;
+      if (this.#path !== path || !front.admits(path)) return;
       this.error = messageOf(e);
       this.frame = null;
       this.#framePath = '';

@@ -6,6 +6,7 @@ import {
   signingSetRepo,
 } from '../ipc/commands';
 import { messageOf } from '../ipc/error';
+import { front } from './front';
 import type {
   SigningConfig,
   SigningFormat,
@@ -54,14 +55,26 @@ export class SigningState {
   });
 
   async load(path: string): Promise<void> {
+    if (!front.admits(path)) return;
     this.#path = path;
     this.error = null;
+    const current = () => this.#path === path && front.admits(path);
     try {
-      this.scopes = await signingRead(path);
+      const scopes = await signingRead(path);
+      if (!current()) return;
+      this.scopes = scopes;
       await this.refreshKeys();
     } catch (e) {
-      this.error = message(e);
+      if (current()) this.error = message(e);
     }
+  }
+
+  /** Forgets the settings read, for a repository being left: saving writes to the open one. */
+  clear(): void {
+    this.#path = '';
+    this.scopes = null;
+    this.error = null;
+    this.done = null;
   }
 
   /**

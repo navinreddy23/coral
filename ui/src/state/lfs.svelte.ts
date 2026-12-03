@@ -1,5 +1,6 @@
 import { lfsLock, lfsLocks, lfsUnlock, lfsTrack } from '../ipc/commands';
 import { messageOf } from '../ipc/error';
+import { front } from './front';
 import type { LfsLock } from '../ipc/types';
 
 /**
@@ -23,18 +24,27 @@ export class LfsState {
   byPath = $derived(new Map((this.locks ?? []).map((lock) => [lock.path, lock])));
 
   async load(path: string): Promise<void> {
+    if (!front.admits(path)) return;
     this.#path = path;
     const token = ++this.#token;
     try {
       const locks = await lfsLocks(path);
-      if (token !== this.#token) return;
+      if (token !== this.#token || !front.admits(path)) return;
       this.locks = locks ?? null;
       this.error = null;
     } catch (e) {
-      if (token !== this.#token) return;
+      if (token !== this.#token || !front.admits(path)) return;
       this.locks = null;
       this.error = messageOf(e);
     }
+  }
+
+  /** Forgets the locks, for a repository being left. */
+  clear(): void {
+    this.#path = '';
+    this.#token += 1;
+    this.locks = null;
+    this.error = null;
   }
 
   /** Locks, unlocks or tracks, then reads the locks again; the server's refusal, or null. */

@@ -1,6 +1,7 @@
 import { repoWorktrees } from '../ipc/commands';
 import type { Worktree } from '../ipc/types';
 import { messageOf } from '../ipc/error';
+import { front } from './front';
 
 /**
  * The repository's working trees.
@@ -32,15 +33,16 @@ export class WorktreesState {
   });
 
   async load(path: string): Promise<void> {
+    if (!front.admits(path)) return;
     this.#path = path;
     this.error = null;
     try {
       const all = await repoWorktrees(path);
-      if (this.#path !== path) return;
+      if (this.#path !== path || !front.admits(path)) return;
       this.all = all;
       this.#listed = path;
     } catch (e) {
-      if (this.#path !== path) return;
+      if (this.#path !== path || !front.admits(path)) return;
       this.error = messageOf(e);
       this.all = [];
     }

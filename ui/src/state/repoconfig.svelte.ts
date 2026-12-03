@@ -11,6 +11,7 @@ import {
   type RepoConfig,
 } from '../ipc/commands';
 import { messageOf } from '../ipc/error';
+import { front } from './front';
 import type { AutoFetch } from '../ipc/types';
 
 /**
@@ -27,13 +28,23 @@ export class RepoConfigState {
   #path = '';
 
   async load(path: string): Promise<void> {
+    if (!front.admits(path)) return;
     this.#path = path;
     this.error = null;
+    const current = () => this.#path === path && front.admits(path);
     try {
-      this.config = await repoConfig(path);
+      const config = await repoConfig(path);
+      if (current()) this.config = config;
     } catch (e) {
-      this.error = messageOf(e);
+      if (current()) this.error = messageOf(e);
     }
+  }
+
+  /** Forgets the switches, for a repository being left: each one writes to the open one. */
+  clear(): void {
+    this.#path = '';
+    this.config = null;
+    this.error = null;
   }
 
   async setRerere(on: boolean): Promise<void> {

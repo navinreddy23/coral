@@ -428,18 +428,46 @@ pub fn profile_delete(
     recents: tauri::State<'_, crate::recent::Recents>,
     id: String,
 ) -> Switched {
-    let was = profiles.read().current;
-    profiles.delete(&id);
+    delete_profile(&profiles, &tabs, &recents, &id)
+}
+
+/// Removes a profile, moving the window to another first when it is the one in use.
+///
+/// The move comes first because moving writes what was open back to where it came from. Done
+/// after the profile's folder had been removed, that write made the folder again, tabs and
+/// recents and all, and a profile later given the same name opened on the deleted one's tabs.
+pub fn delete_profile(
+    profiles: &Profiles,
+    tabs: &crate::tabs::Tabs,
+    recents: &crate::recent::Recents,
+    id: &str,
+) -> Switched {
     let registry = profiles.read();
-    if registry.current == was {
+    let next = registry
+        .profiles
+        .iter()
+        .find(|p| p.id != id)
+        .map(|p| p.id.clone());
+    let moved = match next {
+        Some(next) if registry.current == id => {
+            Some(workspace(profiles, tabs, recents, profiles.switch(&next)))
+        }
+        _ => None,
+    };
+    profiles.delete(id);
+    let registry = profiles.read();
+    match moved {
+        Some(switched) => Switched {
+            registry,
+            ..switched
+        },
         // Nothing moved, so the workspace must not be reloaded underneath the window.
-        return Switched {
+        None => Switched {
             session: tabs.read(),
             recents: recents.read(),
             registry,
-        };
+        },
     }
-    workspace(&profiles, &tabs, &recents, registry)
 }
 
 /// What a repository records as its author, at every level.

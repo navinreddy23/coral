@@ -1,5 +1,6 @@
 import { repoBisection } from '../ipc/bisect';
 import type { Bisection, Verdict } from '../ipc/types';
+import { front } from './front';
 
 /**
  * The bisection in the repository, if one is running.
@@ -34,6 +35,7 @@ export class BisectState {
   #token = 0;
 
   async load(path: string): Promise<void> {
+    if (!front.admits(path)) return;
     const token = ++this.#token;
     let found: Bisection | null;
     try {
@@ -45,7 +47,16 @@ export class BisectState {
     }
     // A bisect read for the tab left behind, landing after the one switched to, would put that
     // repository's verdict buttons over this one, and they act on whichever is open.
-    if (token === this.#token) this.current = found;
+    if (token === this.#token && front.admits(path)) this.current = found;
+  }
+
+  /**
+   * Takes the bar down, for a repository being left. Its verdict buttons act on whichever
+   * repository is open, and the next one's answer can be a whole walk away.
+   */
+  clear(): void {
+    this.#token += 1;
+    this.current = null;
   }
 
   /** What to call a verdict, in the words this bisection was started with. */

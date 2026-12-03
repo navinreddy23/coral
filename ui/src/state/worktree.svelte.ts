@@ -14,6 +14,7 @@ import {
 
 import type { Status, StatusEntry } from '../ipc/types';
 import { messageOf } from '../ipc/error';
+import { front } from './front';
 
 /**
  * The working tree: what the WIP row summarises and the staging panel acts on.
@@ -59,6 +60,7 @@ export class WorktreeState {
   dirty = $derived((this.status?.entries.length ?? 0) > 0);
 
   async load(path: string): Promise<void> {
+    if (!front.admits(path)) return;
     this.#path = path;
     await this.#run(() => repoStatus(path));
   }
@@ -140,10 +142,10 @@ export class WorktreeState {
     this.error = null;
     try {
       const status = await action();
-      if (this.#path !== path) return;
+      if (this.#path !== path || !front.admits(path)) return;
       this.status = status;
     } catch (e) {
-      if (this.#path !== path) return;
+      if (this.#path !== path || !front.admits(path)) return;
       this.error = messageOf(e);
     } finally {
       if (ticket === this.#runs) this.busy = false;

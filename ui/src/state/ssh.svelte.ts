@@ -11,6 +11,7 @@ import {
 } from '../ipc/commands';
 import type { SshConfig, SshKey, SshOverrides, SshScopes } from '../ipc/types';
 import { messageOf } from '../ipc/error';
+import { front } from './front';
 
 /** Which level the settings screen is editing. */
 export type Level = 'app' | 'repo';
@@ -71,14 +72,27 @@ export class SshState {
   });
 
   async load(path: string): Promise<void> {
+    if (!front.admits(path)) return;
     this.#path = path;
     this.error = null;
+    const current = () => this.#path === path && front.admits(path);
     try {
-      this.scopes = await sshRead(path);
+      const scopes = await sshRead(path);
+      if (!current()) return;
+      this.scopes = scopes;
     } catch (e) {
+      if (!current()) return;
       this.error = messageOf(e);
     }
     await this.loadKeys();
+  }
+
+  /** Forgets the settings read, for a repository being left: saving writes to the open one. */
+  clear(): void {
+    this.#path = '';
+    this.scopes = null;
+    this.error = null;
+    this.done = null;
   }
 
   /**

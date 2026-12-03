@@ -1,4 +1,5 @@
 import { messageOf } from '../ipc/error';
+import { front } from './front';
 import {
   hostingChecks,
   hostingDeclare,
@@ -78,33 +79,53 @@ export class HostingState {
   }
 
   async load(path: string): Promise<void> {
+    if (!front.admits(path)) return;
     this.#path = path;
     this.error = null;
     this.pullRequests = [];
+    const current = () => this.#path === path && front.admits(path);
     try {
-      this.view = await hostingStatus(path);
+      const view = await hostingStatus(path);
+      if (!current()) return;
+      this.view = view;
     } catch {
       // A repository with no remotes, or a keyring that cannot be reached. Neither is worth
       // interrupting the window for.
-      this.view = null;
+      if (current()) this.view = null;
       return;
     }
     if (this.available) await this.refresh();
   }
 
+  /** Forgets the host, for a repository being left: its proposals are that repository's. */
+  clear(): void {
+    this.#path = '';
+    this.#reading += 1;
+    this.view = null;
+    this.pullRequests = [];
+    this.checks = {};
+    this.loading = false;
+    this.error = null;
+  }
+
   async refresh(): Promise<void> {
-    if (!this.#path) return;
+    const path = this.#path;
+    if (!path) return;
+    const current = () => this.#path === path && front.admits(path);
     this.loading = true;
     this.error = null;
     try {
-      this.pullRequests = await hostingPullRequests(this.#path);
+      const found = await hostingPullRequests(path);
+      if (!current()) return;
+      this.pullRequests = found;
     } catch (e) {
+      if (!current()) return;
       this.error = messageOf(e);
       this.pullRequests = [];
     } finally {
-      this.loading = false;
+      if (this.#path === path) this.loading = false;
     }
-    void this.readChecks(this.#path, this.pullRequests);
+    void this.readChecks(path, this.pullRequests);
   }
 
   /**

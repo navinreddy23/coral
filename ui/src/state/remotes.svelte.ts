@@ -1,6 +1,7 @@
 import { remoteEdit, remoteList, type RemoteEdit } from '../ipc/commands';
 import type { Remote } from '../ipc/types';
 import { messageOf } from '../ipc/error';
+import { front } from './front';
 
 /**
  * The repository's remotes.
@@ -23,30 +24,43 @@ export class RemotesState {
   #path = '';
 
   async load(path: string): Promise<void> {
+    if (!front.admits(path)) return;
     this.#path = path;
     this.read = false;
-    await this.#run(() => remoteList(path));
-    this.read = true;
+    await this.#run(() => remoteList(path), path);
+    if (this.#path === path) this.read = true;
   }
 
   async edit(edit: RemoteEdit): Promise<boolean> {
     if (!this.#path) return false;
     const path = this.#path;
-    return this.#run(() => remoteEdit(path, edit));
+    return this.#run(() => remoteEdit(path, edit), path);
   }
 
   /** True when the call succeeded, so a dialog knows whether to close. */
-  async #run(action: () => Promise<Remote[]>): Promise<boolean> {
+  async #run(action: () => Promise<Remote[]>, path: string): Promise<boolean> {
     this.busy = true;
     this.error = null;
+    // Another repository's remotes, landing once that one has been left, would be edited and
+    // pruned from this one's window.
+    const current = () => this.#path === path && front.admits(path);
     try {
-      this.list = await action();
+      const list = await action();
+      if (current()) this.list = list;
       return true;
     } catch (e) {
-      this.error = messageOf(e);
+      if (current()) this.error = messageOf(e);
       return false;
     } finally {
       this.busy = false;
     }
+  }
+
+  /** Empties the list, for a repository being left. */
+  clear(): void {
+    this.#path = '';
+    this.list = [];
+    this.read = false;
+    this.error = null;
   }
 }
