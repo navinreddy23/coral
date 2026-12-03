@@ -13,6 +13,7 @@ import {
   type ToolsView,
 } from '../ipc/commands';
 import { messageOf } from '../ipc/error';
+import { front } from './front';
 
 /**
  * The programs outside Coral it can hand a file to: the editor the user named, and the diff
@@ -33,13 +34,23 @@ export class ToolsState {
   merge = $derived(this.view?.external.merge ?? null);
 
   async load(path: string | null): Promise<void> {
+    if (path !== null && !front.admits(path)) return;
     this.#path = path;
+    const current = () => this.#path === path && (path === null || front.admits(path));
     try {
-      this.view = await toolsRead(path);
+      const view = await toolsRead(path);
+      if (!current()) return;
+      this.view = view;
       this.error = null;
     } catch (e) {
-      this.error = messageOf(e);
+      if (current()) this.error = messageOf(e);
     }
+  }
+
+  /** Forgets the repository's tools, for one being left; the editor is the app's and stays. */
+  clear(): void {
+    this.#path = null;
+    if (this.view !== null) this.view = { ...this.view, external: { diff: null, merge: null } };
   }
 
   async setEditor(editor: string): Promise<void> {

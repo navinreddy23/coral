@@ -9,6 +9,7 @@ import {
 import type { Block, Blocks, ConflictedFile, Operation } from '../ipc/types';
 import { messageOf } from '../ipc/error';
 import { emptied, plainly, withoutHints } from './toasts.svelte';
+import { front } from './front';
 
 /** Which side a conflicting region can take. */
 export type Side = 'ours' | 'theirs' | 'base';
@@ -137,12 +138,13 @@ export class MergeState {
   );
 
   async load(path: string): Promise<void> {
+    if (!front.admits(path)) return;
     this.#path = path;
     this.error = null;
     try {
       const [operation, files] = await Promise.all([repoOperation(path), repoConflicts(path)]);
       // A later read, of another tab's repository, may have answered first.
-      if (this.#path !== path) return;
+      if (this.#path !== path || !front.admits(path)) return;
       this.operation = operation;
       this.files = files;
       if (operation.state === 'clean' || identity(operation) !== this.#stoppedFor) {
@@ -152,7 +154,7 @@ export class MergeState {
       }
       if (this.active !== null && !files.some((f) => f.path === this.active)) this.close();
     } catch (e) {
-      if (this.#path === path) this.error = messageOf(e);
+      if (this.#path === path && front.admits(path)) this.error = messageOf(e);
       return;
     }
 

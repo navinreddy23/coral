@@ -1721,6 +1721,184 @@ describe('changing profile', () => {
   });
 });
 
+describe('another repository being left while it is still read', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  const BLANK = {
+    user: { name: null, email: null },
+    ssh: { privateKey: null, publicKey: null, credentialHelper: null },
+    signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
+  };
+  const WORK = '/srv/work-big';
+  const PERSONAL = '/srv/personal-small';
+
+  function registry(current: string) {
+    return {
+      current,
+      profiles: [
+        { id: 'work', name: 'Work', colour: 'lane1', settings: BLANK },
+        { id: 'personal', name: 'Personal', colour: 'lane3', settings: BLANK },
+      ],
+    };
+  }
+
+  function tag(short: string) {
+    return {
+      name: `refs/tags/${short}`,
+      short,
+      kind: { kind: 'tag', annotated: false },
+      target: frameOids[0],
+      peeled: null,
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      gone: false,
+      row: 0,
+    };
+  }
+
+  function opened(path: string) {
+    return {
+      path,
+      gitDir: `${path}/.git`,
+      gitVersion: '2.43.0',
+      head: { kind: 'branch', name: 'main' },
+      state: 'clean',
+      commitGraph: true,
+    };
+  }
+
+  /**
+   * The owner's report, replayed: a profile changed while its large repository was still being
+   * walked, and once that walk ended the other profile's repository listed the large one's
+   * tags. The rest of the first load went on asking about the repository being left after the
+   * new one had been read, and every store took the last answer it was given.
+   */
+  it("lists only the repository in front's tags once the walk it left behind ends", async () => {
+    let releaseWork: () => void = () => {};
+    const workWalk = new Promise<void>((resolve) => {
+      releaseWork = resolve;
+    });
+    const asked: { cmd: string; path: unknown }[] = [];
+    const table = answers({
+      initial_repo: WORK,
+      profile_list: registry('work'),
+      session_get: { tabs: [{ id: 1, path: WORK, group: null }], active: 1, groups: [] },
+      tab_open: { tabs: [{ id: 1, path: WORK, group: null }], active: 1, groups: [] },
+      profile_switch: {
+        registry: registry('personal'),
+        session: { tabs: [{ id: 2, path: PERSONAL, group: null }], active: 2, groups: [] },
+        recents: [],
+      },
+      open_repo: (a: { path: string }) => opened(a.path),
+      repo_refs: (a: { path: string }) =>
+        a.path === WORK ? [tag('work-v1'), tag('work-v2')] : [tag('personal-1')],
+      remote_list: (a: { path: string }) => [
+        { name: a.path === WORK ? 'work-origin' : 'origin', fetchUrl: '', pushUrl: '' },
+      ],
+    });
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      asked.push({ cmd, path: args.path });
+      // The large repository's walk, held until the other profile is up and fully read.
+      if (cmd === 'graph_rewalk' && args.path === WORK) await workWalk;
+      if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+      const answer = table[cmd];
+      if (answer instanceof Error) throw answer;
+      return typeof answer === 'function' ? answer(args) : answer;
+    });
+
+    const view = render(App);
+    await waitFor(() => {
+      if (!asked.some((a) => a.cmd === 'graph_rewalk' && a.path === WORK)) {
+        throw new Error('the walk has not started');
+      }
+    });
+
+    await fireEvent.click(view.container.querySelector('.strip .chip') as HTMLElement);
+    const entry = [...view.container.querySelectorAll('.menu button')].find((b) =>
+      b.textContent?.includes('Personal'),
+    );
+    await fireEvent.click(entry as HTMLElement);
+    await waitFor(() => {
+      if (!view.container.textContent?.includes('personal-1')) {
+        throw new Error("personal's tags are not listed yet");
+      }
+    });
+    const switched = asked.length;
+
+    releaseWork();
+    // Long enough for the rest of the first load to have run to the end, had it gone on.
+    await new Promise((r) => setTimeout(r, 200));
+
+    const text = view.container.textContent ?? '';
+    expect(text, "the other profile's tags").not.toContain('work-v1');
+    expect(text, "the other profile's remotes").not.toContain('work-origin');
+    expect(text).toContain('personal-1');
+    const late = asked.slice(switched).filter((a) => a.path === WORK).map((a) => a.cmd);
+    expect(late, 'nothing more is asked about the repository that was left').toEqual([]);
+  });
+
+  it('does the same when it is a tab that changes, not the profile', async () => {
+    let releaseWork: () => void = () => {};
+    const workWalk = new Promise<void>((resolve) => {
+      releaseWork = resolve;
+    });
+    const asked: { cmd: string; path: unknown }[] = [];
+    const both = [
+      { id: 1, path: WORK, group: null },
+      { id: 2, path: PERSONAL, group: null },
+    ];
+    const table = answers({
+      initial_repo: WORK,
+      profile_list: registry('work'),
+      session_get: { tabs: both, active: 1, groups: [] },
+      tab_open: { tabs: both, active: 1, groups: [] },
+      tab_activate: { tabs: both, active: 2, groups: [] },
+      open_repo: (a: { path: string }) => opened(a.path),
+      repo_refs: (a: { path: string }) =>
+        a.path === WORK ? [tag('work-v1'), tag('work-v2')] : [tag('personal-1')],
+      remote_list: (a: { path: string }) => [
+        { name: a.path === WORK ? 'work-origin' : 'origin', fetchUrl: '', pushUrl: '' },
+      ],
+    });
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      asked.push({ cmd, path: args.path });
+      if (cmd === 'graph_rewalk' && args.path === WORK) await workWalk;
+      if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+      const answer = table[cmd];
+      if (answer instanceof Error) throw answer;
+      return typeof answer === 'function' ? answer(args) : answer;
+    });
+
+    const view = render(App);
+    await waitFor(() => {
+      if (!asked.some((a) => a.cmd === 'graph_rewalk' && a.path === WORK)) {
+        throw new Error('the walk has not started');
+      }
+    });
+    const personal = [...view.container.querySelectorAll('.tab')].find((t) =>
+      t.querySelector('.pick')?.textContent?.includes('personal-small'),
+    );
+    await fireEvent.click(personal?.querySelector('.pick') as HTMLElement);
+    await waitFor(() => {
+      if (!view.container.textContent?.includes('personal-1')) {
+        throw new Error("personal's tags are not listed yet");
+      }
+    });
+
+    releaseWork();
+    await new Promise((r) => setTimeout(r, 200));
+
+    const text = view.container.textContent ?? '';
+    expect(text, "the other tab's tags").not.toContain('work-v1');
+    expect(text, "the other tab's remotes").not.toContain('work-origin');
+    expect(text).toContain('personal-1');
+  });
+});
+
 describe('a repository that will not open', () => {
   beforeEach(() => {
     invoke.mockReset();

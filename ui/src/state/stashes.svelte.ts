@@ -1,5 +1,6 @@
 import { repoStashes, type PlacedStash } from '../ipc/stash';
 import { messageOf } from '../ipc/error';
+import { front } from './front';
 
 /** The stash stack, as the sidebar lists it. */
 export class StashesState {
@@ -10,14 +11,15 @@ export class StashesState {
   #path = '';
 
   async load(path: string): Promise<void> {
+    if (!front.admits(path)) return;
     this.#path = path;
     try {
       const list = await repoStashes(path);
-      if (this.#path !== path) return;
+      if (this.#path !== path || !front.admits(path)) return;
       this.list = list;
       this.error = null;
     } catch (e) {
-      if (this.#path !== path) return;
+      if (this.#path !== path || !front.admits(path)) return;
       // An empty list rather than a stale one: a stash that has been popped must not stay on
       // screen offering to be popped again.
       this.list = [];
