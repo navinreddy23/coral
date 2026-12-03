@@ -93,19 +93,23 @@ fn signed_in(name: &str, fingerprint: &str) -> SshConnection {
 fn a_background_fetch_says_which_key_once_and_again_only_when_it_changes() {
     let work = signed_in("/keys/work", "SHA256:work");
     assert_eq!(
-        lines(std::slice::from_ref(&work), Watch::Changes).len(),
+        lines("/work/one", std::slice::from_ref(&work), Watch::Changes).len(),
         1,
         "the first time"
     );
     assert_eq!(
-        lines(std::slice::from_ref(&work), Watch::Changes),
+        lines("/work/one", std::slice::from_ref(&work), Watch::Changes),
         Vec::new(),
         "the same again"
     );
     let other = signed_in("/keys/other", "SHA256:other");
-    assert_eq!(lines(&[other], Watch::Changes).len(), 1, "a different key");
     assert_eq!(
-        lines(std::slice::from_ref(&work), Watch::Everything).len(),
+        lines("/work/one", &[other], Watch::Changes).len(),
+        1,
+        "a different key"
+    );
+    assert_eq!(
+        lines("/work/one", std::slice::from_ref(&work), Watch::Everything).len(),
         1,
         "asked for, it is always said"
     );
@@ -114,10 +118,27 @@ fn a_background_fetch_says_which_key_once_and_again_only_when_it_changes() {
         outcome: SshOutcome::Refused,
         ..work
     };
-    let said = lines(std::slice::from_ref(&refused), Watch::Changes);
+    let said = lines("/work/one", std::slice::from_ref(&refused), Watch::Changes);
     assert_eq!(said.len(), 1, "a failure is always said");
     assert_eq!(said[0].0, app::activity::Level::Warn);
-    assert_eq!(lines(&[refused], Watch::Changes).len(), 1, "every time");
+    assert_eq!(
+        lines("/work/one", &[refused], Watch::Changes).len(),
+        1,
+        "every time"
+    );
+}
+
+#[test]
+fn two_repositories_on_one_host_with_different_keys_each_say_theirs_once() {
+    // Found by review: one entry per account between them, so each background fetch of either
+    // changed it, and every one wrote a line.
+    let work = signed_in("/keys/work", "SHA256:work-two");
+    let home = signed_in("/keys/home", "SHA256:home-two");
+    for (round, said) in [1, 0, 0].into_iter().enumerate() {
+        let work = lines("/work/two", std::slice::from_ref(&work), Watch::Changes);
+        let home = lines("/home/two", std::slice::from_ref(&home), Watch::Changes);
+        assert_eq!((work.len(), home.len()), (said, said), "round {round}");
+    }
 }
 
 #[test]

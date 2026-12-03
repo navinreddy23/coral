@@ -30,8 +30,10 @@ pub enum Watch {
     Connections,
 }
 
-/// How each account last signed in, so a background fetch says so only when that changes.
-static LAST: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
+/// How each repository last signed in to each account, so a background fetch says so only
+/// when that changes. By repository, because two of them pinned to different keys for the same
+/// host is the case this exists for, and one entry between them would change every time.
+static LAST: LazyLock<Mutex<HashMap<(String, String), String>>> = LazyLock::new(Mutex::default);
 
 /// A trail for one action, or none when its directory could not be made: the action then runs
 /// unwatched rather than not at all.
@@ -62,7 +64,7 @@ pub async fn record(repo: &str, trail: Option<&SshTrail>, watch: Watch) {
         }
         return;
     }
-    for (level, line) in lines(&connections, watch) {
+    for (level, line) in lines(repo, &connections, watch) {
         activity::note(repo, level, line);
     }
 }
@@ -72,13 +74,13 @@ pub async fn record(repo: &str, trail: Option<&SshTrail>, watch: Watch) {
 pub const QUIET: &str = "ssh: ssh is set to log only errors (LogLevel ERROR or quieter), so \
                          Coral left it alone, and which key it offered is not known.";
 
-/// The lines for these connections, as `watch` filters them.
+/// The lines for one repository's connections, as `watch` filters them.
 #[must_use]
-pub fn lines(connections: &[SshConnection], watch: Watch) -> Vec<(Level, String)> {
+pub fn lines(repo: &str, connections: &[SshConnection], watch: Watch) -> Vec<(Level, String)> {
     let mut said = Vec::new();
     for connection in connections {
         let level = level_of(&connection.outcome);
-        let changed = remember(connection);
+        let changed = remember(repo, connection);
         if watch == Watch::Changes && level == Level::Info && !changed {
             continue;
         }
@@ -99,7 +101,7 @@ fn level_of(outcome: &SshOutcome) -> Level {
 }
 
 /// Keeps how this connection signed in, and says whether that differs from last time.
-fn remember(connection: &SshConnection) -> bool {
+fn remember(repo: &str, connection: &SshConnection) -> bool {
     let how = match &connection.outcome {
         SshOutcome::SignedIn { key } if key.fingerprint.is_empty() => key.name.clone(),
         SshOutcome::SignedIn { key } => key.fingerprint.clone(),
@@ -113,7 +115,7 @@ fn remember(connection: &SshConnection) -> bool {
         connection.port.unwrap_or(22)
     );
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    last.insert(account, how.clone()) != Some(how)
+    last.insert((repo.to_owned(), account), how.clone()) != Some(how)
 }
 
 /// Why nothing was logged for a repository that reaches a remote over ssh, when there is a
