@@ -235,33 +235,55 @@ pub async fn repo_clone(
         blobless,
         sparse,
     };
-    let logged = crate::activity::started(&parent, &format!("Clone {}", what.url));
     // Keyed by where it will land, since there is no repository to name yet and that is the
-    // one string the window already has: it is what the form says the clone will be at.
-    let key = what.destination().display().to_string();
-    let cloning = crate::transfer::watched(&app, &key, "Clone", false, move |report| async move {
+    // one string the window already has: it is what the form says the clone will be at, and
+    // the path its tab opens, so the new repository's log starts with how it was cloned.
+    let at = what.destination().display().to_string();
+    let url = what.url.clone();
+    let logged = crate::activity::started(&at, &format!("Clone {url}"));
+    let cloning = crate::transfer::watched(&app, &at, "Clone", false, move |report| async move {
         coral_core::create::clone(&runner, &what, |p| report.progress(&p)).await
     });
     let cloned = cloning.await;
-    crate::trail::record(&parent, trail.as_ref(), crate::trail::Watch::Connections).await;
+    let connections = trail
+        .as_ref()
+        .map(coral_core::relay::SshTrail::connections)
+        .unwrap_or_default();
+    clone_ended(&at, &url, logged, &connections, &cloned);
+    let made = cloned?;
+    crate::profile::stamp_new_repository(&settings, &made.at).await;
+    Ok(made)
+}
+
+/// Logs how a clone ended, with each ssh connection it made, under the repository it made. A
+/// failed clone made none for a log to be read in, so its connections go to the application's
+/// log as well: a refusal is when which key was offered matters most.
+fn clone_ended(
+    at: &str,
+    url: &str,
+    logged: crate::activity::Operation,
+    connections: &[coral_core::sshlog::SshConnection],
+    cloned: &Result<coral_core::create::CloneOutcome, coral_core::CoralError>,
+) {
+    let said = crate::trail::lines(at, connections, crate::trail::Watch::Connections);
+    for (level, line) in &said {
+        crate::activity::note(at, *level, line);
+    }
     match cloned {
         Ok(made) => {
             logged.finished();
             // Anything git said that was not progress. A clone can exit 0 and check nothing
             // out, and the window has no other way to learn that.
             for note in &made.notes {
-                crate::activity::note(&parent, crate::activity::Level::Warn, note);
+                crate::activity::note(at, crate::activity::Level::Warn, note);
             }
-            crate::profile::stamp_new_repository(&settings, &made.at).await;
-            Ok(made)
         }
-        Err(e) if matches!(e, coral_core::CoralError::Cancelled { .. }) => {
-            logged.cancelled();
-            Err(e.into())
-        }
+        Err(coral_core::CoralError::Cancelled { .. }) => logged.cancelled(),
         Err(e) => {
             logged.failed(&e.to_string());
-            Err(e.into())
+            for (level, line) in said {
+                crate::activity::app(level, format!("Clone {url}: {line}"));
+            }
         }
     }
 }
@@ -517,8 +539,73 @@ pub async fn commit_staged(
 
 #[cfg(test)]
 mod tests {
-    use super::ssh_for_clone;
+    use super::{clone_ended, ssh_for_clone};
+    use crate::activity::{self, Level};
     use coral_core::ssh::SshOverrides;
+    use coral_core::sshlog::{OfferedKey, SshConnection, SshOutcome};
+
+    fn offered(outcome: fn(OfferedKey) -> SshOutcome) -> SshConnection {
+        let key = OfferedKey {
+            name: "/keys/bob".to_owned(),
+            kind: "ED25519".to_owned(),
+            fingerprint: "SHA256:bob".to_owned(),
+            agent: false,
+        };
+        SshConnection {
+            host: "clone.example.org".to_owned(),
+            port: Some(22),
+            user: Some("git".to_owned()),
+            command: Some("git-upload-pack 'p.git'".to_owned()),
+            jump_to: None,
+            offered: vec![key.clone()],
+            outcome: outcome(key),
+        }
+    }
+
+    fn said(repo: Option<&str>) -> Vec<String> {
+        activity::entries(repo)
+            .into_iter()
+            .map(|e| e.message)
+            .collect()
+    }
+
+    #[test]
+    fn a_clone_is_logged_in_the_repository_it_made_with_the_key_it_signed_in_with() {
+        // Found in the window: filed under the folder it was cloned into, which no tab shows.
+        let at = "/clones/logged-made/bob";
+        let made = coral_core::create::CloneOutcome {
+            at: at.into(),
+            notes: vec!["warning: remote HEAD refers to nonexistent ref".to_owned()],
+        };
+        let logged = activity::started(at, "Clone ssh://u/p.git");
+        let signed_in = offered(|key| SshOutcome::SignedIn { key });
+        clone_ended(at, "ssh://u/p.git", logged, &[signed_in], &Ok(made));
+        let lines = said(Some(at));
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert!(lines[1].contains("/keys/bob") && lines[1].ends_with("signed in with it."));
+        assert_eq!(lines[2], "Clone ssh://u/p.git: finished.");
+        assert_eq!(said(Some("/clones/logged-made")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_refused_clone_says_which_key_where_the_window_can_show_it() {
+        let at = "/clones/logged-refused/bob";
+        let logged = activity::started(at, "Clone ssh://u/refused.git");
+        let refused = offered(|_| SshOutcome::Refused);
+        let failed = Err(coral_core::CoralError::Refused {
+            label: "clone",
+            detail: "Permission denied (publickey)".to_owned(),
+        });
+        clone_ended(at, "ssh://u/refused.git", logged, &[refused], &failed);
+        let app: Vec<_> = activity::entries(None)
+            .into_iter()
+            .filter(|e| e.message.starts_with("Clone ssh://u/refused.git: "))
+            .collect();
+        assert_eq!(app.len(), 1, "{app:?}");
+        assert_eq!(app[0].level, Level::Warn);
+        assert!(app[0].message.contains("/keys/bob"), "{}", app[0].message);
+        assert!(said(Some(at)).iter().any(|m| m.contains("failed.")));
+    }
 
     fn profile(key: &str) -> SshOverrides {
         SshOverrides {
