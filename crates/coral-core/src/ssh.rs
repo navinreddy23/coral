@@ -226,42 +226,52 @@ pub fn expanded(key: &str, home: Option<&Path>) -> String {
 }
 
 /// Reads the key back out of a `core.sshCommand`, or `None` when it names none.
+///
+/// The word after a whole `-i`, or run on to it as ssh allows: an `-i` inside a path, as in
+/// `gitlab-infra`, is not the flag.
 #[must_use]
 pub fn key_in_command(command: &str) -> Option<String> {
-    let rest = command.split("-i").nth(1)?.trim_start();
-    let key = match rest.as_bytes().first()? {
-        b'\'' => unquoted(&rest[1..]),
-        b'"' => rest[1..].split('"').next().unwrap_or_default().to_owned(),
-        _ => rest.split(' ').next().unwrap_or_default().to_owned(),
-    };
-    let key = key.trim();
-    if key.is_empty() {
-        None
-    } else {
-        Some(key.to_owned())
+    let words = words(command);
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        let key = match word.strip_prefix("-i") {
+            Some("") => words.next()?.as_str(),
+            Some(attached) => attached,
+            None => continue,
+        };
+        let key = key.trim();
+        return (!key.is_empty()).then(|| key.to_owned());
     }
+    None
 }
 
-/// A single-quoted shell word, back to the path it spells.
+/// A command line split into words, with the quoting a shell would take off taken off.
 ///
-/// An apostrophe inside one is written `'\''` — quoting closed, escaped, opened again — so a
-/// quote is the end of the word only when that is not what follows it.
-fn unquoted(mut rest: &str) -> String {
-    let mut out = String::new();
-    loop {
-        let Some(at) = rest.find('\'') else {
-            out.push_str(rest);
-            return out;
-        };
-        out.push_str(&rest[..at]);
-        match rest[at..].strip_prefix(r"'\''") {
-            Some(after) => {
-                out.push('\'');
-                rest = after;
+/// A backslash escapes only a quote, a backslash or a space: the `'\''` that
+/// [`crate::process::shell_word`] writes for an apostrophe needs it, and a Windows path typed
+/// without quotes keeps its separators.
+fn words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' | '"' => {
+                let w = word.get_or_insert_with(String::new);
+                w.extend(chars.by_ref().take_while(|q| *q != c));
             }
-            None => return out,
+            '\\' if chars
+                .peek()
+                .is_some_and(|n| matches!(n, '\'' | '"' | '\\' | ' ')) =>
+            {
+                word.get_or_insert_with(String::new).extend(chars.next());
+            }
+            c if c.is_whitespace() => words.extend(word.take()),
+            c => word.get_or_insert_with(String::new).push(c),
         }
     }
+    words.extend(word);
+    words
 }
 
 /// Every key pair in a directory, usually `~/.ssh`.

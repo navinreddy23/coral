@@ -79,6 +79,36 @@ fn the_key_is_read_back_out_of_a_command_whatever_the_quoting() {
     assert_eq!(key_in_command(""), None);
 }
 
+#[test]
+fn an_i_inside_a_path_is_not_the_flag() {
+    // Read back cut short, the pane showed another key, and saving the form again wrote it.
+    for key in [
+        "/home/me/.ssh/gitlab-infra",
+        "/home/jean-ives/.ssh/id_ed25519",
+    ] {
+        assert_eq!(
+            key_in_command(&command_for(key)).as_deref(),
+            Some(key),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        key_in_command("ssh -F /home/jean-ives/cfg -i /k/work").as_deref(),
+        Some("/k/work")
+    );
+    assert_eq!(
+        key_in_command("ssh -i/k/attached -o IdentitiesOnly=yes").as_deref(),
+        Some("/k/attached"),
+        "run on to the flag, as ssh allows"
+    );
+    assert_eq!(
+        key_in_command(r"ssh -i C:\Users\dev\.ssh\id_work").as_deref(),
+        Some(r"C:\Users\dev\.ssh\id_work"),
+        "a Windows path typed without quotes keeps its separators"
+    );
+    assert_eq!(key_in_command("/opt/jean-ives/bin/ssh -p 2222"), None);
+}
+
 /// A key under a path with an apostrophe still pins, and still reads back.
 ///
 /// `GIT_SSH_COMMAND` and `core.sshCommand` are shell syntax, not argv. A home directory
