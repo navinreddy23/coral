@@ -56,6 +56,11 @@ export class SigningState {
 
   async load(path: string): Promise<void> {
     if (!front.admits(path)) return;
+    // A confirmation is of something done to one repository, and a save under way is too.
+    if (path !== this.#path) {
+      this.done = null;
+      this.busy = false;
+    }
     this.#path = path;
     this.error = null;
     const current = () => this.#path === path && front.admits(path);
@@ -147,17 +152,22 @@ export class SigningState {
     }
   }
 
+  /** Saves, and shows what came back only while the repository saved for is still open. */
   async #run(what: string, action: () => Promise<SigningScopes>): Promise<void> {
+    const path = this.#path;
+    const current = () => this.#path === path && front.admits(path);
     this.busy = true;
     this.error = null;
     this.done = null;
     try {
-      this.scopes = await action();
+      const scopes = await action();
+      if (!current()) return;
+      this.scopes = scopes;
       this.done = what;
     } catch (e) {
-      this.error = message(e);
+      if (current()) this.error = message(e);
     } finally {
-      this.busy = false;
+      if (current()) this.busy = false;
     }
   }
 }

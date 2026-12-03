@@ -6,6 +6,7 @@
   import type { SshState } from '../state/ssh.svelte';
   import { laneColour } from './lane';
   import SshKeyField from './SshKeyField.svelte';
+  import { everyRepository } from './sshchoice';
 
   const { profiles, ssh, repository, identity, onSwitch, onDelete, onApplyHere }: {
     profiles: ProfilesState;
@@ -93,6 +94,8 @@
     const key = ssh.keys.find((k) => k.path === sshKey);
     return {
       privateKey: sshKey === '' ? null : sshKey,
+      // A key chosen here is the profile's; none chosen goes back to inheriting.
+      useAgent: false,
       publicKey: key?.publicPath ?? null,
       credentialHelper: was.credentialHelper,
     };
@@ -208,6 +211,7 @@
       value={sshKey}
       onChange={(path) => (sshKey = path)}
       onChooseFile={() => ssh.chooseFile()}
+      unset={everyRepository(ssh.app)}
     />
   </div>
   <div class="field">

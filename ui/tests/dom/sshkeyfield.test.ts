@@ -27,7 +27,13 @@ const WINDOWS: SshKey = {
 function field(keys: SshKey[], value: string) {
   const changed: string[] = [];
   const view = render(SshKeyField, {
-    props: { keys, value, onChange: (p: string) => changed.push(p), onChooseFile: async () => null },
+    props: {
+      keys,
+      value,
+      onChange: (p: string) => changed.push(p),
+      onChooseFile: async () => null,
+      unset: 'What every repository uses: id_app',
+    },
   });
   return { view, changed };
 }

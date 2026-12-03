@@ -8,6 +8,15 @@ use coral_app_lib::{
 };
 
 fn main() {
+    // git runs this binary as `ssh`, through the link an action's trail puts first on its
+    // PATH, to log which key the real one offers. Before the askpass check: the relay's
+    // environment carries the askpass variables ssh is to be given.
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some((first, args)) = argv.split_first()
+        && coral_core::relay::invoked_as_ssh(first)
+    {
+        std::process::exit(coral_core::relay::run(args));
+    }
     // ssh runs this binary with the prompt as its one argument when it meets a host it has no
     // record of, and reads the reply on stdout.
     if let Some(prompt) = coral_core::hostkey::prompt_in(&std::env::args_os().collect::<Vec<_>>()) {
@@ -72,6 +81,10 @@ fn main() {
         coral_core::hostkey::configure(binary, session);
     } else {
         tracing::warn!("no askpass; ssh will refuse a host it has not connected to before");
+    }
+    match std::env::current_exe() {
+        Ok(binary) => coral_core::relay::configure(binary),
+        Err(e) => tracing::warn!(error = %e, "no ssh relay; the log will name the configured key"),
     }
 
     window();
@@ -267,6 +280,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync +
         signing::signing_keys,
         signing::signing_generate,
         ssh::ssh_read,
+        ssh::ssh_read_app,
         ssh::ssh_set_app,
         ssh::ssh_set_repo,
         ssh::ssh_keys,
@@ -275,6 +289,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync +
         ssh::ssh_generate,
         ssh::ssh_public_key,
         ssh::ssh_trust_host_key,
+        ssh::ssh_test,
         terminal::terminal_open,
         terminal::terminal_defaults,
         terminal::terminal_write,

@@ -71,6 +71,31 @@ describe('the commit signing pane', () => {
     );
   });
 
+  it('forgets a confirmation when another repository is opened', async () => {
+    const signing = new SigningState();
+    await signing.load('/work/one');
+    await signing.saveRepo(scopes().local);
+    expect(signing.done).not.toBeNull();
+    await signing.load('/work/one');
+    expect(signing.done, 'the same repository read again').not.toBeNull();
+    await signing.load('/work/two');
+    expect(signing.done, 'another repository').toBeNull();
+  });
+
+  it('does not show a save of another repository once that one is left', async () => {
+    const signing = new SigningState();
+    await signing.load('/work/one');
+    let finish: (v: unknown) => void = () => undefined;
+    invoke.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const saving = signing.saveRepo({ ...scopes().local, key: WORK });
+    await signing.load('/work/two');
+    finish(scopes({ local: { ...scopes().local, key: WORK } }));
+    await saving;
+    expect(signing.scopes?.local.key).toBeNull();
+    expect(signing.done).toBeNull();
+    expect(signing.busy).toBe(false);
+  });
+
   it('starts on this repository, because a key belongs to one', async () => {
     const { container } = pane();
     const on = [...container.querySelectorAll('.level button')].find((b) =>

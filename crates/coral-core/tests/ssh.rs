@@ -4,9 +4,10 @@ use coral_core::config::AppConfig;
 use coral_core::process::GitRunner;
 use coral_core::repo::RepoLocation;
 use coral_core::ssh::{
-    SshConfig, SshOverrides, command_for, default_directory, expanded, key_at, key_in_command,
-    keys_in,
+    InheritedSsh, KeyToTry, SshConfig, SshOverrides, SshVerdict, command_for, default_directory,
+    expanded, inherited, key_at, key_in_command, keys_in,
 };
+use coral_core::sshlog::SshOutcome;
 use coral_core::testutil::TestRepo;
 use std::path::Path;
 
@@ -76,6 +77,36 @@ fn the_key_is_read_back_out_of_a_command_whatever_the_quoting() {
     // A command the user wrote themselves that names no key is not an error, and not a key.
     assert_eq!(key_in_command("ssh -o StrictHostKeyChecking=no"), None);
     assert_eq!(key_in_command(""), None);
+}
+
+#[test]
+fn an_i_inside_a_path_is_not_the_flag() {
+    // Read back cut short, the pane showed another key, and saving the form again wrote it.
+    for key in [
+        "/home/me/.ssh/gitlab-infra",
+        "/home/jean-ives/.ssh/id_ed25519",
+    ] {
+        assert_eq!(
+            key_in_command(&command_for(key)).as_deref(),
+            Some(key),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        key_in_command("ssh -F /home/jean-ives/cfg -i /k/work").as_deref(),
+        Some("/k/work")
+    );
+    assert_eq!(
+        key_in_command("ssh -i/k/attached -o IdentitiesOnly=yes").as_deref(),
+        Some("/k/attached"),
+        "run on to the flag, as ssh allows"
+    );
+    assert_eq!(
+        key_in_command(r"ssh -i C:\Users\dev\.ssh\id_work").as_deref(),
+        Some(r"C:\Users\dev\.ssh\id_work"),
+        "a Windows path typed without quotes keeps its separators"
+    );
+    assert_eq!(key_in_command("/opt/jean-ives/bin/ssh -p 2222"), None);
 }
 
 /// A key under a path with an apostrophe still pins, and still reads back.
@@ -296,6 +327,38 @@ fn keys_live_in_the_home_folder_even_where_home_is_not_set() {
 }
 
 #[test]
+fn the_app_level_reads_where_there_is_no_repository() {
+    // What a clone starts on, and a clone has no repository yet to read it from.
+    let repo = fixture();
+    let app = tempfile::NamedTempFile::new().unwrap();
+    let at = AppConfig(Some(app.path()));
+    let nowhere = tempfile::tempdir().unwrap();
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let before = coral_core::ssh::app_level(&runner, nowhere.path(), at)
+            .await
+            .unwrap();
+        assert!(before.use_agent, "nothing set is the agent");
+        loc.set_ssh_global(
+            &runner,
+            at,
+            &SshConfig {
+                use_agent: false,
+                private_key: "/keys/app".to_owned(),
+                ..SshConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let after = coral_core::ssh::app_level(&runner, nowhere.path(), at)
+            .await
+            .unwrap();
+        assert_eq!(after.private_key, "/keys/app");
+        assert!(!after.use_agent);
+    });
+}
+
+#[test]
 fn a_repository_overrides_the_app_level_and_can_be_cleared_back_to_it() {
     let repo = fixture();
     let app = tempfile::NamedTempFile::new().unwrap();
@@ -332,6 +395,7 @@ fn a_repository_overrides_the_app_level_and_can_be_cleared_back_to_it() {
                 private_key: Some("/keys/this-repo".to_owned()),
                 public_key: Some("/keys/this-repo.pub".to_owned()),
                 credential_helper: None,
+                ..SshOverrides::default()
             },
         )
         .await
@@ -386,6 +450,151 @@ fn using_the_agent_says_nothing_rather_than_saying_something_empty() {
 }
 
 #[test]
+fn one_repository_can_use_the_agent_where_every_other_is_pinned() {
+    // Ticking "the agent" here used to clear the override, and the repository went on
+    // inheriting the app's key under a pane that said it used the agent.
+    let repo = fixture();
+    let app = tempfile::NamedTempFile::new().unwrap();
+    let at = AppConfig(Some(app.path()));
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.set_ssh_global(
+            &runner,
+            at,
+            &SshConfig {
+                private_key: "/keys/app".to_owned(),
+                ..SshConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        loc.set_ssh_local(
+            &runner,
+            &SshOverrides {
+                use_agent: true,
+                ..SshOverrides::default()
+            },
+        )
+        .await
+        .unwrap();
+        let scopes = loc.ssh_scopes(&runner, at).await.unwrap();
+        assert!(scopes.effective.use_agent, "{:?}", scopes.effective);
+        assert_eq!(scopes.effective.private_key, "");
+        assert!(scopes.local.use_agent, "read back as the agent, here");
+        assert_eq!(scopes.local.private_key, None);
+        assert!(!scopes.local.is_empty(), "an override, not inheriting");
+        assert_eq!(
+            scopes.global.private_key, "/keys/app",
+            "every other repository"
+        );
+
+        // And clearing it inherits the pin again.
+        loc.set_ssh_local(&runner, &SshOverrides::default())
+            .await
+            .unwrap();
+        let scopes = loc.ssh_scopes(&runner, at).await.unwrap();
+        assert_eq!(scopes.effective.private_key, "/keys/app");
+        assert!(scopes.local.is_empty());
+    });
+
+    let listed = repo.git(["config", "--local", "--list"]);
+    assert!(
+        !listed.contains("core.sshcommand"),
+        "cleared, not blank: {listed}"
+    );
+}
+
+#[test]
+fn the_agent_wins_over_a_key_named_beside_it() {
+    let repo = fixture();
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.set_ssh_local(
+            &runner,
+            &SshOverrides {
+                use_agent: true,
+                private_key: Some("/keys/ignored".to_owned()),
+                ..SshOverrides::default()
+            },
+        )
+        .await
+        .unwrap();
+    });
+    let configured = repo.git(["config", "--local", "--get", "core.sshCommand"]);
+    assert_eq!(configured.trim(), "ssh");
+}
+
+#[test]
+fn a_profile_saved_before_the_agent_choice_still_reads() {
+    // profiles.json written by 1.9.4 has no `useAgent`.
+    let old: SshOverrides = serde_json::from_str(
+        r#"{"privateKey":"/keys/work","publicKey":null,"credentialHelper":null}"#,
+    )
+    .unwrap();
+    assert_eq!(old.private_key.as_deref(), Some("/keys/work"));
+    assert!(!old.use_agent);
+}
+
+#[test]
+fn an_ssh_command_coral_was_started_with_is_reported() {
+    // git reads `GIT_SSH_COMMAND` before either level, and `GIT_SSH` after both.
+    assert_eq!(inherited(None, None), None);
+    assert_eq!(
+        inherited(
+            Some("ssh -i /keys/env".into()),
+            Some("/usr/bin/plink".into())
+        ),
+        Some(InheritedSsh::Command {
+            command: "ssh -i /keys/env".to_owned()
+        }),
+        "the command wins over the program, as it does in git"
+    );
+    assert_eq!(
+        inherited(None, Some("/usr/bin/plink".into())),
+        Some(InheritedSsh::Program {
+            program: "/usr/bin/plink".to_owned()
+        })
+    );
+}
+
+#[test]
+fn what_git_runs_follows_git_s_own_order() {
+    use coral_core::ssh::SshScopes;
+    let pinned = SshScopes {
+        effective: SshConfig {
+            command: command_for("/keys/app"),
+            ..SshConfig::default()
+        },
+        ..SshScopes::default()
+    };
+    assert_eq!(pinned.runs(), command_for("/keys/app"));
+    let overridden = SshScopes {
+        inherited: Some(InheritedSsh::Command {
+            command: "ssh -i /keys/env".to_owned(),
+        }),
+        ..pinned.clone()
+    };
+    assert_eq!(overridden.runs(), "ssh -i /keys/env");
+    let program_under_a_pin = SshScopes {
+        inherited: Some(InheritedSsh::Program {
+            program: "/usr/bin/plink".to_owned(),
+        }),
+        ..pinned
+    };
+    assert_eq!(program_under_a_pin.runs(), command_for("/keys/app"));
+    let program_alone = SshScopes {
+        inherited: Some(InheritedSsh::Program {
+            program: "/usr/bin/plink".to_owned(),
+        }),
+        ..SshScopes::default()
+    };
+    assert_eq!(program_alone.runs(), "/usr/bin/plink");
+    assert_eq!(SshScopes::default().runs(), "ssh");
+}
+
+#[test]
 fn the_settings_are_written_where_git_itself_reads_them() {
     // Not a private store: the point of using git's own configuration is that the command line
     // beside Coral behaves the same way.
@@ -400,6 +609,7 @@ fn the_settings_are_written_where_git_itself_reads_them() {
                 private_key: Some("/keys/only-here".to_owned()),
                 public_key: None,
                 credential_helper: None,
+                ..SshOverrides::default()
             },
         )
         .await
@@ -534,4 +744,219 @@ fn the_agent_default_leaves_the_user_config_entirely_alone() {
         .unwrap();
     let resolved = String::from_utf8_lossy(&out.stdout);
     assert!(resolved.contains("user git"), "{resolved}");
+}
+
+/// A stand-in for ssh, named `ssh` so the test logs through it: it writes one of the logs
+/// captured from a real sshd to the file `-E` names, then serves the repository on this
+/// machine, or fails the way that server did.
+#[cfg(unix)]
+fn fake_ssh(dir: &Path, log: &str, fails: Option<&str>) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fixture = format!(
+        "{}/tests/fixtures/sshlog/{log}.log",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let ending = match fails {
+        Some(said) => format!("echo '{said}' >&2; exit 128"),
+        None => "exec sh -c \"$*\"".to_owned(),
+    };
+    let script = format!(
+        "#!/bin/sh\nlog=\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    -E) log=$2; shift 2 ;;\n    \
+         -o|-p|-i|-F|-l) shift 2 ;;\n    -*) shift ;;\n    *) break ;;\n  esac\ndone\nshift\n\
+         [ -n \"$log\" ] && cat '{fixture}' >> \"$log\"\n{ending}\n"
+    );
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let ssh = bin.join("ssh");
+    std::fs::write(&ssh, script).unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ssh.display().to_string()
+}
+
+/// A repository whose `origin` is a bare one on this machine, reached by an ssh URL.
+fn served() -> (TestRepo, tempfile::TempDir) {
+    let repo = fixture();
+    let bare = tempfile::tempdir().unwrap();
+    let at = bare.path().join("project.git");
+    repo.git(["clone", "-q", "--bare", ".", at.to_str().unwrap()]);
+    repo.git([
+        "remote",
+        "add",
+        "origin",
+        &format!("ssh://git@example.invalid{}", at.display()),
+    ]);
+    (repo, bare)
+}
+
+async fn origin(loc: &RepoLocation, runner: &GitRunner) -> coral_core::remote::Remote {
+    loc.remotes(runner)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.name == "origin")
+        .unwrap()
+}
+
+/// Whether git would run an ssh named in this process's environment over any configuration.
+///
+/// The tests that try the key "as configured" stand aside then: that would be the developer's
+/// own command, and their own keys, which no test is to use.
+fn ssh_from_the_environment() -> bool {
+    let set = ["GIT_SSH_COMMAND", "GIT_SSH"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some());
+    if set {
+        eprintln!("skipped: GIT_SSH_COMMAND or GIT_SSH is set, and would be what is tried");
+    }
+    set
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_that_reads_the_repository_says_so_and_which_key_it_was() {
+    if ssh_from_the_environment() {
+        return;
+    }
+    let (repo, bare) = served();
+    let fake = fake_ssh(bare.path(), "pinned", None);
+    repo.git(["config", "core.sshCommand", &fake]);
+    let (runner, loc) = located(&repo).await;
+    let remote = origin(&loc, &runner).await;
+    let scopes = loc.ssh_scopes(&runner, AppConfig::default()).await.unwrap();
+    assert_eq!(scopes.remotes, ["origin"]);
+
+    let test = loc
+        .test_ssh(&runner, &remote, &KeyToTry::AsConfigured)
+        .await
+        .unwrap();
+    assert_eq!(
+        test.command, fake,
+        "what was configured, before Coral asked it to log"
+    );
+    assert_eq!(
+        test.verdict,
+        SshVerdict::Reads {
+            head: Some("main".to_owned())
+        }
+    );
+    assert_eq!(test.connections.len(), 1);
+    let SshOutcome::SignedIn { key } = &test.connections[0].outcome else {
+        panic!("{:?}", test.connections)
+    };
+    assert_eq!(key.name, "/FIX/keys/bob");
+    assert_eq!(test.detail, "");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_in_as_an_account_that_cannot_read_it_is_the_wrong_key() {
+    if ssh_from_the_environment() {
+        return;
+    }
+    let (repo, bare) = served();
+    let fake = fake_ssh(
+        bare.path(),
+        "pinned-wrong",
+        Some("ERROR: The project you were looking for could not be found."),
+    );
+    repo.git(["config", "core.sshCommand", &fake]);
+    let (runner, loc) = located(&repo).await;
+    let remote = origin(&loc, &runner).await;
+
+    let test = loc
+        .test_ssh(&runner, &remote, &KeyToTry::AsConfigured)
+        .await
+        .unwrap();
+    assert_eq!(test.verdict, SshVerdict::CannotRead);
+    assert!(
+        test.detail.contains("could not be found"),
+        "{}",
+        test.detail
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_the_server_refuses_is_refused() {
+    if ssh_from_the_environment() {
+        return;
+    }
+    let (repo, bare) = served();
+    let fake = fake_ssh(
+        bare.path(),
+        "refused",
+        Some("git@example.invalid: Permission denied (publickey)."),
+    );
+    repo.git(["config", "core.sshCommand", &fake]);
+    let (runner, loc) = located(&repo).await;
+    let remote = origin(&loc, &runner).await;
+
+    let test = loc
+        .test_ssh(&runner, &remote, &KeyToTry::AsConfigured)
+        .await
+        .unwrap();
+    assert_eq!(test.verdict, SshVerdict::Refused);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_that_is_not_reached_over_ssh_has_no_key_to_try() {
+    let repo = fixture();
+    let elsewhere = tempfile::tempdir().unwrap();
+    repo.git([
+        "remote",
+        "add",
+        "origin",
+        elsewhere.path().to_str().unwrap(),
+    ]);
+    let (runner, loc) = located(&repo).await;
+    let remote = origin(&loc, &runner).await;
+    let test = loc
+        .test_ssh(&runner, &remote, &KeyToTry::Agent)
+        .await
+        .unwrap();
+    assert_eq!(test.verdict, SshVerdict::NotSsh);
+    assert_eq!(test.connections, Vec::new());
+    let scopes = loc.ssh_scopes(&runner, AppConfig::default()).await.unwrap();
+    assert_eq!(
+        scopes.remotes,
+        Vec::<String>::new(),
+        "nothing here to try a key on"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_tried_against_a_host_that_does_not_answer_never_gets_to_offer_it() {
+    // The system's own ssh, pinned to a key that does not exist and nothing of the user's,
+    // against a port on loopback that refuses: no server and no network.
+    let has_ssh = std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("ssh").is_file()));
+    if !has_ssh {
+        return;
+    }
+    let repo = fixture();
+    repo.git([
+        "remote",
+        "add",
+        "origin",
+        "ssh://git@127.0.0.1:1/project.git",
+    ]);
+    let (runner, loc) = located(&repo).await;
+    let remote = origin(&loc, &runner).await;
+    let test = loc
+        .test_ssh(
+            &runner,
+            &remote,
+            &KeyToTry::Key {
+                path: "/nonexistent/key".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(test.verdict, SshVerdict::NoConnection);
+    assert!(
+        test.command.contains("/nonexistent/key"),
+        "{}",
+        test.command
+    );
+    assert_eq!(test.connections.len(), 1);
 }

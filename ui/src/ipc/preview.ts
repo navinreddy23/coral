@@ -311,7 +311,7 @@ const FIXTURES: Record<string, unknown> = {
         colour: 'lane1',
         settings: {
           user: { name: 'Ada Lovelace', email: 'ada@example.invalid' },
-          ssh: { privateKey: null, publicKey: null, credentialHelper: null },
+          ssh: { privateKey: null, useAgent: false, publicKey: null, credentialHelper: null },
           signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
         },
       },
@@ -321,7 +321,12 @@ const FIXTURES: Record<string, unknown> = {
         colour: 'lane3',
         settings: {
           user: { name: 'A. Lovelace', email: 'a.lovelace@analytical.invalid' },
-          ssh: { privateKey: '/home/dev/.ssh/id_work', publicKey: null, credentialHelper: null },
+          ssh: {
+            privateKey: '/home/dev/.ssh/id_work',
+            useAgent: false,
+            publicKey: null,
+            credentialHelper: null,
+          },
           signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
         },
       },
@@ -350,10 +355,55 @@ const FIXTURES: Record<string, unknown> = {
     },
     local: {
       privateKey: '/home/dev/.ssh/id_ed25519',
+      useAgent: false,
       publicKey: '/home/dev/.ssh/id_ed25519.pub',
       credentialHelper: null,
     },
+    inherited: null,
+    remotes: ['origin'],
   },
+  ssh_read_app: {
+    useAgent: true,
+    privateKey: '',
+    publicKey: '',
+    command: '',
+    credentialHelper: '',
+  },
+  ssh_test: [
+    {
+      remote: 'origin',
+      url: 'git@github.com:coral-dev/coral.git',
+      command: "ssh -F none -i '/home/dev/.ssh/id_ed25519' -o IdentitiesOnly=yes",
+      connections: [
+        {
+          host: 'github.com',
+          port: 22,
+          user: 'git',
+          command: "git-upload-pack 'coral-dev/coral.git'",
+          jumpTo: null,
+          offered: [
+            {
+              name: '/home/dev/.ssh/id_ed25519',
+              kind: 'ED25519',
+              fingerprint: 'SHA256:PreviewKeyNotARealFingerprint0000000000000',
+              agent: false,
+            },
+          ],
+          outcome: {
+            kind: 'signedIn',
+            key: {
+              name: '/home/dev/.ssh/id_ed25519',
+              kind: 'ED25519',
+              fingerprint: 'SHA256:PreviewKeyNotARealFingerprint0000000000000',
+              agent: false,
+            },
+          },
+        },
+      ],
+      verdict: { kind: 'reads', head: 'main' },
+      detail: '',
+    },
+  ],
   terminal_defaults: { shell: '/bin/zsh', login: false },
   ssh_keys: [
     {

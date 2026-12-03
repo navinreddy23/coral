@@ -187,6 +187,7 @@
   import Shortcuts from './Shortcuts.svelte';
   import TabBar from './TabBar.svelte';
   import Toolbar from './Toolbar.svelte';
+  import { everyRepository } from './sshchoice';
   import type {
     CommitMeta,
     RepoInfo,
@@ -660,7 +661,8 @@
   const tools = new ToolsState();
   const openRequests = new RequestsState();
   const assist = new AssistState();
-  const ssh = new SshState();
+  // Asks, as a fetch does, when a key test meets a host ssh has not seen.
+  const ssh = new SshState(trustHost);
   const toasts = new ToastsState();
   const updates = new UpdateState();
   const autoFetch = new AutoFetchState();
@@ -5741,6 +5743,7 @@
       // The clone form offers a key, and the keys are on this machine rather than in any
       // repository, so there may be none open to have read them already.
       void ssh.loadKeys();
+      void ssh.loadApp();
     }
   });
 
@@ -6109,6 +6112,7 @@
     // The keys are on this machine rather than in the repository, so nothing has read them
     // unless a settings pane has been opened.
     void ssh.loadKeys();
+    void ssh.loadApp();
     await refreshSubmodule();
   }
 
@@ -6518,6 +6522,7 @@
       onOpenRequest={(url) => void openInBrowser(url)}
       sshKeys={ssh.keys}
       defaultSshKey={profiles.current.settings.ssh.privateKey ?? ''}
+      unsetSshKey={everyRepository(ssh.app)}
       onChooseSshKey={() => ssh.chooseFile()}
       onOpen={(path, notes) => void openFromStart(path, notes)}
       onPickDirectory={pickDirectory}
@@ -6626,6 +6631,7 @@
         revision={submoduleAt}
         ssh={submoduleKey}
         sshKeys={ssh.keys}
+        everyRepository={everyRepository(ssh.app)}
         focusKey={submoduleOnKey}
         busy={actions.busy}
         error={failure}

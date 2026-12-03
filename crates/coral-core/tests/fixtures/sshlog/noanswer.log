@@ -1,0 +1,4 @@
+debug1: OpenSSH_10.2p1 Ubuntu-2ubuntu3.8, OpenSSL 3.5.5 27 Jan 2026
+debug1: Connecting to 127.0.0.1 [127.0.0.1] port 1.
+debug1: connect to address 127.0.0.1 port 1: Connection refused
+ssh: connect to host 127.0.0.1 port 1: Connection refused

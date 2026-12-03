@@ -344,9 +344,19 @@ export type Identity = { name: string | null, email: string | null, };
 export type IdentityScopes = { effective: Identity, global: Identity, local: Identity, };
 
 /**
+ * An ssh command in the environment Coral was started with, which git reads beside its config.
+ */
+export type InheritedSsh = { "variable": "GIT_SSH_COMMAND", command: string, } | { "variable": "GIT_SSH", program: string, };
+
+/**
  * One verdict on one commit, as `BISECT_LOG` records it.
  */
 export type Judged = { oid: string, verdict: Verdict, };
+
+/**
+ * The key to try against a repository's ssh remotes.
+ */
+export type KeyToTry = { "kind": "asConfigured" } | { "kind": "agent" } | { "kind": "key", path: string, };
 
 /**
  * A file locked on the LFS server.
@@ -392,6 +402,27 @@ export type Misspelling = { word: string, start: number, end: number, };
  * there is nothing here to compute with.
  */
 export type ModeChange = { old: string, new: string, };
+
+/**
+ * One key as ssh names it.
+ */
+export type OfferedKey = { 
+/**
+ * The file ssh read it from, or the comment the agent holds it under.
+ */
+name: string, 
+/**
+ * `ED25519`, `RSA`, `ECDSA`…, empty for a file ssh tried without its public half.
+ */
+kind: string, 
+/**
+ * `SHA256:…`, empty for the same reason.
+ */
+fingerprint: string, 
+/**
+ * Held by the agent rather than read from a file.
+ */
+agent: boolean, };
 
 /**
  * The result of an operation that may stop for conflicts.
@@ -717,6 +748,27 @@ command: string,
 credentialHelper: string, };
 
 /**
+ * One ssh connection, from its own log.
+ */
+export type SshConnection = { 
+/**
+ * The host as ssh connected to it, after any alias was resolved.
+ */
+host: string, port: number | null, user: string | null, 
+/**
+ * What the connection was for: `git-upload-pack '/group/project.git'`.
+ */
+command: string | null, 
+/**
+ * Where it forwarded to, when it was the ssh a `ProxyJump` started on the way.
+ */
+jumpTo: string | null, 
+/**
+ * Every key put to the server, in the order ssh offered them.
+ */
+offered: Array<OfferedKey>, outcome: SshOutcome, };
+
+/**
  * One private key on disk, found in `~/.ssh` or chosen from anywhere.
  */
 export type SshKey = { 
@@ -742,18 +794,51 @@ kind: string,
 tooOpen: boolean, };
 
 /**
+ * How one connection ended, as far as keys are concerned.
+ */
+export type SshOutcome = { "kind": "signedIn", key: OfferedKey, } | { "kind": "signedInWithout", method: string, } | { "kind": "refused" } | { "kind": "couldNotSign", key: OfferedKey, } | { "kind": "reused" } | { "kind": "noAnswer", reason: string | null, };
+
+/**
  * What this repository sets for itself. `None` means it inherits.
  */
 export type SshOverrides = { 
 /**
  * The private key to use here. Setting it writes `core.sshCommand`.
  */
-privateKey: string | null, publicKey: string | null, credentialHelper: string | null, };
+privateKey: string | null, 
+/**
+ * The agent chooses here, even where every other repository is pinned to a key: a plain
+ * `ssh` written over the pin. Wins over a key named beside it. Absent from profiles saved
+ * before it existed, which meant no.
+ */
+useAgent: boolean, publicKey: string | null, credentialHelper: string | null, };
 
 /**
  * Ssh as it stands for one repository: what will happen, what it inherits, what it sets.
  */
-export type SshScopes = { effective: SshConfig, global: SshConfig, local: SshOverrides, };
+export type SshScopes = { effective: SshConfig, global: SshConfig, local: SshOverrides, inherited: InheritedSsh | null, 
+/**
+ * The remotes git reaches over ssh here: the ones a key can be tried against.
+ */
+remotes: Array<string>, };
+
+/**
+ * One remote, tried.
+ */
+export type SshTest = { remote: string, url: string, 
+/**
+ * What git was told to run, before Coral asked it to log.
+ */
+command: string, connections: Array<SshConnection>, verdict: SshVerdict, 
+/**
+ * git's own account of a failure; empty when it read the repository.
+ */
+detail: string, };
+
+/**
+ * How trying a key against one remote ended.
+ */
+export type SshVerdict = { "kind": "reads", head: string | null, } | { "kind": "cannotRead" } | { "kind": "refused" } | { "kind": "couldNotSign" } | { "kind": "noConnection" } | { "kind": "failed" } | { "kind": "notSsh" };
 
 /**
  * One entry on the stash stack.
@@ -865,9 +950,14 @@ export type SubmoduleSsh = {
  */
 key: string | null, 
 /**
- * The superproject's own key, empty when that is the agent.
+ * What it is reached with when it has no key of its own.
  */
-inherited: string, };
+inherited: SuperprojectSsh, };
+
+/**
+ * What a repository sets for itself, which its submodules are handed.
+ */
+export type SuperprojectSsh = { "kind": "key", path: string, } | { "kind": "command", command: string, } | { "kind": "appLevel" };
 
 /**
  * The words a bisection calls its two sides.

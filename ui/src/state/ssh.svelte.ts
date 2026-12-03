@@ -6,10 +6,13 @@ import {
   sshKeys,
   sshPublicKey,
   sshRead,
+  sshReadApp,
   sshSetApp,
   sshSetRepo,
+  sshTest,
 } from '../ipc/commands';
-import type { SshConfig, SshKey, SshOverrides, SshScopes } from '../ipc/types';
+import type { KeyToTry, SshConfig, SshKey, SshOverrides, SshScopes, SshTest } from '../ipc/types';
+import { neverTrust, retryAfterTrust, type AskTrust } from './hosttrust';
 import { messageOf } from '../ipc/error';
 import { front } from './front';
 
@@ -54,8 +57,22 @@ export class SshState {
   error = $state<string | null>(null);
   /** What the last successful action did, so the screen can confirm it. */
   done = $state<string | null>(null);
+  /** The app level, which a clone or a repository made under a profile starts on. */
+  app = $state<SshConfig | null>(null);
+
+  /** The last test's result, a remote each; null until one has run. */
+  tested = $state<SshTest[] | null>(null);
+  /** The key that result is for. */
+  testedWith = $state<KeyToTry | null>(null);
+  testing = $state(false);
 
   #path = '';
+  #askTrust: AskTrust;
+
+  /** `askTrust` is put to the user when a test meets a host ssh has not seen. */
+  constructor(askTrust: AskTrust = neverTrust) {
+    this.#askTrust = askTrust;
+  }
 
   /** What git will actually do here. */
   effective = $derived<SshConfig | null>(this.scopes?.effective ?? null);
@@ -66,6 +83,7 @@ export class SshState {
     if (!local) return true;
     return (
       local.privateKey === null &&
+      !local.useAgent &&
       local.publicKey === null &&
       local.credentialHelper === null
     );
@@ -73,6 +91,16 @@ export class SshState {
 
   async load(path: string): Promise<void> {
     if (!front.admits(path)) return;
+    // A result says what a key did against one repository's remotes, and no other's; a
+    // confirmation is of something done to one repository.
+    if (path !== this.#path) {
+      this.tested = null;
+      this.testedWith = null;
+      this.done = null;
+      // Waiting on another repository's test or save, which keeps nothing here waiting.
+      this.testing = false;
+      this.busy = false;
+    }
     this.#path = path;
     this.error = null;
     const current = () => this.#path === path && front.admits(path);
@@ -80,6 +108,7 @@ export class SshState {
       const scopes = await sshRead(path);
       if (!current()) return;
       this.scopes = scopes;
+      this.app = scopes.global;
     } catch (e) {
       if (!current()) return;
       this.error = messageOf(e);
@@ -93,6 +122,49 @@ export class SshState {
     this.scopes = null;
     this.error = null;
     this.done = null;
+    this.tested = null;
+    this.testedWith = null;
+    this.testing = false;
+  }
+
+  /**
+   * Tries `key` against every remote of the open repository, without saving anything.
+   *
+   * A host ssh has not seen is asked about, as a fetch asks, and the test runs again once it
+   * is trusted.
+   */
+  async test(key: KeyToTry): Promise<void> {
+    const path = this.#path;
+    if (path === '' || !front.admits(path)) return;
+    const current = () => this.#path === path && front.admits(path);
+    this.testing = true;
+    this.error = null;
+    this.tested = null;
+    try {
+      let got: SshTest[];
+      try {
+        got = await sshTest(path, null, key);
+      } catch (e) {
+        got = await retryAfterTrust(e, () => sshTest(path, null, key), this.#askTrust);
+      }
+      if (current()) {
+        this.tested = got;
+        this.testedWith = key;
+      }
+    } catch (e) {
+      if (current()) this.error = messageOf(e);
+    } finally {
+      if (current()) this.testing = false;
+    }
+  }
+
+  /** The app level, for a form that has no repository to read it through. */
+  async loadApp(): Promise<void> {
+    try {
+      this.app = await sshReadApp();
+    } catch {
+      // Unread, the forms say "what every repository uses" without naming it.
+    }
   }
 
   /**
@@ -177,7 +249,12 @@ export class SshState {
 
   /** Clears every override, so the repository follows the app level again. */
   async inherit(): Promise<void> {
-    await this.saveRepo({ privateKey: null, publicKey: null, credentialHelper: null });
+    await this.saveRepo({
+      privateKey: null,
+      useAgent: false,
+      publicKey: null,
+      credentialHelper: null,
+    });
   }
 
   /** Creates a key pair and lists it. Does not select it: that is a separate decision. */
@@ -208,17 +285,26 @@ export class SshState {
     }
   }
 
+  /**
+   * Saves, and shows what came back only while the repository it was saved for is still the
+   * one open: another's settings shown here would be saved into this one with the next Save.
+   */
   async #run(action: () => Promise<SshScopes>, said: string): Promise<void> {
+    const path = this.#path;
+    const current = () => this.#path === path && front.admits(path);
     this.busy = true;
     this.error = null;
     this.done = null;
     try {
-      this.scopes = await action();
+      const scopes = await action();
+      this.app = scopes.global;
+      if (!current()) return;
+      this.scopes = scopes;
       this.done = said;
     } catch (e) {
-      this.error = messageOf(e);
+      if (current()) this.error = messageOf(e);
     } finally {
-      this.busy = false;
+      if (current()) this.busy = false;
     }
   }
 }

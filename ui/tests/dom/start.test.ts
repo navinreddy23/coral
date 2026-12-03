@@ -71,6 +71,7 @@ async function page(
       onClose: null,
       sshKeys: KEYS,
       defaultSshKey,
+      unsetSshKey: 'What every repository uses: id_app',
       onChooseSshKey: chooseKey,
       onConfirm: async () => true,
     },
@@ -367,6 +368,22 @@ describe('choosing which ssh key clones', () => {
 
     await fireEvent.input(url, { target: { value: 'ssh://git@host:2222/team/thing.git' } });
     expect(view.container.querySelector('.sshkey'), 'and for an ssh URL').not.toBeNull();
+  });
+
+  it('names what a clone with no key chosen is reached with', async () => {
+    // Seen in the window: "Whatever the agent offers" over a key every repository is pinned
+    // to, and the clone offered that key, which could not read the repository.
+    const { view } = await page();
+    await fireEvent.click(view.getByText('Clone'));
+    await fireEvent.input(view.getByPlaceholderText('https://host/team/thing.git'), {
+      target: { value: 'git@host:team/thing.git' },
+    });
+    await waitFor(() => {
+      if (!view.container.querySelector('.sshkey')) throw new Error('no key row yet');
+    });
+    const picker = view.container.querySelector('.sshkey select') as HTMLSelectElement;
+    expect(picker.value).toBe('');
+    expect(picker.options[0]?.textContent).toBe('What every repository uses: id_app');
   });
 
   it('sends the chosen key, and the agent when none is chosen', async () => {
@@ -672,6 +689,7 @@ describe('the open requests across the tabs', () => {
         onClose: null,
         sshKeys: KEYS,
         defaultSshKey: '',
+        unsetSshKey: 'What every repository uses',
         onChooseSshKey: async () => null,
         onConfirm: async () => true,
       },

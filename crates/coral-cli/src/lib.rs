@@ -216,6 +216,17 @@ pub enum Command {
         /// The URL for add and set-url, or the new name for rename.
         value: Option<String>,
     },
+    /// Try an ssh key against a remote, or every remote, without saving it: which keys ssh
+    /// offered, which one signed in, and whether that account can read the repository.
+    SshTest {
+        remote: Option<String>,
+        /// The private key to try. Without it, or `--agent`, what is configured here.
+        #[arg(long, value_name = "PATH", conflicts_with = "agent")]
+        key: Option<String>,
+        /// Whatever the ssh agent and `~/.ssh/config` offer.
+        #[arg(long)]
+        agent: bool,
+    },
     /// Fetch from a remote, or from all of them.
     Fetch {
         remote: Option<String>,
@@ -720,6 +731,9 @@ pub async fn run(argv: Vec<OsString>) -> output::Rendered {
     ) {
         coral_core::hostkey::configure(binary, session);
     }
+    if let Ok(binary) = std::env::current_exe() {
+        coral_core::relay::configure(binary);
+    }
     for (host, fingerprint) in &cli.trust_host_key {
         coral_core::hostkey::trust(host, fingerprint.clone());
     }
@@ -1091,6 +1105,15 @@ async fn dispatch_remote(command: Command, repo: &std::path::Path) -> output::Re
         Command::Pull { remote, mode } => {
             output::render_op(&commands::remote::pull(repo, remote, mode).await)
         }
+        Command::SshTest { remote, key, agent } => {
+            use coral_core::ssh::KeyToTry;
+            let key = match (key, agent) {
+                (Some(path), _) => KeyToTry::Key { path },
+                (None, true) => KeyToTry::Agent,
+                (None, false) => KeyToTry::AsConfigured,
+            };
+            output::render(&commands::remote::ssh_test(repo, remote, key).await)
+        }
         // Every other variant is handled before reaching here.
         _ => unreachable!("non-remote command routed to the remote dispatcher"),
     }
@@ -1259,6 +1282,7 @@ async fn dispatch_tree(command: Command, repo: &std::path::Path) -> output::Rend
         } => output::render(&discard(repo, paths, hunk, file, lines).await),
         Command::Remotes
         | Command::Remote { .. }
+        | Command::SshTest { .. }
         | Command::Fetch { .. }
         | Command::Push { .. }
         | Command::Pull { .. } => dispatch_remote(command, repo).await,

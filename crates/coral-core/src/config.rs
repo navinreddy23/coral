@@ -68,6 +68,30 @@ pub(crate) fn truthy(value: &str) -> bool {
     )
 }
 
+/// Reads one key as git run in `dir` sees it, or `None` when it is not set at that level.
+///
+/// `dir` need not be a repository for the app level, which `--global` reads alone.
+pub(crate) async fn get_in(
+    runner: &GitRunner,
+    dir: &Path,
+    scope: Scope<'_>,
+    key: &str,
+) -> Result<Option<String>, CoralError> {
+    let mut cmd = GitCommand::read("config", dir)
+        .arg("config")
+        .args(scope.flags());
+    for (name, value) in scope.env().into_iter().flatten() {
+        cmd = cmd.env(name, value);
+    }
+    match runner.output(cmd.args(["--get", key])).await {
+        Ok(out) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())),
+        // 1 is "no such key". 128 is a missing file, which a global config that has never
+        // been written is; neither is a failure.
+        Err(CoralError::GitExit { code: 1 | 128, .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 impl RepoLocation {
     /// Reads one key, or `None` when it is not set at that level.
     pub(crate) async fn config_get(
@@ -76,19 +100,7 @@ impl RepoLocation {
         scope: Scope<'_>,
         key: &str,
     ) -> Result<Option<String>, CoralError> {
-        let mut cmd = GitCommand::read("config", self.display_path())
-            .arg("config")
-            .args(scope.flags());
-        for (name, value) in scope.env().into_iter().flatten() {
-            cmd = cmd.env(name, value);
-        }
-        match runner.output(cmd.args(["--get", key])).await {
-            Ok(out) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())),
-            // 1 is "no such key". 128 is a missing file, which a global config that has never
-            // been written is; neither is a failure.
-            Err(CoralError::GitExit { code: 1 | 128, .. }) => Ok(None),
-            Err(e) => Err(e),
-        }
+        get_in(runner, self.display_path(), scope, key).await
     }
 
     /// Writes one key, or unsets it when the value is `None`.

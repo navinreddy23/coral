@@ -3,6 +3,8 @@
   import { copyText } from './clipboard';
   import type { SshState } from '../state/ssh.svelte';
   import { baseName } from './path';
+  import { appLevelNamed, choiceOf, keyInForm, sameKey, type RepoChoice } from './sshchoice';
+  import { offers, passed, verdictText } from './sshtest';
 
   const { ssh, onCopied }: {
     ssh: SshState;
@@ -14,9 +16,12 @@
    * The form, seeded from whichever level is being edited.
    *
    * Held separately from the loaded settings so a half-typed path is not written on every
-   * keystroke, and so leaving the screen without saving changes nothing.
+   * keystroke, and so leaving the screen without saving changes nothing. The app level chooses
+   * between the agent and the key below (`useAgent`); the repository level has a third choice,
+   * whatever every repository uses (`choice`).
    */
   let useAgent = $state(true);
+  let choice = $state<RepoChoice>('inherit');
   let privateKey = $state('');
   let publicKey = $state('');
   let helper = $state('');
@@ -46,7 +51,7 @@
       helper = scopes.global.credentialHelper;
     } else {
       const local = scopes.local;
-      useAgent = local.privateKey === null || local.privateKey === '';
+      choice = choiceOf(local);
       privateKey = local.privateKey ?? '';
       publicKey = local.publicKey ?? '';
       helper = local.credentialHelper ?? '';
@@ -62,7 +67,11 @@
   async function checked(): Promise<boolean> {
     problem = null;
     const typed = privateKey.trim();
-    if (useAgent || typed === '') return true;
+    if (ssh.level === 'repo' && choice === 'key' && typed === '') {
+      problem = 'Choose the key this repository signs in with, or one of the other two.';
+      return false;
+    }
+    if (!keyNamed || typed === '') return true;
     const got = await ssh.adopt(typed);
     if ('error' in got) {
       problem = got.error;
@@ -101,7 +110,8 @@
     // An empty field at the repository level means "inherit", which is a different state from
     // an empty value; that difference is what lets an override be cleared.
     await ssh.saveRepo({
-      privateKey: useAgent ? null : privateKey.trim() || null,
+      privateKey: choice === 'key' ? privateKey.trim() : null,
+      useAgent: choice === 'agent',
       publicKey: publicKey.trim() || null,
       credentialHelper: helper.trim() || null,
     });
@@ -114,6 +124,7 @@
     privateKey = found.path;
     publicKey = found.publicPath ?? '';
     useAgent = false;
+    choice = 'key';
     problem = found.tooOpen ? refusedBySsh(found.path) : null;
   }
 
@@ -141,6 +152,22 @@
   }
 
   const effective = $derived(ssh.effective);
+  /** Whether the key field is the one in use at the level being edited. */
+  const keyNamed = $derived(ssh.level === 'app' ? !useAgent : choice === 'key');
+  /** What every repository uses, for the repository level's first choice to name. */
+  const inheritedSays = $derived(appLevelNamed(ssh.scopes?.global ?? null));
+  const toTry = $derived(
+    ssh.scopes ? keyInForm({ level: ssh.level, useAgent, choice, privateKey }, ssh.scopes.global) : null,
+  );
+  const sshRemotes = $derived(ssh.scopes?.remotes ?? []);
+  /** The last test's result, while the form still holds the key it tried. */
+  const results = $derived.by(() => {
+    const triedWith = ssh.testedWith;
+    if (ssh.tested === null || triedWith === null || toTry === null || !sameKey(triedWith, toTry)) {
+      return [];
+    }
+    return ssh.tested.filter((t) => t.verdict.kind !== 'notSsh');
+  });
 </script>
 
 <section class="pane">
@@ -175,15 +202,49 @@
     </p>
   {/if}
 
-  <label class="check">
-    <input type="checkbox" bind:checked={useAgent} />
-    Use the local ssh agent
-  </label>
+  {#if ssh.scopes?.inherited}
+    <!-- Above both levels in git's own order, so whatever is set below does nothing until it
+         goes: the reason a saved key can seem to be ignored. -->
+    <p class="warning" role="note">
+      {#if ssh.scopes.inherited.variable === 'GIT_SSH_COMMAND'}
+        Coral was started with <code>GIT_SSH_COMMAND</code> set to
+        <code>{ssh.scopes.inherited.command}</code>. git runs that instead of what either level
+        says, until Coral is started without it.
+      {:else}
+        Coral was started with <code>GIT_SSH</code> set to
+        <code>{ssh.scopes.inherited.program}</code>, which git runs wherever neither level names
+        a key.
+      {/if}
+    </p>
+  {/if}
+
+  {#if ssh.level === 'app'}
+    <label class="check">
+      <input type="checkbox" bind:checked={useAgent} />
+      Use the local ssh agent
+    </label>
+  {:else}
+    <fieldset class="choice">
+      <legend>This repository signs in with</legend>
+      <label class="check">
+        <input type="radio" name="ssh-choice" value="inherit" bind:group={choice} />
+        What every repository uses{inheritedSays === '' ? '' : `: ${inheritedSays}`}
+      </label>
+      <label class="check">
+        <input type="radio" name="ssh-choice" value="agent" bind:group={choice} />
+        The local ssh agent, whatever every repository uses
+      </label>
+      <label class="check">
+        <input type="radio" name="ssh-choice" value="key" bind:group={choice} />
+        The key below
+      </label>
+    </fieldset>
+  {/if}
   <p class="hint">
-    The agent offers whichever keys it holds. Turn this off to pin one key, which is what makes
-    a repository push as the right account when the agent holds more than one. A pinned key is
-    the only key: git is told to ignore <code>~/.ssh/config</code> here, since a key named there
-    for the same host would otherwise be offered first and authenticate as the other account.
+    The agent offers whichever keys it holds. Pinning one key is what makes a repository push
+    as the right account when the agent holds more than one. A pinned key is the only key: git
+    is told to ignore <code>~/.ssh/config</code> here, since a key named there for the same
+    host would otherwise be offered first and authenticate as the other account.
   </p>
 
   <label>
@@ -191,21 +252,72 @@
     <!-- The path on a line of its own: a key kept outside ~/.ssh has a long one, and it is the
          one thing on this screen that has to be read in full. -->
     <span class="row">
-      <input bind:value={privateKey} disabled={useAgent} spellcheck="false" placeholder="~/.ssh/id_ed25519" />
+      <input bind:value={privateKey} disabled={!keyNamed} spellcheck="false" placeholder="~/.ssh/id_ed25519" />
     </span>
     <span class="row">
       {#if ssh.keys.length > 0}
-        <select disabled={useAgent} onchange={(e) => choose(e.currentTarget.value)}>
+        <select disabled={!keyNamed} onchange={(e) => choose(e.currentTarget.value)}>
           <option value="">Choose…</option>
           {#each ssh.keys as key (key.path)}
             <option value={key.path}>{baseName(key.path)} · {key.kind}</option>
           {/each}
         </select>
       {/if}
-      <button disabled={useAgent} onclick={() => void browse()}>Browse…</button>
+      <button disabled={!keyNamed} onclick={() => void browse()}>Browse…</button>
     </span>
   </label>
   {#if problem !== null}<p class="error" role="alert">{problem}</p>{/if}
+
+  <div class="test">
+    <span class="row">
+      <button
+        disabled={ssh.testing || toTry === null || sshRemotes.length === 0}
+        onclick={() => {
+          if (toTry !== null) void ssh.test(toTry);
+        }}
+      >
+        {ssh.testing ? 'Testing…' : 'Test this key'}
+      </button>
+    </span>
+    <p class="hint">
+      {#if sshRemotes.length === 0}
+        No remote of this repository is reached over ssh, so there is nothing to try a key on.
+      {:else if toTry === null}
+        Choose a key to test.
+      {:else}
+        Signs in to {sshRemotes.join(', ')} with {toTry.kind === 'key'
+          ? baseName(toTry.path)
+          : 'the agent’s keys'} and reads it, as the form stands, without saving anything.
+      {/if}
+    </p>
+  </div>
+  {#if results.length > 0}
+    <ul class="results">
+      {#each results as result (result.remote)}
+        <li class:passed={passed(result.verdict)}>
+          <p class="verdict">
+            <span class="mark" aria-hidden="true">{passed(result.verdict) ? '✓' : '✗'}</span>
+            <strong>{result.remote}</strong>
+            {verdictText(result.verdict)}
+          </p>
+          {#if offers(result).length > 0}
+            <ol class="offered" aria-label="Keys ssh offered to {result.remote}, in order">
+              {#each offers(result) as offer, i (i)}
+                <li class:accepted={offer.accepted}>
+                  <span class="mono">{offer.name}</span>{offer.agent ? ' from the agent' : ''}
+                  {#if offer.detail !== ''}<span class="mono fingerprint">{offer.detail}</span>{/if}
+                  {#if offer.accepted}<span class="tag set">signed in</span>{/if}
+                </li>
+              {/each}
+            </ol>
+          {:else if result.connections.length > 0}
+            <p class="hint">ssh offered no key.</p>
+          {/if}
+          {#if result.detail !== ''}<pre class="detail">{result.detail}</pre>{/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
 
   <label>
     SSH public key
@@ -319,6 +431,37 @@
   input:focus, select:focus { border-color: var(--accent); }
   input:not([type='checkbox']):disabled { background: var(--bg-2); color: var(--fg-2); }
   .hint { margin: 0; font-size: var(--text-sm); color: var(--fg-2); max-width: 44em; line-height: 1.5; }
+  .warning {
+    margin: 0; padding: var(--space-2) var(--space-3); width: 100%; box-sizing: border-box;
+    border-radius: var(--radius-1); background: var(--bg-2); color: var(--fg-0);
+    box-shadow: inset 2px 0 0 var(--danger);
+  }
+  .choice {
+    display: flex; flex-direction: column; gap: var(--space-1);
+    margin: 0; padding: 0; border: 0;
+  }
+  .choice legend { padding: 0; margin-bottom: var(--space-1); font-size: var(--text-sm); color: var(--fg-2); }
+  .test { display: flex; flex-direction: column; gap: var(--space-1); width: 100%; max-width: 44em; }
+  .results {
+    list-style: none; margin: 0; padding: 0; width: 100%; max-width: 44em;
+    display: flex; flex-direction: column; gap: var(--space-2);
+  }
+  .results > li {
+    padding: var(--space-2) var(--space-3); border-radius: var(--radius-1);
+    background: var(--bg-1); box-shadow: inset 2px 0 0 var(--danger);
+  }
+  .results > li.passed { box-shadow: inset 2px 0 0 var(--ok); }
+  .verdict { margin: 0; }
+  .mark { display: inline-block; width: 1.2em; color: var(--danger); }
+  .passed .mark { color: var(--ok); }
+  .offered { margin: var(--space-1) 0 0; padding-left: 1.6em; font-size: var(--text-sm); color: var(--fg-1); }
+  .offered li.accepted { color: var(--fg-0); }
+  .mono { font-family: var(--font-mono); font-variant-ligatures: none; overflow-wrap: anywhere; }
+  .fingerprint { margin-left: var(--space-2); color: var(--fg-2); }
+  .detail {
+    margin: var(--space-1) 0 0; font-size: var(--text-xs); color: var(--fg-2);
+    white-space: pre-wrap; overflow-wrap: anywhere;
+  }
   .error { margin: 0; color: var(--danger); }
   .ok { margin: 0; color: var(--ok); }
 

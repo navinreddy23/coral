@@ -4,6 +4,12 @@ use std::process::ExitCode;
 #[tokio::main]
 async fn main() -> ExitCode {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    // Run as `ssh` through an action's trail; see the app's `main`.
+    if let Some((first, args)) = argv.split_first()
+        && coral_core::relay::invoked_as_ssh(first)
+    {
+        return ExitCode::from(u8::try_from(coral_core::relay::run(args)).unwrap_or(255));
+    }
     // ssh runs this binary with the prompt as its one argument, and reads the reply on stdout.
     if let Some(prompt) = coral_core::hostkey::prompt_in(&argv) {
         return askpass(&prompt);

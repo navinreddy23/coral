@@ -3,8 +3,11 @@ use std::path::Path;
 
 use coral_core::CoralError;
 use coral_core::process::GitRunner;
+use coral_core::relay::SshTrail;
 use coral_core::remote::{PullMode, PushOpts, PushResult, Remote};
 use coral_core::repo::RepoLocation;
+use coral_core::ssh::{KeyToTry, SshTest, SshVerdict};
+use coral_core::sshlog::SshConnection;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Mode {
@@ -53,6 +56,8 @@ pub struct Transfer {
     /// Phases git reported, in order, one entry per phase rather than per update.
     pub phases: Vec<String>,
     pub results: Vec<PushResult>,
+    /// What each ssh connection did: the keys it offered and the one that signed in.
+    pub ssh: Vec<SshConnection>,
 }
 
 impl crate::output::Human for Transfer {
@@ -60,6 +65,9 @@ impl crate::output::Human for Transfer {
         let mut s = self.what.clone();
         for p in &self.phases {
             let _ = write!(s, "\n  {p}");
+        }
+        for c in &self.ssh {
+            let _ = write!(s, "\n  {}", c.summary());
         }
         for r in &self.results {
             let _ = write!(
@@ -76,6 +84,36 @@ async fn open(path: &Path) -> Result<(GitRunner, RepoLocation), CoralError> {
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
     Ok((runner, loc))
+}
+
+/// As [`open`], with every ssh the runner's git starts logged to a trail of its own. Without
+/// one, which a full temporary directory leaves, the transfer runs unwatched.
+async fn trailed(path: &Path) -> Result<(GitRunner, RepoLocation, Option<SshTrail>), CoralError> {
+    let (runner, loc) = open(path).await?;
+    let trail = SshTrail::new().ok();
+    let runner = match &trail {
+        Some(trail) => runner.with_ssh_trail(trail),
+        None => runner,
+    };
+    Ok((runner, loc, trail))
+}
+
+fn connections(trail: Option<&SshTrail>) -> Vec<SshConnection> {
+    trail.map(SshTrail::connections).unwrap_or_default()
+}
+
+/// The transfer's result, with each ssh connection said on stderr first when it failed: that
+/// is when which key was offered matters most, and the error has no room for it.
+fn said_if_failed<T>(
+    result: Result<T, CoralError>,
+    trail: Option<&SshTrail>,
+) -> Result<T, CoralError> {
+    if result.is_err() {
+        for c in connections(trail) {
+            eprintln!("{}", c.summary());
+        }
+    }
+    result
 }
 
 /// Collects one summary line per completed phase, rather than one per progress update.
@@ -147,14 +185,17 @@ pub async fn fetch(
     remote: Option<String>,
     prune: bool,
 ) -> Result<Transfer, CoralError> {
-    let (runner, loc) = open(path).await?;
+    let (runner, loc, trail) = trailed(path).await?;
     let mut phases = Phases::default();
-    loc.fetch(&runner, remote.as_deref(), prune, |p| phases.record(&p))
-        .await?;
+    let fetched = loc
+        .fetch(&runner, remote.as_deref(), prune, |p| phases.record(&p))
+        .await;
+    said_if_failed(fetched, trail.as_ref())?;
     Ok(Transfer {
         what: format!("fetched {}", remote.as_deref().unwrap_or("all remotes")),
         phases: phases.0,
         results: Vec::new(),
+        ssh: connections(trail.as_ref()),
     })
 }
 
@@ -167,10 +208,12 @@ pub async fn deepen(
     remote: Option<String>,
     how: coral_core::remote::Deepen,
 ) -> Result<Transfer, CoralError> {
-    let (runner, loc) = open(path).await?;
+    let (runner, loc, trail) = trailed(path).await?;
     let mut phases = Phases::default();
-    loc.deepen(&runner, remote.as_deref(), how, |p| phases.record(&p))
-        .await?;
+    let deepened = loc
+        .deepen(&runner, remote.as_deref(), how, |p| phases.record(&p))
+        .await;
+    said_if_failed(deepened, trail.as_ref())?;
     let what = match how {
         coral_core::remote::Deepen::By { commits } => {
             format!("fetched {commits} more commits of history")
@@ -181,6 +224,7 @@ pub async fn deepen(
         what,
         phases: phases.0,
         results: Vec::new(),
+        ssh: connections(trail.as_ref()),
     })
 }
 
@@ -231,13 +275,15 @@ pub async fn auto_fetch(
 /// # Errors
 /// Propagates git failures. A rejected ref is reported in the results, not as an error.
 pub async fn push(path: &Path, opts: PushOpts) -> Result<Transfer, CoralError> {
-    let (runner, loc) = open(path).await?;
+    let (runner, loc, trail) = trailed(path).await?;
     let mut phases = Phases::default();
-    let results = loc.push(&runner, &opts, |p| phases.record(&p)).await?;
+    let pushed = loc.push(&runner, &opts, |p| phases.record(&p)).await;
+    let results = said_if_failed(pushed, trail.as_ref())?;
     Ok(Transfer {
         what: "pushed".to_owned(),
         phases: phases.0,
         results,
+        ssh: connections(trail.as_ref()),
     })
 }
 
@@ -250,14 +296,86 @@ pub async fn pull(
     remote: Option<String>,
     mode: Mode,
 ) -> Result<coral_core::ops::OpOutcome, CoralError> {
-    let (runner, loc) = open(path).await?;
+    let (runner, loc, trail) = trailed(path).await?;
     // On stderr with carriage returns, as the clone does it: stdout carries the envelope, and
     // a pull of anything large is a wait worth showing.
-    loc.pull(&runner, remote.as_deref(), mode.into(), false, |p| {
-        eprint!(
-            "\r{} {}% ({}/{})\x1b[K",
-            p.phase, p.percent, p.current, p.total
-        );
-    })
-    .await
+    let pulled = loc
+        .pull(&runner, remote.as_deref(), mode.into(), false, |p| {
+            eprint!(
+                "\r{} {}% ({}/{})\x1b[K",
+                p.phase, p.percent, p.current, p.total
+            );
+        })
+        .await;
+    // On stderr as well, after the progress, since the outcome has no room for them.
+    for c in connections(trail.as_ref()) {
+        eprintln!("\r{}\x1b[K", c.summary());
+    }
+    pulled
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshTests {
+    pub tested: Vec<SshTest>,
+}
+
+impl crate::output::Human for SshTests {
+    fn human(&self) -> String {
+        if self.tested.is_empty() {
+            return "no remotes to try a key on".to_owned();
+        }
+        let mut s = String::new();
+        for test in &self.tested {
+            if !s.is_empty() {
+                s.push('\n');
+            }
+            let _ = write!(s, "{}: {}", test.remote, verdict_said(&test.verdict));
+            for c in &test.connections {
+                let _ = write!(s, "\n  {}", c.summary());
+            }
+        }
+        s
+    }
+}
+
+fn verdict_said(verdict: &SshVerdict) -> String {
+    match verdict {
+        SshVerdict::Reads { head: Some(head) } => format!("reads it; HEAD is {head}"),
+        SshVerdict::Reads { head: None } => "reads it".to_owned(),
+        SshVerdict::CannotRead => "signed in, as an account that cannot read it".to_owned(),
+        SshVerdict::Refused => "every key refused".to_owned(),
+        SshVerdict::CouldNotSign => "the server would take the key; ssh could not sign".to_owned(),
+        SshVerdict::NoConnection => "could not connect".to_owned(),
+        SshVerdict::Failed => "failed".to_owned(),
+        SshVerdict::NotSsh => "not reached over ssh".to_owned(),
+    }
+}
+
+/// Tries a key against one remote or all of them, without saving anything.
+///
+/// # Errors
+/// An unknown host key, unless `--trust-host-key` named it; git failures not about a remote.
+pub async fn ssh_test(
+    path: &Path,
+    remote: Option<String>,
+    key: KeyToTry,
+) -> Result<SshTests, CoralError> {
+    let (runner, loc) = open(path).await?;
+    let remotes = loc.remotes(&runner).await?;
+    if let Some(named) = remote.as_ref()
+        && !remotes.iter().any(|r| r.name == *named)
+    {
+        return Err(CoralError::Refused {
+            label: "ssh-test",
+            detail: format!("{named} is not a remote of this repository"),
+        });
+    }
+    let mut tested = Vec::new();
+    for found in remotes {
+        if remote.as_ref().is_none_or(|named| *named == found.name) {
+            tested.push(loc.test_ssh(&runner, &found, &key).await?);
+        }
+    }
+    Ok(SshTests { tested })
 }

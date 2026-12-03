@@ -10,6 +10,7 @@ import type {
   ListedCommits,
   Person,
   Deepen,
+  KeyToTry,
   Blocks,
   ChangedFile,
   Commit,
@@ -34,6 +35,7 @@ import type {
   SshKey,
   SshOverrides,
   SshScopes,
+  SshTest,
   Status,
   StatusCaches,
   Submodule,
@@ -998,6 +1000,10 @@ export function sshRead(path: string): Promise<SshScopes> {
   return invoke<SshScopes>('ssh_read', { path });
 }
 
+export function sshReadApp(): Promise<SshConfig> {
+  return invoke<SshConfig>('ssh_read_app');
+}
+
 export function sshSetApp(path: string, config: SshConfig): Promise<SshScopes> {
   return invoke<SshScopes>('ssh_set_app', { path, config });
 }
@@ -1026,6 +1032,11 @@ export function sshKeyAt(path: string): Promise<SshKey> {
 /** Lets ssh accept this key for this host the next time it asks, for as long as the app runs. */
 export function sshTrustHostKey(host: string, fingerprint: string): Promise<void> {
   return invoke<void>('ssh_trust_host_key', { host, fingerprint });
+}
+
+/** Tries a key against a repository's remotes, or the one named, without saving it. */
+export function sshTest(path: string, remote: string | null, key: KeyToTry): Promise<SshTest[]> {
+  return invoke<SshTest[]>('ssh_test', { path, remote, key });
 }
 
 /** The folder ssh keys are kept in, which is where the key picker opens. */

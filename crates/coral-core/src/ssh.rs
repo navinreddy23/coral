@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{AppConfig, Scope};
 use crate::error::CoralError;
-use crate::process::GitRunner;
+use crate::process::{GitCommand, GitRunner};
 use crate::repo::RepoLocation;
 
 /// How git is told to reach an ssh server.
@@ -36,6 +36,11 @@ pub struct SshConfig {
 pub struct SshOverrides {
     /// The private key to use here. Setting it writes `core.sshCommand`.
     pub private_key: Option<String>,
+    /// The agent chooses here, even where every other repository is pinned to a key: a plain
+    /// `ssh` written over the pin. Wins over a key named beside it. Absent from profiles saved
+    /// before it existed, which meant no.
+    #[serde(default)]
+    pub use_agent: bool,
     pub public_key: Option<String>,
     pub credential_helper: Option<String>,
 }
@@ -44,8 +49,39 @@ impl SshOverrides {
     /// True when this repository overrides nothing and simply inherits.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.private_key.is_none() && self.public_key.is_none() && self.credential_helper.is_none()
+        self.private_key.is_none()
+            && !self.use_agent
+            && self.public_key.is_none()
+            && self.credential_helper.is_none()
     }
+}
+
+/// An ssh command in the environment Coral was started with, which git reads beside its config.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+#[serde(tag = "variable")]
+pub enum InheritedSsh {
+    /// Run instead of what either level sets.
+    #[serde(rename = "GIT_SSH_COMMAND")]
+    Command { command: String },
+    /// Run, as a program rather than through the shell, where neither level sets a command.
+    #[serde(rename = "GIT_SSH")]
+    Program { program: String },
+}
+
+/// Which of the two variables git will look at, given their values.
+///
+/// Set but empty still counts: git reads either as soon as it is set, and an empty one is
+/// what then fails.
+#[must_use]
+pub fn inherited(
+    command: Option<std::ffi::OsString>,
+    program: Option<std::ffi::OsString>,
+) -> Option<InheritedSsh> {
+    let text = |v: std::ffi::OsString| v.to_string_lossy().into_owned();
+    command
+        .map(|c| InheritedSsh::Command { command: text(c) })
+        .or_else(|| program.map(|p| InheritedSsh::Program { program: text(p) }))
 }
 
 /// Ssh as it stands for one repository: what will happen, what it inherits, what it sets.
@@ -56,6 +92,73 @@ pub struct SshScopes {
     pub effective: SshConfig,
     pub global: SshConfig,
     pub local: SshOverrides,
+    pub inherited: Option<InheritedSsh>,
+    /// The remotes git reaches over ssh here: the ones a key can be tried against.
+    pub remotes: Vec<String>,
+}
+
+impl SshScopes {
+    /// What git will run to reach an ssh server here, in git's own order: `GIT_SSH_COMMAND`,
+    /// then `core.sshCommand`, then `GIT_SSH`, then `ssh`.
+    #[must_use]
+    pub fn runs(&self) -> String {
+        match &self.inherited {
+            Some(InheritedSsh::Command { command }) => command.clone(),
+            _ if !self.effective.command.is_empty() => self.effective.command.clone(),
+            Some(InheritedSsh::Program { program }) => program.clone(),
+            None => "ssh".to_owned(),
+        }
+    }
+}
+
+/// The key to try against a repository's ssh remotes.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum KeyToTry {
+    /// What git would use here now, from either level or the environment.
+    AsConfigured,
+    /// Whatever the agent and `~/.ssh/config` offer.
+    Agent,
+    /// This key alone, saved anywhere or not.
+    Key { path: String },
+}
+
+/// How trying a key against one remote ended.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SshVerdict {
+    /// Signed in and read it. `head` is the branch its HEAD names, when it names one.
+    Reads { head: Option<String> },
+    /// Signed in, as an account that cannot read this repository: the wrong key for it.
+    CannotRead,
+    /// The server took none of the keys offered, or there was none to offer.
+    Refused,
+    /// The server would take a key ssh could not sign with: the agent refused it, or it needs
+    /// a passphrase.
+    CouldNotSign,
+    /// Never got as far as offering a key.
+    NoConnection,
+    /// Failed through a program whose keys Coral cannot see.
+    Failed,
+    /// Reached over something other than ssh, so there is no key to try.
+    NotSsh,
+}
+
+/// One remote, tried.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+#[serde(rename_all = "camelCase")]
+pub struct SshTest {
+    pub remote: String,
+    pub url: String,
+    /// What git was told to run, before Coral asked it to log.
+    pub command: String,
+    pub connections: Vec<crate::sshlog::SshConnection>,
+    pub verdict: SshVerdict,
+    /// git's own account of a failure; empty when it read the repository.
+    pub detail: String,
 }
 
 /// One private key on disk, found in `~/.ssh` or chosen from anywhere.
@@ -123,42 +226,52 @@ pub fn expanded(key: &str, home: Option<&Path>) -> String {
 }
 
 /// Reads the key back out of a `core.sshCommand`, or `None` when it names none.
+///
+/// The word after a whole `-i`, or run on to it as ssh allows: an `-i` inside a path, as in
+/// `gitlab-infra`, is not the flag.
 #[must_use]
 pub fn key_in_command(command: &str) -> Option<String> {
-    let rest = command.split("-i").nth(1)?.trim_start();
-    let key = match rest.as_bytes().first()? {
-        b'\'' => unquoted(&rest[1..]),
-        b'"' => rest[1..].split('"').next().unwrap_or_default().to_owned(),
-        _ => rest.split(' ').next().unwrap_or_default().to_owned(),
-    };
-    let key = key.trim();
-    if key.is_empty() {
-        None
-    } else {
-        Some(key.to_owned())
+    let words = words(command);
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        let key = match word.strip_prefix("-i") {
+            Some("") => words.next()?.as_str(),
+            Some(attached) => attached,
+            None => continue,
+        };
+        let key = key.trim();
+        return (!key.is_empty()).then(|| key.to_owned());
     }
+    None
 }
 
-/// A single-quoted shell word, back to the path it spells.
+/// A command line split into words, with the quoting a shell would take off taken off.
 ///
-/// An apostrophe inside one is written `'\''` — quoting closed, escaped, opened again — so a
-/// quote is the end of the word only when that is not what follows it.
-fn unquoted(mut rest: &str) -> String {
-    let mut out = String::new();
-    loop {
-        let Some(at) = rest.find('\'') else {
-            out.push_str(rest);
-            return out;
-        };
-        out.push_str(&rest[..at]);
-        match rest[at..].strip_prefix(r"'\''") {
-            Some(after) => {
-                out.push('\'');
-                rest = after;
+/// A backslash escapes only a quote, a backslash or a space: the `'\''` that
+/// [`crate::process::shell_word`] writes for an apostrophe needs it, and a Windows path typed
+/// without quotes keeps its separators.
+fn words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' | '"' => {
+                let w = word.get_or_insert_with(String::new);
+                w.extend(chars.by_ref().take_while(|q| *q != c));
             }
-            None => return out,
+            '\\' if chars
+                .peek()
+                .is_some_and(|n| matches!(n, '\'' | '"' | '\\' | ' ')) =>
+            {
+                word.get_or_insert_with(String::new).extend(chars.next());
+            }
+            c if c.is_whitespace() => words.extend(word.take()),
+            c => word.get_or_insert_with(String::new).push(c),
         }
     }
+    words.extend(word);
+    words
 }
 
 /// Every key pair in a directory, usually `~/.ssh`.
@@ -392,8 +505,11 @@ impl RepoLocation {
 
         let at = Scope::Repository;
         let local_command = self.config_get(runner, at, "core.sshCommand").await?;
+        let private_key = local_command.as_deref().and_then(key_in_command);
         let local = SshOverrides {
-            private_key: local_command.as_deref().and_then(key_in_command),
+            // A command of its own that names no key leaves the choice to the agent.
+            use_agent: local_command.is_some() && private_key.is_none(),
+            private_key,
             public_key: self.config_get(runner, at, "coral.sshPublicKey").await?,
             credential_helper: self.config_get(runner, at, "credential.helper").await?,
         };
@@ -402,6 +518,17 @@ impl RepoLocation {
             effective,
             global,
             local,
+            inherited: inherited(
+                std::env::var_os("GIT_SSH_COMMAND"),
+                std::env::var_os("GIT_SSH"),
+            ),
+            remotes: self
+                .remotes(runner)
+                .await?
+                .into_iter()
+                .filter(crate::remote::Remote::over_ssh)
+                .map(|r| r.name)
+                .collect(),
         })
     }
 
@@ -451,11 +578,17 @@ impl RepoLocation {
         overrides: &SshOverrides,
     ) -> Result<(), CoralError> {
         let at = Scope::Repository;
-        let command = overrides
-            .private_key
-            .as_deref()
-            .filter(|k| !k.is_empty())
-            .map(command_for);
+        // Unlike the app level, the agent here has to be said: saying nothing would inherit
+        // the app's key.
+        let command = if overrides.use_agent {
+            Some("ssh".to_owned())
+        } else {
+            overrides
+                .private_key
+                .as_deref()
+                .filter(|k| !k.is_empty())
+                .map(command_for)
+        };
         self.config_put(runner, at, "core.sshCommand", command.as_deref())
             .await?;
         self.config_put(
@@ -474,28 +607,185 @@ impl RepoLocation {
         .await
     }
 
-    async fn read_ssh(&self, runner: &GitRunner, at: Scope<'_>) -> Result<SshConfig, CoralError> {
-        let command = self
-            .config_get(runner, at, "core.sshCommand")
-            .await?
-            .unwrap_or_default();
-        let private_key = key_in_command(&command).unwrap_or_default();
-        Ok(SshConfig {
-            use_agent: private_key.is_empty(),
-            private_key,
-            public_key: self
-                .config_get(runner, at, "coral.sshPublicKey")
-                .await?
-                .unwrap_or_default(),
+    /// Tries `key` against `remote`: signs in and lists its HEAD, the least that proves the
+    /// account can read it. Changes nothing, saved settings included.
+    ///
+    /// `ls-remote` starts one ssh, so telling it to log here is enough; no relay is needed,
+    /// and this works where there is none.
+    ///
+    /// # Errors
+    /// An unknown host key, for the window to ask about and try again; and git failures that
+    /// are not about the remote, such as a repository that has gone.
+    pub async fn test_ssh(
+        &self,
+        runner: &GitRunner,
+        remote: &crate::remote::Remote,
+        key: &KeyToTry,
+    ) -> Result<SshTest, CoralError> {
+        let url = [&remote.fetch_url, &remote.push_url]
+            .into_iter()
+            .find(|url| crate::remote::over_ssh(url));
+        let command = match key {
+            KeyToTry::AsConfigured => self.ssh_scopes(runner, AppConfig::default()).await?.runs(),
+            KeyToTry::Agent => "ssh".to_owned(),
+            KeyToTry::Key { path } => command_for(path),
+        };
+        let mut test = SshTest {
+            remote: remote.name.clone(),
+            url: url.unwrap_or(&remote.fetch_url).clone(),
             command,
-            credential_helper: self
-                .config_get(runner, at, "credential.helper")
-                .await?
-                .unwrap_or_default(),
-        })
+            connections: Vec::new(),
+            verdict: SshVerdict::NotSsh,
+            detail: String::new(),
+        };
+        if url.is_none() {
+            return Ok(test);
+        }
+        let logs = tempfile::tempdir()?;
+        let log = logs.path().join("ssh.log");
+        let listed = runner
+            .output(
+                GitCommand::network("ls-remote", self.display_path())
+                    .args(["ls-remote", "--symref"])
+                    .arg(&test.url)
+                    .arg("HEAD")
+                    .env("GIT_SSH_COMMAND", logged(&test.command, &log)),
+            )
+            .await;
+        if let Ok(bytes) = std::fs::read(&log) {
+            test.connections = crate::sshlog::parse(&String::from_utf8_lossy(&bytes));
+        }
+        match listed {
+            Ok(out) => {
+                test.verdict = SshVerdict::Reads {
+                    head: head_named(&String::from_utf8_lossy(&out.stdout)),
+                };
+            }
+            Err(CoralError::GitExit { stderr, .. }) => {
+                test.verdict = verdict_of(test.connections.last());
+                test.detail = stderr;
+            }
+            Err(other) => return Err(other),
+        }
+        Ok(test)
     }
+
+    async fn read_ssh(&self, runner: &GitRunner, at: Scope<'_>) -> Result<SshConfig, CoralError> {
+        read_in(runner, self.display_path(), at).await
+    }
+}
+
+/// The app-level settings, which every repository inherits; read where there may be none.
+///
+/// What a clone, or a repository made under a profile with no key of its own, starts with.
+///
+/// # Errors
+/// Propagates git failures other than an unset key or a global file never written.
+pub async fn app_level(
+    runner: &GitRunner,
+    dir: &Path,
+    app: AppConfig<'_>,
+) -> Result<SshConfig, CoralError> {
+    read_in(runner, dir, Scope::App(app)).await
+}
+
+async fn read_in(runner: &GitRunner, dir: &Path, at: Scope<'_>) -> Result<SshConfig, CoralError> {
+    let get = |key| crate::config::get_in(runner, dir, at, key);
+    let command = get("core.sshCommand").await?.unwrap_or_default();
+    let private_key = key_in_command(&command).unwrap_or_default();
+    Ok(SshConfig {
+        use_agent: private_key.is_empty(),
+        private_key,
+        public_key: get("coral.sshPublicKey").await?.unwrap_or_default(),
+        command,
+        credential_helper: get("credential.helper").await?.unwrap_or_default(),
+    })
 }
 
 fn none_if_empty(value: &str) -> Option<&str> {
     if value.is_empty() { None } else { Some(value) }
+}
+
+/// The command a key test runs: `command`, logging into `log` when it is OpenSSH.
+///
+/// The options straight after the program, where they win over the same ones later in the
+/// command or in the config, as ssh takes the first. The level as an option rather than `-v`,
+/// which ssh would hand on to a `ProxyJump` to print into git's output. No shared connection,
+/// or a test would ride on a master already signed in and try no key at all. Then a bounded
+/// wait for a host that never answers, after the command, so one it sets wins.
+fn logged(command: &str, log: &Path) -> String {
+    if !is_ssh(command) {
+        return command.to_owned();
+    }
+    let command = command.trim_start();
+    let (program, rest) = command
+        .split_once(char::is_whitespace)
+        .unwrap_or((command, ""));
+    format!(
+        "{program} -o LogLevel=DEBUG1 -o ControlPath=none -E {} {rest} -o ConnectTimeout=15",
+        crate::process::shell_word(&log.display().to_string())
+    )
+}
+
+/// Whether a command runs OpenSSH, which understands the `-o LogLevel -E` the test adds.
+fn is_ssh(command: &str) -> bool {
+    let program = command
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_matches(['\'', '"']);
+    Path::new(program)
+        .file_stem()
+        .is_some_and(|stem| stem == "ssh")
+}
+
+/// The branch `ls-remote --symref` says HEAD points at: `ref: refs/heads/main\tHEAD`.
+fn head_named(listed: &str) -> Option<String> {
+    listed.lines().find_map(|line| {
+        let target = line.strip_prefix("ref: ")?.strip_suffix("\tHEAD")?;
+        Some(
+            target
+                .strip_prefix("refs/heads/")
+                .unwrap_or(target)
+                .to_owned(),
+        )
+    })
+}
+
+/// What a failed listing comes to, from how its connection ended.
+fn verdict_of(last: Option<&crate::sshlog::SshConnection>) -> SshVerdict {
+    use crate::sshlog::SshOutcome;
+    match last.map(|c| &c.outcome) {
+        Some(
+            SshOutcome::SignedIn { .. } | SshOutcome::SignedInWithout { .. } | SshOutcome::Reused,
+        ) => SshVerdict::CannotRead,
+        Some(SshOutcome::Refused) => SshVerdict::Refused,
+        Some(SshOutcome::CouldNotSign { .. }) => SshVerdict::CouldNotSign,
+        Some(SshOutcome::NoAnswer { .. }) => SshVerdict::NoConnection,
+        None => SshVerdict::Failed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Path, logged};
+
+    #[test]
+    fn a_key_test_logs_and_never_rides_on_a_shared_connection() {
+        // Found by review: with a master already open, testing the agent said "reads it" while
+        // offering no key at all.
+        let run = logged(
+            "ssh -F none -i '/k/bob' -o ControlMaster=auto",
+            Path::new("/t/ssh.log"),
+        );
+        assert!(
+            run.starts_with("ssh -o LogLevel=DEBUG1 -o ControlPath=none -E '/t/ssh.log' -F none"),
+            "{run}"
+        );
+        assert!(run.ends_with("-o ConnectTimeout=15"), "{run}");
+        assert_eq!(
+            logged("plink -batch", Path::new("/t/ssh.log")),
+            "plink -batch"
+        );
+    }
 }

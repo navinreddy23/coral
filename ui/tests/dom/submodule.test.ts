@@ -48,6 +48,7 @@ function panel(ssh: SubmoduleSsh | null, focusKey = false) {
       revision: null,
       ssh,
       sshKeys: KEYS,
+      everyRepository: 'What every repository uses: id_app',
       focusKey,
       busy: false,
       error: null,
@@ -65,30 +66,38 @@ function panel(ssh: SubmoduleSsh | null, focusKey = false) {
 
 describe('which ssh key a submodule is reached with', () => {
   it('starts on what the repository uses, and names it', () => {
-    const { picker } = panel({ key: null, inherited: '/home/someone/.ssh/id_work' });
+    const { picker } = panel({ key: null, inherited: { kind: 'key', path: '/home/someone/.ssh/id_work' } });
 
     expect(picker.value).toBe('');
     expect(picker.options[0]?.textContent).toContain('id_work');
     expect(picker.options[0]?.textContent).toContain("This repository's key");
   });
 
-  it('says the agent decides when the repository pins nothing', () => {
-    const { picker } = panel({ key: null, inherited: '' });
+  it('says the app level decides when the repository sets nothing', () => {
+    // A submodule handed nothing is reached as its own git reads the app level: a key pinned
+    // for every repository, which "whatever the agent offers" was not.
+    const { picker } = panel({ key: null, inherited: { kind: 'appLevel' } });
 
-    expect(picker.options[0]?.textContent).toContain('Whatever the agent offers');
+    expect(picker.options[0]?.textContent).toBe('What every repository uses: id_app');
+  });
+
+  it('says the agent when that is what the repository chose for itself', () => {
+    const { picker } = panel({ key: null, inherited: { kind: 'command', command: 'ssh' } });
+
+    expect(picker.options[0]?.textContent).toBe('This repository’s choice · the ssh agent');
   });
 
   it('shows the key this submodule was given, not the one it would inherit', () => {
     const { picker } = panel({
       key: '/home/someone/.ssh/id_ed25519',
-      inherited: '/home/someone/.ssh/id_work',
+      inherited: { kind: 'key', path: '/home/someone/.ssh/id_work' },
     });
 
     expect(picker.value).toBe('/home/someone/.ssh/id_ed25519');
   });
 
   it('sends the chosen key, and null to put it back on the repository’s', async () => {
-    const { picker, chosen } = panel({ key: null, inherited: '/home/someone/.ssh/id_work' });
+    const { picker, chosen } = panel({ key: null, inherited: { kind: 'key', path: '/home/someone/.ssh/id_work' } });
 
     picker.value = '/home/someone/.ssh/id_ed25519';
     await fireEvent.change(picker);
@@ -110,21 +119,21 @@ describe('which ssh key a submodule is reached with', () => {
   it('lands on the picker when that is what the menu was asked for', async () => {
     // Two menu entries that opened the same panel at the same place would be one entry with
     // two names; "Choose an ssh key…" puts the user on the key.
-    const { view, picker } = panel({ key: null, inherited: '' }, true);
+    const { view, picker } = panel({ key: null, inherited: { kind: 'appLevel' } }, true);
     await tick();
 
     expect(view.container.ownerDocument.activeElement).toBe(picker);
   });
 
   it('leaves the focus alone when the panel was opened to edit the submodule', async () => {
-    const { view, picker } = panel({ key: null, inherited: '' });
+    const { view, picker } = panel({ key: null, inherited: { kind: 'appLevel' } });
     await tick();
 
     expect(view.container.ownerDocument.activeElement).not.toBe(picker);
   });
 
   it('says the price of pinning, as both other screens that offer the choice do', () => {
-    const { view } = panel({ key: null, inherited: '' });
+    const { view } = panel({ key: null, inherited: { kind: 'appLevel' } });
     const note = view.container.querySelector('.note')?.textContent ?? '';
 
     expect(note).toContain('~/.ssh/config');
@@ -141,6 +150,7 @@ describe('a submodule with no working copy', () => {
         revision: null,
         ssh: null,
         sshKeys: KEYS,
+        everyRepository: 'What every repository uses: id_app',
         focusKey: false,
         busy: false,
         error: null,
