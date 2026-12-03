@@ -97,6 +97,9 @@ export class SshState {
       this.tested = null;
       this.testedWith = null;
       this.done = null;
+      // Waiting on another repository's test or save, which keeps nothing here waiting.
+      this.testing = false;
+      this.busy = false;
     }
     this.#path = path;
     this.error = null;
@@ -282,18 +285,26 @@ export class SshState {
     }
   }
 
+  /**
+   * Saves, and shows what came back only while the repository it was saved for is still the
+   * one open: another's settings shown here would be saved into this one with the next Save.
+   */
   async #run(action: () => Promise<SshScopes>, said: string): Promise<void> {
+    const path = this.#path;
+    const current = () => this.#path === path && front.admits(path);
     this.busy = true;
     this.error = null;
     this.done = null;
     try {
-      this.scopes = await action();
-      this.app = this.scopes.global;
+      const scopes = await action();
+      this.app = scopes.global;
+      if (!current()) return;
+      this.scopes = scopes;
       this.done = said;
     } catch (e) {
-      this.error = messageOf(e);
+      if (current()) this.error = messageOf(e);
     } finally {
-      this.busy = false;
+      if (current()) this.busy = false;
     }
   }
 }

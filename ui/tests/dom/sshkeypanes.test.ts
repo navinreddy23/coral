@@ -231,6 +231,40 @@ describe('the app level', () => {
   });
 });
 
+describe('another repository opened while something is under way', () => {
+  it('does not leave the test button waiting on the other repository’s test', async () => {
+    // Found by review: "Testing…" stayed until a profile switch, in both repositories.
+    let finish: (v: unknown) => void = () => undefined;
+    tests = () => new Promise((resolve) => (finish = resolve));
+    const ssh = new SshState();
+    await ssh.load('/work/a');
+    const running = ssh.test({ kind: 'agent' });
+    expect(ssh.testing).toBe(true);
+    await ssh.load('/work/b');
+    expect(ssh.testing, 'nothing is being tested here').toBe(false);
+    finish([]);
+    await running;
+    expect(ssh.testing).toBe(false);
+    expect(ssh.tested, 'and the other repository’s result is not shown here').toBeNull();
+  });
+
+  it('does not show a save of the other repository here, nor save it into this one', async () => {
+    // Shown here, the other repository's key reseeded this form, and the next Save wrote it.
+    const theirs = { ...SCOPES, local: { ...SCOPES.local, privateKey: '/keys/theirs' } };
+    let finish: (v: unknown) => void = () => undefined;
+    const ssh = new SshState();
+    await ssh.load('/work/a');
+    invoke.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const saving = ssh.saveRepo({ ...SCOPES.local, privateKey: '/keys/theirs' });
+    await ssh.load('/work/b');
+    finish(theirs);
+    await saving;
+    expect(ssh.scopes?.local.privateKey).toBeNull();
+    expect(ssh.done).toBeNull();
+    expect(ssh.busy).toBe(false);
+  });
+});
+
 describe('a confirmation', () => {
   it('stays with the repository it was given for', async () => {
     // Seen in the window: "This repository’s ssh settings saved" under another repository,
