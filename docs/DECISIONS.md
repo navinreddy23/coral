@@ -471,6 +471,12 @@ configuration, so without it the key would reach the first clone and nothing aft
 cleared there as well as written, because a submodule left holding a key the superproject has
 moved off authenticates as the wrong account, which is the whole failure again.
 
+A repository that chose the agent over a key every other one is pinned to hands its submodules
+that choice too: a local `core.sshCommand` of plain `ssh`, which names no key. Handed nothing,
+the submodule's git would read the app-level pin, and the superproject and its submodule would
+sign in as different accounts. Only a repository that sets nothing hands nothing, because its
+submodules read the same app level it does.
+
 A submodule may also be given a key of its own, for the repository whose vendored dependency
 lives on another host. That is recorded in the superproject, as `coral.submodule.<name>.sshKey`
 — it has to be, because the clone that needs it is the one that does not exist yet — and keyed

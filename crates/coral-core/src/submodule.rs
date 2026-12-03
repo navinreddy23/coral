@@ -188,8 +188,36 @@ pub struct SubmoduleRevision {
 pub struct SubmoduleSsh {
     /// The key this submodule is pinned to on its own. `None` takes the superproject's.
     pub key: Option<String>,
-    /// The superproject's own key, empty when that is the agent.
-    pub inherited: String,
+    /// What it is reached with when it has no key of its own.
+    pub inherited: SuperprojectSsh,
+}
+
+/// What a repository sets for itself, which its submodules are handed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SuperprojectSsh {
+    Key {
+        path: String,
+    },
+    /// A command that names no key: the agent, chosen for this repository alone.
+    Command {
+        command: String,
+    },
+    /// Nothing, so the app level, which a submodule's git reads for itself.
+    #[default]
+    AppLevel,
+}
+
+impl SuperprojectSsh {
+    /// What to hand a submodule's git, or `None` to leave it to the app level.
+    fn command(&self) -> Option<String> {
+        match self {
+            Self::Key { path } => Some(crate::ssh::command_for(path)),
+            Self::Command { command } => Some(command.clone()),
+            Self::AppLevel => None,
+        }
+    }
 }
 
 /// Where a submodule's own key is recorded, in the superproject's configuration.
@@ -201,14 +229,14 @@ fn key_setting(name: &str) -> String {
     format!("coral.submodule.{name}.sshKey")
 }
 
-/// How the key is handed to the git that clones the submodule, or nothing to hand it.
+/// How the ssh command is handed to the git that clones the submodule, or nothing to hand.
 ///
 /// The environment, because a submodule's git reads neither the superproject's configuration
 /// nor a `-c`, which git carries in `GIT_CONFIG_PARAMETERS` and clears on the way in. Nothing
-/// at all when no key is pinned: an empty `GIT_SSH_COMMAND` would shadow what the user set by
-/// hand, exactly as an empty `core.sshCommand` does.
-fn ssh_env(key: Option<&str>) -> Option<(&'static str, String)> {
-    key.map(|k| ("GIT_SSH_COMMAND", crate::ssh::command_for(k)))
+/// at all when there is nothing to hand: an empty `GIT_SSH_COMMAND` would shadow what the user
+/// set by hand, exactly as an empty `core.sshCommand` does.
+fn ssh_env(command: Option<&str>) -> Option<(&'static str, String)> {
+    command.map(|c| ("GIT_SSH_COMMAND", c.to_owned()))
 }
 
 impl RepoLocation {
@@ -281,7 +309,7 @@ impl RepoLocation {
         let name = self.submodule_name(runner, path).await?;
         Ok(SubmoduleSsh {
             key: self.pinned_key(runner, &name).await?,
-            inherited: self.own_key(runner).await?.unwrap_or_default(),
+            inherited: self.superproject_ssh(runner).await?,
         })
     }
 
@@ -303,9 +331,8 @@ impl RepoLocation {
         // A submodule that is already cloned has its own config, and a fetch from inside it
         // reads that and nothing else. Waiting for the next update to carry the choice across
         // would leave it authenticating as the account the user has just moved off.
-        let reaches = self
-            .key_for(runner, &name, self.own_key(runner).await?.as_deref())
-            .await?;
+        let inherited = self.superproject_ssh(runner).await?;
+        let reaches = self.reaches(runner, &name, &inherited).await?;
         self.record_key(runner, path, reaches.as_deref()).await;
         Ok(())
     }
@@ -333,30 +360,38 @@ impl RepoLocation {
             .filter(|k| !k.is_empty()))
     }
 
-    /// The key this repository itself is pinned to, which is what a submodule inherits.
+    /// What this repository itself sets, which is what a submodule inherits.
     ///
     /// `--local` alone. A key set at the app level needs no help: the submodule's own git reads
     /// the same global configuration. It is this repository's that is lost, because a submodule
-    /// is a different repository and reads none of it.
-    async fn own_key(&self, runner: &GitRunner) -> Result<Option<String>, CoralError> {
-        Ok(self
+    /// is a different repository and reads none of it. That includes a command naming no key,
+    /// which is how this repository chooses the agent over a key every other one is pinned to:
+    /// handed nothing, the submodule's git would read that pin.
+    async fn superproject_ssh(&self, runner: &GitRunner) -> Result<SuperprojectSsh, CoralError> {
+        let Some(command) = self
             .config_get(runner, Scope::Repository, "core.sshCommand")
             .await?
-            .as_deref()
-            .and_then(crate::ssh::key_in_command))
+            .filter(|c| !c.trim().is_empty())
+        else {
+            return Ok(SuperprojectSsh::AppLevel);
+        };
+        Ok(match crate::ssh::key_in_command(&command) {
+            Some(path) => SuperprojectSsh::Key { path },
+            None => SuperprojectSsh::Command { command },
+        })
     }
 
-    /// The key one submodule will actually be reached with.
-    async fn key_for(
+    /// The ssh command one submodule will actually be reached with; `None` for the app level.
+    async fn reaches(
         &self,
         runner: &GitRunner,
         name: &str,
-        inherited: Option<&str>,
+        inherited: &SuperprojectSsh,
     ) -> Result<Option<String>, CoralError> {
-        Ok(self
-            .pinned_key(runner, name)
-            .await?
-            .or_else(|| inherited.map(str::to_owned)))
+        Ok(match self.pinned_key(runner, name).await? {
+            Some(key) => Some(crate::ssh::command_for(&key)),
+            None => inherited.command(),
+        })
     }
 
     /// Changes where a submodule is cloned from.
@@ -493,8 +528,8 @@ impl RepoLocation {
         let before = self.submodules(runner).await?;
         let key = key.map(str::trim).filter(|k| !k.is_empty());
         let reaches = match key {
-            Some(k) => Some(k.to_owned()),
-            None => self.own_key(runner).await?,
+            Some(k) => Some(crate::ssh::command_for(k)),
+            None => self.superproject_ssh(runner).await?.command(),
         };
         let branch = branch.map(str::trim).filter(|b| !b.is_empty());
         let path = path.map(str::trim).filter(|p| !p.is_empty());
@@ -575,29 +610,27 @@ impl RepoLocation {
         recursive: bool,
         remote: bool,
     ) -> Result<(), CoralError> {
-        let inherited = self.own_key(runner).await?;
+        let inherited = self.superproject_ssh(runner).await?;
         let mut updated = Vec::new();
         let mut failed = Vec::new();
-        for (only, key) in self
-            .update_runs(runner, paths, inherited.as_deref())
-            .await?
-        {
-            let cmd = self.update_command(&only, recursive, remote, key.as_deref());
+        for (only, ssh) in self.update_runs(runner, paths, &inherited).await? {
+            let cmd = self.update_command(&only, recursive, remote, ssh.as_deref());
             match runner.output(cmd).await {
                 Ok(_) => updated.push(only),
                 Err(e) => failed.push((only, e)),
             }
         }
-        self.record_keys(runner, inherited.as_deref()).await;
+        self.record_keys(runner, &inherited).await;
         partly(&updated, failed)
     }
 
-    /// Each submodule to update, with the key that reaches it; every one when `paths` is empty.
+    /// Each submodule to update, with the ssh command that reaches it; every one when `paths`
+    /// is empty.
     async fn update_runs(
         &self,
         runner: &GitRunner,
         paths: &[String],
-        inherited: Option<&str>,
+        inherited: &SuperprojectSsh,
     ) -> Result<Vec<(String, Option<String>)>, CoralError> {
         let declared = self.submodules(runner).await?;
         if let Some(unknown) = paths
@@ -621,8 +654,8 @@ impl RepoLocation {
                 None => paths.contains(&s.path),
             };
             if wanted {
-                let key = self.key_for(runner, &s.name, inherited).await?;
-                runs.push((s.path, key));
+                let ssh = self.reaches(runner, &s.name, inherited).await?;
+                runs.push((s.path, ssh));
             }
         }
         Ok(runs)
@@ -701,7 +734,7 @@ impl RepoLocation {
         only: &str,
         recursive: bool,
         remote: bool,
-        key: Option<&str>,
+        ssh: Option<&str>,
     ) -> GitCommand {
         let mut cmd = GitCommand::network("submodule", self.display_path()).args([
             "submodule",
@@ -721,13 +754,13 @@ impl RepoLocation {
         }
         // `--` so a submodule whose path starts with a dash is not read as a flag.
         cmd = cmd.arg("--").arg(only);
-        if let Some((name, value)) = ssh_env(key) {
+        if let Some((name, value)) = ssh_env(ssh) {
             cmd = cmd.env(name, value);
         }
         cmd
     }
 
-    /// Writes the key each submodule was reached with into that submodule's own clone.
+    /// Writes what each submodule was reached with into that submodule's own clone.
     ///
     /// A fetch from inside a submodule — which is what the window does once one is open in a
     /// tab — is a git that reads only the submodule's configuration, so without this the key
@@ -739,23 +772,24 @@ impl RepoLocation {
     ///
     /// A failure here leaves a perfectly good working copy, so it is logged and the update
     /// stands — the key can still be set from the submodule's own settings.
-    async fn record_keys(&self, runner: &GitRunner, inherited: Option<&str>) {
+    async fn record_keys(&self, runner: &GitRunner, inherited: &SuperprojectSsh) {
         let Ok(subs) = self.submodules(runner).await else {
             return;
         };
         for s in subs.into_iter().filter(|s| s.initialised) {
-            match self.key_for(runner, &s.name, inherited).await {
-                Ok(key) => self.record_key(runner, &s.path, key.as_deref()).await,
+            match self.reaches(runner, &s.name, inherited).await {
+                Ok(ssh) => self.record_key(runner, &s.path, ssh.as_deref()).await,
                 Err(e) => tracing::warn!(error = %e, path = s.path, "could not read its key"),
             }
         }
     }
 
-    /// Writes one key into one submodule's clone, if there is a clone yet to write it into.
+    /// Writes one ssh command into one submodule's clone, if there is a clone yet to write it
+    /// into.
     ///
     /// Only `core.sshCommand`, rather than `set_ssh_local`, which would also unset the public
     /// key and the credential helper that clone may have been given by hand.
-    async fn record_key(&self, runner: &GitRunner, path: &str, key: Option<&str>) {
+    async fn record_key(&self, runner: &GitRunner, path: &str, command: Option<&str>) {
         let Some(workdir) = self.workdir.as_ref() else {
             return;
         };
@@ -764,16 +798,10 @@ impl RepoLocation {
             // Nothing cloned yet; the update that clones it writes the key on its way through.
             return;
         }
-        let command = key.map(crate::ssh::command_for);
         let wrote = match RepoLocation::discover(runner, &at).await {
             Ok(loc) => {
-                loc.config_put(
-                    runner,
-                    Scope::Repository,
-                    "core.sshCommand",
-                    command.as_deref(),
-                )
-                .await
+                loc.config_put(runner, Scope::Repository, "core.sshCommand", command)
+                    .await
             }
             Err(e) => Err(e),
         };
@@ -788,7 +816,7 @@ fn add_command(
     url: &str,
     path: Option<&str>,
     branch: Option<&str>,
-    key: Option<&str>,
+    ssh: Option<&str>,
 ) -> GitCommand {
     let mut cmd = GitCommand::network("submodule", at).args(["submodule", "add"]);
     if let Some(b) = branch {
@@ -799,7 +827,7 @@ fn add_command(
     if let Some(p) = path {
         cmd = cmd.arg(p);
     }
-    if let Some((name, value)) = ssh_env(key) {
+    if let Some((name, value)) = ssh_env(ssh) {
         cmd = cmd.env(name, value);
     }
     cmd
@@ -857,7 +885,9 @@ fn partly(updated: &[String], failed: Vec<(String, CoralError)>) -> Result<(), C
 
 #[cfg(test)]
 mod tests {
-    use super::{Path, PathBuf, add_command, key_setting, module_dir, partly, ssh_env};
+    use super::{
+        Path, PathBuf, SuperprojectSsh, add_command, key_setting, module_dir, partly, ssh_env,
+    };
 
     fn unknown_host() -> crate::CoralError {
         let prompt = "The authenticity of host 'git.example.invalid (192.0.2.1)' can't be \
@@ -930,16 +960,19 @@ mod tests {
         // The variable name is the whole fix, and it is the one thing a fixture cannot check:
         // `tests/ssh/run.sh` proves against a real server that this is what a submodule's git
         // reads, and that the superproject's own `core.sshCommand` is not.
-        let (name, value) = ssh_env(Some("/home/dev/.ssh/id_work")).expect("a pinned key");
+        let pinned = SuperprojectSsh::Key {
+            path: "/home/dev/.ssh/id_work".to_owned(),
+        };
+        let (name, value) = ssh_env(pinned.command().as_deref()).expect("a pinned key");
         assert_eq!(name, "GIT_SSH_COMMAND");
         assert_eq!(value, crate::ssh::command_for("/home/dev/.ssh/id_work"));
     }
 
     #[test]
-    fn a_repository_on_the_agent_hands_over_nothing() {
-        // An empty value would shadow whatever the user set by hand, which is why the agent
+    fn a_repository_that_sets_nothing_hands_over_nothing() {
+        // An empty value would shadow whatever the user set by hand, which is why the app level
         // case writes nothing rather than something empty.
-        assert!(ssh_env(None).is_none());
+        assert!(ssh_env(SuperprojectSsh::AppLevel.command().as_deref()).is_none());
     }
 
     #[test]

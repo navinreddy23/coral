@@ -11,6 +11,7 @@
     revision,
     ssh,
     sshKeys,
+    everyRepository,
     focusKey,
     busy,
     error,
@@ -28,6 +29,8 @@
     ssh: SubmoduleSsh | null;
     /** Every key pair on this machine, for the picker to offer. */
     sshKeys: SshKey[];
+    /** What a repository that sets nothing is reached with, which a submodule then is too. */
+    everyRepository: string;
     /** Opened from "Choose an ssh key…", which should land on the key rather than the URL. */
     focusKey: boolean;
     busy: boolean;
@@ -47,11 +50,21 @@
     return baseName(path) || path;
   }
 
-  const inherits = $derived(
-    ssh === null || ssh.inherited === ''
-      ? 'Whatever the agent offers'
-      : `This repository's key · ${named(ssh.inherited)}`,
-  );
+  const inherits = $derived.by(() => {
+    const from = ssh?.inherited;
+    switch (from?.kind) {
+      case 'key':
+        return `This repository's key · ${named(from.path)}`;
+      case 'command':
+        return from.command.trim() === 'ssh'
+          ? 'This repository’s choice · the ssh agent'
+          : `This repository's command · ${from.command}`;
+      case 'appLevel':
+        return everyRepository;
+      case undefined:
+        return 'What this repository uses';
+    }
+  });
 
   let url = $state('');
   let seeded = $state('');

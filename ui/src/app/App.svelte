@@ -6112,6 +6112,7 @@
     // The keys are on this machine rather than in the repository, so nothing has read them
     // unless a settings pane has been opened.
     void ssh.loadKeys();
+    void ssh.loadApp();
     await refreshSubmodule();
   }
 
@@ -6630,6 +6631,7 @@
         revision={submoduleAt}
         ssh={submoduleKey}
         sshKeys={ssh.keys}
+        everyRepository={everyRepository(ssh.app)}
         focusKey={submoduleOnKey}
         busy={actions.busy}
         error={failure}

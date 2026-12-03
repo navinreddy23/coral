@@ -950,9 +950,14 @@ export type SubmoduleSsh = {
  */
 key: string | null, 
 /**
- * The superproject's own key, empty when that is the agent.
+ * What it is reached with when it has no key of its own.
  */
-inherited: string, };
+inherited: SuperprojectSsh, };
+
+/**
+ * What a repository sets for itself, which its submodules are handed.
+ */
+export type SuperprojectSsh = { "kind": "key", path: string, } | { "kind": "command", command: string, } | { "kind": "appLevel" };
 
 /**
  * The words a bisection calls its two sides.

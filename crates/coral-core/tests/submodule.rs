@@ -3,7 +3,7 @@
 use coral_core::process::GitRunner;
 use coral_core::repo::RepoLocation;
 use coral_core::ssh::{SshOverrides, command_for};
-use coral_core::submodule::{parse_gitlinks, parse_gitmodules};
+use coral_core::submodule::{SuperprojectSsh, parse_gitlinks, parse_gitmodules};
 use coral_core::testutil::TestRepo;
 
 #[test]
@@ -521,7 +521,7 @@ fn a_submodule_given_a_key_of_its_own_is_reached_with_that_one() {
 }
 
 #[test]
-fn a_repository_on_the_agent_leaves_its_submodules_on_the_agent() {
+fn a_repository_that_sets_nothing_leaves_its_submodules_to_the_app_level() {
     // Saying nothing is the whole point: an empty `core.sshCommand` still shadows whatever the
     // user set by hand, so a repository that pins nothing must write nothing anywhere.
     let (repo, _inner) = with_submodule();
@@ -534,6 +534,36 @@ fn a_repository_on_the_agent_leaves_its_submodules_on_the_agent() {
     });
 
     assert_eq!(recorded_key(&repo, "external/dev-scripts"), None);
+}
+
+#[test]
+fn a_repository_that_chose_the_agent_hands_its_submodules_the_agent() {
+    // The agent chosen here over a key every repository is pinned to is a command naming no
+    // key. Handed nothing, the submodule's git would read that app-level pin instead.
+    let (repo, _inner) = with_submodule();
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.set_ssh_local(
+            &runner,
+            &SshOverrides {
+                use_agent: true,
+                ..SshOverrides::default()
+            },
+        )
+        .await
+        .unwrap();
+        let at = "external/dev-scripts";
+        loc.submodule_init(&runner, &[at.to_owned()], false, false)
+            .await
+            .unwrap();
+        assert_eq!(recorded_key(&repo, at).as_deref(), Some("ssh"));
+        assert_eq!(
+            loc.submodule_ssh(&runner, at).await.unwrap().inherited,
+            SuperprojectSsh::Command {
+                command: "ssh".to_owned()
+            }
+        );
+    });
 }
 
 #[test]
@@ -604,14 +634,17 @@ fn a_submodules_own_key_reads_back_and_clears() {
 
         let before = loc.submodule_ssh(&runner, at).await.unwrap();
         assert_eq!(before.key, None, "it inherits until it is told otherwise");
-        assert_eq!(before.inherited, repo_key);
+        let inherited = SuperprojectSsh::Key {
+            path: repo_key.clone(),
+        };
+        assert_eq!(before.inherited, inherited);
 
         loc.set_submodule_ssh(&runner, at, Some(&own_key))
             .await
             .unwrap();
         let after = loc.submodule_ssh(&runner, at).await.unwrap();
         assert_eq!(after.key.as_deref(), Some(own_key.as_str()));
-        assert_eq!(after.inherited, repo_key, "and still says what it left");
+        assert_eq!(after.inherited, inherited, "and still says what it left");
 
         loc.set_submodule_ssh(&runner, at, None).await.unwrap();
         assert_eq!(loc.submodule_ssh(&runner, at).await.unwrap().key, None);
