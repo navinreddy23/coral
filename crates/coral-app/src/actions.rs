@@ -614,10 +614,20 @@ pub async fn repo_action(
     // operation started and never saying what became of it — in the log somebody opens to
     // find out exactly that.
     let entry = crate::activity::started(at, named);
+    // Out here with the entry, for the same reason: what each connection did is read after
+    // the work, cancelled or not.
+    let trail = crate::trail::start();
+    let held = trail.as_ref();
     let outcome = crate::transfer::watched(&app, at, named, quiet, |report| async move {
-        act(at, action, named, &|p| report.progress(p)).await
+        act(at, action, named, &|p| report.progress(p), held).await
     })
     .await;
+    let watch = if quiet {
+        crate::trail::Watch::Changes
+    } else {
+        crate::trail::Watch::Everything
+    };
+    crate::trail::record(at, held, watch).await;
 
     match outcome {
         Ok(done) => {
@@ -665,7 +675,15 @@ async fn logged(
     // Recorded before anything can fail, so a repository that cannot even be discovered still
     // leaves the attempt in the log.
     let entry = crate::activity::started(path, label);
-    match act(path, action, label, report).await {
+    let watch = if action.reaches_network() {
+        crate::trail::Watch::Everything
+    } else {
+        crate::trail::Watch::Connections
+    };
+    let trail = crate::trail::start();
+    let done = act(path, action, label, report, trail.as_ref()).await;
+    crate::trail::record(path, trail.as_ref(), watch).await;
+    match done {
         Ok(outcome) => {
             // `conflicted` is set by a merge or rebase that stopped, and by a push whose refs
             // the remote refused. Both used to be logged as "finished", so the record of a
@@ -689,8 +707,13 @@ async fn act(
     action: Action,
     label: &str,
     report: &(dyn Fn(&coral_core::remote::Progress) + Sync),
+    trail: Option<&coral_core::relay::SshTrail>,
 ) -> Result<ActionOutcome, IpcError> {
     let runner = GitRunner::discover().await?;
+    let runner = match trail {
+        Some(trail) => runner.with_ssh_trail(trail),
+        None => runner,
+    };
     let loc = RepoLocation::discover(&runner, std::path::Path::new(path)).await?;
 
     if action.steps_journal() {

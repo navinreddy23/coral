@@ -213,7 +213,12 @@ pub async fn repo_clone(
         sparse,
     } = request;
     let mut settings = profiles.read().current().settings.clone();
+    let trail = crate::trail::start();
     let runner = coral_core::process::GitRunner::discover().await?;
+    let runner = match &trail {
+        Some(trail) => runner.with_ssh_trail(trail),
+        None => runner,
+    };
     // The form's own choice wins over the profile's, since it was made about this clone; the
     // profile is the default the form was filled in with.
     let key = ssh_key
@@ -237,7 +242,9 @@ pub async fn repo_clone(
     let cloning = crate::transfer::watched(&app, &key, "Clone", false, move |report| async move {
         coral_core::create::clone(&runner, &what, |p| report.progress(&p)).await
     });
-    match cloning.await {
+    let cloned = cloning.await;
+    crate::trail::record(&parent, trail.as_ref(), crate::trail::Watch::Connections).await;
+    match cloned {
         Ok(made) => {
             logged.finished();
             // Anything git said that was not progress. A clone can exit 0 and check nothing

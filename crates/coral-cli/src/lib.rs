@@ -720,6 +720,9 @@ pub async fn run(argv: Vec<OsString>) -> output::Rendered {
     ) {
         coral_core::hostkey::configure(binary, session);
     }
+    if let Ok(binary) = std::env::current_exe() {
+        coral_core::relay::configure(binary);
+    }
     for (host, fingerprint) in &cli.trust_host_key {
         coral_core::hostkey::trust(host, fingerprint.clone());
     }

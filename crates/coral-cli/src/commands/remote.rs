@@ -3,8 +3,10 @@ use std::path::Path;
 
 use coral_core::CoralError;
 use coral_core::process::GitRunner;
+use coral_core::relay::SshTrail;
 use coral_core::remote::{PullMode, PushOpts, PushResult, Remote};
 use coral_core::repo::RepoLocation;
+use coral_core::sshlog::SshConnection;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Mode {
@@ -53,6 +55,8 @@ pub struct Transfer {
     /// Phases git reported, in order, one entry per phase rather than per update.
     pub phases: Vec<String>,
     pub results: Vec<PushResult>,
+    /// What each ssh connection did: the keys it offered and the one that signed in.
+    pub ssh: Vec<SshConnection>,
 }
 
 impl crate::output::Human for Transfer {
@@ -60,6 +64,9 @@ impl crate::output::Human for Transfer {
         let mut s = self.what.clone();
         for p in &self.phases {
             let _ = write!(s, "\n  {p}");
+        }
+        for c in &self.ssh {
+            let _ = write!(s, "\n  {}", c.summary());
         }
         for r in &self.results {
             let _ = write!(
@@ -76,6 +83,22 @@ async fn open(path: &Path) -> Result<(GitRunner, RepoLocation), CoralError> {
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
     Ok((runner, loc))
+}
+
+/// As [`open`], with every ssh the runner's git starts logged to a trail of its own. Without
+/// one, which a full temporary directory leaves, the transfer runs unwatched.
+async fn trailed(path: &Path) -> Result<(GitRunner, RepoLocation, Option<SshTrail>), CoralError> {
+    let (runner, loc) = open(path).await?;
+    let trail = SshTrail::new().ok();
+    let runner = match &trail {
+        Some(trail) => runner.with_ssh_trail(trail),
+        None => runner,
+    };
+    Ok((runner, loc, trail))
+}
+
+fn connections(trail: Option<&SshTrail>) -> Vec<SshConnection> {
+    trail.map(SshTrail::connections).unwrap_or_default()
 }
 
 /// Collects one summary line per completed phase, rather than one per progress update.
@@ -147,7 +170,7 @@ pub async fn fetch(
     remote: Option<String>,
     prune: bool,
 ) -> Result<Transfer, CoralError> {
-    let (runner, loc) = open(path).await?;
+    let (runner, loc, trail) = trailed(path).await?;
     let mut phases = Phases::default();
     loc.fetch(&runner, remote.as_deref(), prune, |p| phases.record(&p))
         .await?;
@@ -155,6 +178,7 @@ pub async fn fetch(
         what: format!("fetched {}", remote.as_deref().unwrap_or("all remotes")),
         phases: phases.0,
         results: Vec::new(),
+        ssh: connections(trail.as_ref()),
     })
 }
 
@@ -167,7 +191,7 @@ pub async fn deepen(
     remote: Option<String>,
     how: coral_core::remote::Deepen,
 ) -> Result<Transfer, CoralError> {
-    let (runner, loc) = open(path).await?;
+    let (runner, loc, trail) = trailed(path).await?;
     let mut phases = Phases::default();
     loc.deepen(&runner, remote.as_deref(), how, |p| phases.record(&p))
         .await?;
@@ -181,6 +205,7 @@ pub async fn deepen(
         what,
         phases: phases.0,
         results: Vec::new(),
+        ssh: connections(trail.as_ref()),
     })
 }
 
@@ -231,13 +256,14 @@ pub async fn auto_fetch(
 /// # Errors
 /// Propagates git failures. A rejected ref is reported in the results, not as an error.
 pub async fn push(path: &Path, opts: PushOpts) -> Result<Transfer, CoralError> {
-    let (runner, loc) = open(path).await?;
+    let (runner, loc, trail) = trailed(path).await?;
     let mut phases = Phases::default();
     let results = loc.push(&runner, &opts, |p| phases.record(&p)).await?;
     Ok(Transfer {
         what: "pushed".to_owned(),
         phases: phases.0,
         results,
+        ssh: connections(trail.as_ref()),
     })
 }
 

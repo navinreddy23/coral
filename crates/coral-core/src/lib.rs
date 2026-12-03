@@ -30,6 +30,7 @@ pub mod proposal;
 mod prose;
 pub mod reflog;
 pub mod refs;
+pub mod relay;
 pub mod remote;
 pub mod repo;
 pub mod rerere;

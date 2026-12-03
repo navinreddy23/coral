@@ -502,6 +502,8 @@ fn directory(path: PathBuf) -> Option<PathBuf> {
 pub struct GitRunner {
     git: GitInstall,
     version: GitVersion,
+    /// What sends this runner's ssh through a trail's relay, when it carries one.
+    ssh_trail: Vec<(&'static str, std::ffi::OsString)>,
 }
 
 impl GitRunner {
@@ -557,6 +559,7 @@ impl GitRunner {
                 minor: 0,
                 patch: 0,
             },
+            ssh_trail: Vec::new(),
         };
         let out = probe
             .output(GitCommand::bare("version", GitClass::Read).arg("--version"))
@@ -581,6 +584,14 @@ impl GitRunner {
     #[must_use]
     pub const fn version(&self) -> GitVersion {
         self.version
+    }
+
+    /// This runner, with every ssh its commands start logged to `trail`. Every class of
+    /// command, not only the network's: a checkout's LFS smudge reaches the server too.
+    #[must_use]
+    pub fn with_ssh_trail(mut self, trail: &crate::relay::SshTrail) -> Self {
+        self.ssh_trail = trail.env();
+        self
     }
 
     #[must_use]
@@ -908,6 +919,9 @@ impl GitRunner {
             for (key, value) in crate::hostkey::askpass_env() {
                 c.env(key, value);
             }
+        }
+        for (key, value) in &self.ssh_trail {
+            c.env(key, value);
         }
         for (key, value) in &cmd.env {
             c.env(key, value);
