@@ -8,8 +8,10 @@
 use coral_app_lib as app;
 use coral_app_lib::trail::{Watch, lines, unwatched_note};
 use coral_core::sshlog::{OfferedKey, SshConnection, SshOutcome};
+#[cfg(unix)]
 use coral_core::testutil::TestRepo;
 
+#[cfg(unix)]
 fn ssh_on_path() -> bool {
     std::env::var_os("PATH")
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("ssh").is_file()))

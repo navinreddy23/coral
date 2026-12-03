@@ -7,6 +7,7 @@ use coral_core::ssh::{
     InheritedSsh, KeyToTry, SshConfig, SshOverrides, SshVerdict, command_for, default_directory,
     expanded, inherited, key_at, key_in_command, keys_in,
 };
+#[cfg(unix)]
 use coral_core::sshlog::SshOutcome;
 use coral_core::testutil::TestRepo;
 use std::path::Path;
@@ -773,6 +774,7 @@ fn fake_ssh(dir: &Path, log: &str, fails: Option<&str>) -> String {
     ssh.display().to_string()
 }
 
+#[cfg(unix)]
 /// A repository whose `origin` is a bare one on this machine, reached by an ssh URL.
 fn served() -> (TestRepo, tempfile::TempDir) {
     let repo = fixture();
@@ -797,6 +799,7 @@ async fn origin(loc: &RepoLocation, runner: &GitRunner) -> coral_core::remote::R
         .unwrap()
 }
 
+#[cfg(unix)]
 /// Whether git would run an ssh named in this process's environment over any configuration.
 ///
 /// The tests that try the key "as configured" stand aside then: that would be the developer's
