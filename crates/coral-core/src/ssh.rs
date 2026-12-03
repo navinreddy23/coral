@@ -643,30 +643,13 @@ impl RepoLocation {
         }
         let logs = tempfile::tempdir()?;
         let log = logs.path().join("ssh.log");
-        let watched = is_ssh(&test.command);
-        let run = if watched {
-            // The log level straight after the program, where it wins over one the command or
-            // the config sets, as ssh takes the first; an option rather than `-v`, which ssh would
-            // hand on to a `ProxyJump` to print into git's output. Then a bounded wait for a host
-            // that never answers, after the command, so one it sets wins.
-            let command = test.command.trim_start();
-            let (program, rest) = command
-                .split_once(char::is_whitespace)
-                .unwrap_or((command, ""));
-            format!(
-                "{program} -o LogLevel=DEBUG1 -E {} {rest} -o ConnectTimeout=15",
-                crate::process::shell_word(&log.display().to_string())
-            )
-        } else {
-            test.command.clone()
-        };
         let listed = runner
             .output(
                 GitCommand::network("ls-remote", self.display_path())
                     .args(["ls-remote", "--symref"])
                     .arg(&test.url)
                     .arg("HEAD")
-                    .env("GIT_SSH_COMMAND", run),
+                    .env("GIT_SSH_COMMAND", logged(&test.command, &log)),
             )
             .await;
         if let Ok(bytes) = std::fs::read(&log) {
@@ -723,6 +706,27 @@ fn none_if_empty(value: &str) -> Option<&str> {
     if value.is_empty() { None } else { Some(value) }
 }
 
+/// The command a key test runs: `command`, logging into `log` when it is OpenSSH.
+///
+/// The options straight after the program, where they win over the same ones later in the
+/// command or in the config, as ssh takes the first. The level as an option rather than `-v`,
+/// which ssh would hand on to a `ProxyJump` to print into git's output. No shared connection,
+/// or a test would ride on a master already signed in and try no key at all. Then a bounded
+/// wait for a host that never answers, after the command, so one it sets wins.
+fn logged(command: &str, log: &Path) -> String {
+    if !is_ssh(command) {
+        return command.to_owned();
+    }
+    let command = command.trim_start();
+    let (program, rest) = command
+        .split_once(char::is_whitespace)
+        .unwrap_or((command, ""));
+    format!(
+        "{program} -o LogLevel=DEBUG1 -o ControlPath=none -E {} {rest} -o ConnectTimeout=15",
+        crate::process::shell_word(&log.display().to_string())
+    )
+}
+
 /// Whether a command runs OpenSSH, which understands the `-o LogLevel -E` the test adds.
 fn is_ssh(command: &str) -> bool {
     let program = command
@@ -759,5 +763,29 @@ fn verdict_of(last: Option<&crate::sshlog::SshConnection>) -> SshVerdict {
         Some(SshOutcome::CouldNotSign { .. }) => SshVerdict::CouldNotSign,
         Some(SshOutcome::NoAnswer { .. }) => SshVerdict::NoConnection,
         None => SshVerdict::Failed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Path, logged};
+
+    #[test]
+    fn a_key_test_logs_and_never_rides_on_a_shared_connection() {
+        // Found by review: with a master already open, testing the agent said "reads it" while
+        // offering no key at all.
+        let run = logged(
+            "ssh -F none -i '/k/bob' -o ControlMaster=auto",
+            Path::new("/t/ssh.log"),
+        );
+        assert!(
+            run.starts_with("ssh -o LogLevel=DEBUG1 -o ControlPath=none -E '/t/ssh.log' -F none"),
+            "{run}"
+        );
+        assert!(run.ends_with("-o ConnectTimeout=15"), "{run}");
+        assert_eq!(
+            logged("plink -batch", Path::new("/t/ssh.log")),
+            "plink -batch"
+        );
     }
 }

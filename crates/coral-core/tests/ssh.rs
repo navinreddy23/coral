@@ -797,9 +797,26 @@ async fn origin(loc: &RepoLocation, runner: &GitRunner) -> coral_core::remote::R
         .unwrap()
 }
 
+/// Whether git would run an ssh named in this process's environment over any configuration.
+///
+/// The tests that try the key "as configured" stand aside then: that would be the developer's
+/// own command, and their own keys, which no test is to use.
+fn ssh_from_the_environment() -> bool {
+    let set = ["GIT_SSH_COMMAND", "GIT_SSH"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some());
+    if set {
+        eprintln!("skipped: GIT_SSH_COMMAND or GIT_SSH is set, and would be what is tried");
+    }
+    set
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_that_reads_the_repository_says_so_and_which_key_it_was() {
+    if ssh_from_the_environment() {
+        return;
+    }
     let (repo, bare) = served();
     let fake = fake_ssh(bare.path(), "pinned", None);
     repo.git(["config", "core.sshCommand", &fake]);
@@ -833,6 +850,9 @@ async fn a_key_that_reads_the_repository_says_so_and_which_key_it_was() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn signed_in_as_an_account_that_cannot_read_it_is_the_wrong_key() {
+    if ssh_from_the_environment() {
+        return;
+    }
     let (repo, bare) = served();
     let fake = fake_ssh(
         bare.path(),
@@ -858,6 +878,9 @@ async fn signed_in_as_an_account_that_cannot_read_it_is_the_wrong_key() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_the_server_refuses_is_refused() {
+    if ssh_from_the_environment() {
+        return;
+    }
     let (repo, bare) = served();
     let fake = fake_ssh(
         bare.path(),
