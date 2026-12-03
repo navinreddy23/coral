@@ -4,7 +4,7 @@
 //! forgets the tabs it was asked to put away is worse than not having profiles at all, so
 //! most of what follows is about the outgoing side rather than the incoming one.
 
-use coral_app_lib::profile::{Profiles, slug};
+use coral_app_lib::profile::{Profiles, delete_profile, slug};
 use coral_app_lib::recent::Recents;
 use coral_app_lib::session::{GroupColour, Session};
 use coral_app_lib::tabs::Tabs;
@@ -331,4 +331,116 @@ async fn a_key_chosen_for_one_clone_is_not_overwritten_by_the_profile_default() 
         !after.contains(&profile_default),
         "not the profile's default"
     );
+}
+
+#[test]
+fn a_tab_opened_as_the_profile_changes_lands_in_the_profile_it_was_opened_from() {
+    // Opening reads git before it records anything, and a profile can change in that time.
+    // The repository was then put into the profile that had just been switched to, with
+    // nothing asking for it there.
+    let dir = config();
+    let profiles = Profiles::load(dir.path().to_path_buf());
+    let personal = profiles.read().current;
+    let work = profiles.create("Work", GroupColour::Lane2);
+    let tabs = Tabs::load(profiles.session_path(&personal));
+    let recents = Recents::load(profiles.recent_path(&personal));
+
+    let (tabs_for, recents_for) = (tabs.file(), recents.file());
+    profiles.switch(&work);
+    tabs.switch_to(profiles.session_path(&work));
+    recents.switch_to(profiles.recent_path(&work));
+
+    let now = tabs.opened_in(&tabs_for, "/srv/personal-late");
+    recents.opened_in(&recents_for, "/srv/personal-late");
+
+    assert!(now.tabs.is_empty(), "work was given nothing");
+    assert_eq!(recents.read(), Vec::new(), "nor its history");
+    let kept = Session::load(&profiles.session_path(&personal));
+    assert_eq!(
+        kept.tabs.len(),
+        1,
+        "personal has it, where it was asked for"
+    );
+    assert_eq!(
+        kept.tabs[0].path.display().to_string(),
+        "/srv/personal-late"
+    );
+    assert_eq!(
+        Recents::load(profiles.recent_path(&personal)).read().len(),
+        1
+    );
+}
+
+#[test]
+fn a_tab_opened_into_a_profile_deleted_meanwhile_brings_nothing_back() {
+    let dir = config();
+    let profiles = Profiles::load(dir.path().to_path_buf());
+    let personal = profiles.read().current;
+    let work = profiles.create("Work", GroupColour::Lane2);
+    profiles.switch(&work);
+    let tabs = Tabs::load(profiles.session_path(&work));
+    let recents = Recents::load(profiles.recent_path(&work));
+    tabs.opened("/srv/work-one");
+
+    let (tabs_for, recents_for) = (tabs.file(), recents.file());
+    let switched = delete_profile(&profiles, &tabs, &recents, &work);
+    assert_eq!(switched.registry.current, personal);
+
+    tabs.opened_in(&tabs_for, "/srv/work-late");
+    recents.opened_in(&recents_for, "/srv/work-late");
+    assert!(
+        !profiles.session_path(&work).parent().unwrap().exists(),
+        "the deleted profile's folder stays deleted"
+    );
+}
+
+#[test]
+fn deleting_the_current_profile_does_not_bring_its_workspace_back() {
+    // Switching away writes what was open to where it came from, and that was done after the
+    // folder had been removed: the profile came back, tabs and all, under a profile of the
+    // same name made later.
+    let dir = config();
+    let profiles = Profiles::load(dir.path().to_path_buf());
+    let personal = profiles.read().current;
+    let work = profiles.create("Work", GroupColour::Lane2);
+    profiles.switch(&work);
+    let tabs = Tabs::load(profiles.session_path(&work));
+    let recents = Recents::load(profiles.recent_path(&work));
+    tabs.opened("/srv/work-one");
+    recents.opened("/srv/work-one");
+
+    let switched = delete_profile(&profiles, &tabs, &recents, &work);
+
+    assert_eq!(switched.registry.current, personal);
+    assert!(
+        switched.session.tabs.is_empty(),
+        "personal's own tabs, not work's"
+    );
+    assert!(
+        !profiles.session_path(&work).parent().unwrap().exists(),
+        "its workspace went and stayed gone"
+    );
+    let again = profiles.create("Work", GroupColour::Lane2);
+    assert_eq!(
+        Session::load(&profiles.session_path(&again)).tabs,
+        Vec::new(),
+        "a new profile of the same name starts on nothing"
+    );
+}
+
+#[test]
+fn deleting_another_profile_leaves_the_one_in_use_alone() {
+    let dir = config();
+    let profiles = Profiles::load(dir.path().to_path_buf());
+    let personal = profiles.read().current;
+    let work = profiles.create("Work", GroupColour::Lane2);
+    let tabs = Tabs::load(profiles.session_path(&personal));
+    let recents = Recents::load(profiles.recent_path(&personal));
+    tabs.opened("/srv/personal-one");
+
+    let switched = delete_profile(&profiles, &tabs, &recents, &work);
+
+    assert_eq!(switched.registry.current, personal);
+    assert_eq!(switched.session.tabs.len(), 1);
+    assert!(!profiles.session_path(&work).parent().unwrap().exists());
 }

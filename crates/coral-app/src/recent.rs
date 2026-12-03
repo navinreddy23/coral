@@ -74,6 +74,25 @@ impl Recents {
         self.change(|list| *list = with(list, path, now()));
     }
 
+    /// The file the list in use is kept in, which is what says whose it is.
+    #[must_use]
+    pub fn file(&self) -> PathBuf {
+        self.held().path.clone()
+    }
+
+    /// Records an opening in the list kept at `file`: the one in use, or the one of the profile
+    /// it was asked for in when the profile has changed since, unless that one was deleted.
+    pub fn opened_in(&self, file: &Path, path: &str) {
+        // Under the one lock throughout, so a switch cannot land between the check and the write.
+        let mut held = self.held();
+        if held.path == file {
+            held.list = with(&held.list, path, now());
+            store(&held.path, &held.list);
+        } else if file.parent().is_some_and(Path::is_dir) {
+            store(file, &with(&read(file), path, now()));
+        }
+    }
+
     /// Empties the list. The repositories themselves are not touched.
     pub fn clear(&self) {
         self.change(Vec::clear);
