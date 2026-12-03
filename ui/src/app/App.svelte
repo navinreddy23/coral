@@ -16,6 +16,7 @@
   import { SectionsState } from '../state/sections.svelte';
   import DiffView from './DiffView.svelte';
   import { inTheWay, refusedToRebase } from './overwrite';
+  import { movesHead } from './head';
   import { DiffState } from '../state/diff.svelte';
   import { SyntaxState } from '../state/syntax.svelte';
   import { GrepState } from '../state/grep.svelte';
@@ -1768,9 +1769,7 @@
     // in its tooltip and then undid a different one.
     void readJournal(path);
 
-    // A checkout moves HEAD, and leaving the view where it was is the commonest way to end up
-    // reading the branch that was just left.
-    if (action.kind === 'checkout') {
+    if (movesHead(action)) {
       const opened = await open(path).catch(() => null);
       if (!here()) return true;
       if (opened) info = opened;
