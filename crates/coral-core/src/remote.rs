@@ -15,6 +15,36 @@ pub struct Remote {
     pub push_url: String,
 }
 
+impl Remote {
+    /// Whether git reaches it over ssh, to fetch or to push.
+    #[must_use]
+    pub fn over_ssh(&self) -> bool {
+        over_ssh(&self.fetch_url) || over_ssh(&self.push_url)
+    }
+}
+
+/// Whether git would run ssh for `url`: an `ssh://` URL, or the scp-like `[user@]host:path`.
+///
+/// git's own rule, from `url_is_local_not_ssh` in `connect.c`: a colon with no slash before
+/// it is a host, unless it is a Windows drive. A `helper::address` belongs to a remote helper.
+#[must_use]
+pub fn over_ssh(url: &str) -> bool {
+    let url = url.trim();
+    if let Some((scheme, _)) = url.split_once("://") {
+        return matches!(scheme, "ssh" | "git+ssh" | "ssh+git");
+    }
+    let Some(colon) = url.find(':') else {
+        return false;
+    };
+    let helper = url[colon..].starts_with("::")
+        && url[..colon]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
+    let slash_first = url.find('/').is_some_and(|slash| slash < colon);
+    let drive = cfg!(windows) && colon == 1 && url.as_bytes()[0].is_ascii_alphabetic();
+    !helper && !slash_first && !drive
+}
+
 /// How much more of a shallow clone's history to fetch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
@@ -607,5 +637,42 @@ impl RepoLocation {
         }
 
         self.run_stoppable_watching(runner, cmd, on_progress).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::over_ssh;
+
+    #[test]
+    fn ssh_urls_and_scp_like_addresses_are_ssh() {
+        for url in [
+            "ssh://git@example.org/team/project.git",
+            "ssh://git@example.org:2222/team/project.git",
+            "git+ssh://example.org/project.git",
+            "git@gitlab.com:open-source-23/coral.git",
+            "example.org:project.git",
+            "[git@example.org:2222]:project.git",
+            "  git@github.com:me/thing.git  ",
+        ] {
+            assert!(over_ssh(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn everything_else_is_not() {
+        for url in [
+            "https://github.com/torvalds/linux.git",
+            "http://example.org/x.git",
+            "git://example.org/x.git",
+            "file:///srv/git/x.git",
+            "/srv/git/x.git",
+            "../sibling.git",
+            "./with:colon/after/slash",
+            "persistent-https::https://example.org/x.git",
+            "",
+        ] {
+            assert!(!over_ssh(url), "{url}");
+        }
     }
 }
