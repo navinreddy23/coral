@@ -625,7 +625,11 @@ for c in d.get("ssh") or [c for t in d.get("tested", []) for c in t["connections
         >"$DIR/logged.json" 2>"$DIR/logged.err" || { cat "$DIR/logged.json" "$DIR/logged.err" >&2; fail "the logged push"; }
     [ "$(said < "$DIR/logged.json")" = "$BOB | $BOB" ] || fail "coral said '$(said < "$DIR/logged.json")' for a push"
     [ "$(offered_since "$lm")" = "$BOB" ] || fail "the server was offered '$(offered_since "$lm")' for the push"
-    say "ok   a fetch of two remotes logs both connections, and a push its own"
+    # A pull's outcome has no room for them, so they go to stderr after its progress.
+    PATH="$DIR/bin:$PATH" "$CORAL" --json --repo "$DIR/logged" pull >"$DIR/logged.json" 2>"$DIR/logged.err" \
+        || { cat "$DIR/logged.json" "$DIR/logged.err" >&2; fail "the logged pull"; }
+    grep -q "$BOB); signed in with it" "$DIR/logged.err" || { cat "$DIR/logged.err" >&2; fail "the pull did not say bob signed in"; }
+    say "ok   a fetch of two remotes logs both connections, and a push and a pull their own"
 
     # 22. No pin, an agent holding dave then bob: dave refused, bob taken, in that order. The
     # config names a key that is not there, so ssh's default files, the owner's, are never read.
@@ -645,9 +649,11 @@ for c in d.get("ssh") or [c for t in d.get("tested", []) for c in t["connections
     # 23. Pinned to dave: refused, said so, and the fetch's own error is what it always was.
     git -C "$DIR/logged" config core.sshCommand "$(pin dave)"
     lm=$(log_mark)
-    if PATH="$DIR/bin:$PATH" "$CORAL" --json --repo "$DIR/logged" fetch >"$DIR/logged.json" 2>/dev/null; then
+    if PATH="$DIR/bin:$PATH" "$CORAL" --json --repo "$DIR/logged" fetch >"$DIR/logged.json" 2>"$DIR/logged.err"; then
         fail "dave fetched bob's project"
     fi
+    grep -q "$DAVE); the server refused every key" "$DIR/logged.err" \
+        || { cat "$DIR/logged.err" >&2; fail "a failed fetch did not say which key was refused"; }
     field error message < "$DIR/logged.json" | grep -q "Permission denied (publickey)" \
         || { cat "$DIR/logged.json" >&2; fail "ssh's refusal did not reach the message through the relay"; }
     [ "$(offered_since "$lm")" = "$DAVE" ] || fail "the server was offered '$(offered_since "$lm")', not dave"
@@ -665,6 +671,10 @@ for c in d.get("ssh") or [c for t in d.get("tested", []) for c in t["connections
         got=$(said < "$DIR/tested.json")
         [ "$got" = "$keys" ] || fail "ssh-test --key $who logged '$got'"
     done
+    if PATH="$DIR/bin:$PATH" "$CORAL" --repo "$DIR/logged" ssh-test no-such --agent >"$DIR/tested.out" 2>&1; then
+        fail "ssh-test of a remote that is not there passed"
+    fi
+    grep -q "not a remote" "$DIR/tested.out" || fail "ssh-test no-such said '$(cat "$DIR/tested.out")'"
     git -C "$DIR/logged" config core.sshCommand "ssh -F $DIR/agent_config"
     PATH="$DIR/bin:$PATH" "$CORAL" --json --repo "$DIR/logged" ssh-test --agent >"$DIR/tested.json" 2>/dev/null \
         || fail "ssh-test --agent"

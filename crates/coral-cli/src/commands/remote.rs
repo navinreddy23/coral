@@ -102,6 +102,20 @@ fn connections(trail: Option<&SshTrail>) -> Vec<SshConnection> {
     trail.map(SshTrail::connections).unwrap_or_default()
 }
 
+/// The transfer's result, with each ssh connection said on stderr first when it failed: that
+/// is when which key was offered matters most, and the error has no room for it.
+fn said_if_failed<T>(
+    result: Result<T, CoralError>,
+    trail: Option<&SshTrail>,
+) -> Result<T, CoralError> {
+    if result.is_err() {
+        for c in connections(trail) {
+            eprintln!("{}", c.summary());
+        }
+    }
+    result
+}
+
 /// Collects one summary line per completed phase, rather than one per progress update.
 #[derive(Default)]
 struct Phases(Vec<String>);
@@ -173,8 +187,10 @@ pub async fn fetch(
 ) -> Result<Transfer, CoralError> {
     let (runner, loc, trail) = trailed(path).await?;
     let mut phases = Phases::default();
-    loc.fetch(&runner, remote.as_deref(), prune, |p| phases.record(&p))
-        .await?;
+    let fetched = loc
+        .fetch(&runner, remote.as_deref(), prune, |p| phases.record(&p))
+        .await;
+    said_if_failed(fetched, trail.as_ref())?;
     Ok(Transfer {
         what: format!("fetched {}", remote.as_deref().unwrap_or("all remotes")),
         phases: phases.0,
@@ -194,8 +210,10 @@ pub async fn deepen(
 ) -> Result<Transfer, CoralError> {
     let (runner, loc, trail) = trailed(path).await?;
     let mut phases = Phases::default();
-    loc.deepen(&runner, remote.as_deref(), how, |p| phases.record(&p))
-        .await?;
+    let deepened = loc
+        .deepen(&runner, remote.as_deref(), how, |p| phases.record(&p))
+        .await;
+    said_if_failed(deepened, trail.as_ref())?;
     let what = match how {
         coral_core::remote::Deepen::By { commits } => {
             format!("fetched {commits} more commits of history")
@@ -259,7 +277,8 @@ pub async fn auto_fetch(
 pub async fn push(path: &Path, opts: PushOpts) -> Result<Transfer, CoralError> {
     let (runner, loc, trail) = trailed(path).await?;
     let mut phases = Phases::default();
-    let results = loc.push(&runner, &opts, |p| phases.record(&p)).await?;
+    let pushed = loc.push(&runner, &opts, |p| phases.record(&p)).await;
+    let results = said_if_failed(pushed, trail.as_ref())?;
     Ok(Transfer {
         what: "pushed".to_owned(),
         phases: phases.0,
@@ -277,16 +296,22 @@ pub async fn pull(
     remote: Option<String>,
     mode: Mode,
 ) -> Result<coral_core::ops::OpOutcome, CoralError> {
-    let (runner, loc) = open(path).await?;
+    let (runner, loc, trail) = trailed(path).await?;
     // On stderr with carriage returns, as the clone does it: stdout carries the envelope, and
     // a pull of anything large is a wait worth showing.
-    loc.pull(&runner, remote.as_deref(), mode.into(), false, |p| {
-        eprint!(
-            "\r{} {}% ({}/{})\x1b[K",
-            p.phase, p.percent, p.current, p.total
-        );
-    })
-    .await
+    let pulled = loc
+        .pull(&runner, remote.as_deref(), mode.into(), false, |p| {
+            eprint!(
+                "\r{} {}% ({}/{})\x1b[K",
+                p.phase, p.percent, p.current, p.total
+            );
+        })
+        .await;
+    // On stderr as well, after the progress, since the outcome has no room for them.
+    for c in connections(trail.as_ref()) {
+        eprintln!("\r{}\x1b[K", c.summary());
+    }
+    pulled
 }
 
 #[derive(serde::Serialize)]
@@ -337,8 +362,17 @@ pub async fn ssh_test(
     key: KeyToTry,
 ) -> Result<SshTests, CoralError> {
     let (runner, loc) = open(path).await?;
+    let remotes = loc.remotes(&runner).await?;
+    if let Some(named) = remote.as_ref()
+        && !remotes.iter().any(|r| r.name == *named)
+    {
+        return Err(CoralError::Refused {
+            label: "ssh-test",
+            detail: format!("{named} is not a remote of this repository"),
+        });
+    }
     let mut tested = Vec::new();
-    for found in loc.remotes(&runner).await? {
+    for found in remotes {
         if remote.as_ref().is_none_or(|named| *named == found.name) {
             tested.push(loc.test_ssh(&runner, &found, &key).await?);
         }
