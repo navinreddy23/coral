@@ -6,6 +6,7 @@ use coral_core::process::GitRunner;
 use coral_core::relay::SshTrail;
 use coral_core::remote::{PullMode, PushOpts, PushResult, Remote};
 use coral_core::repo::RepoLocation;
+use coral_core::ssh::{KeyToTry, SshTest, SshVerdict};
 use coral_core::sshlog::SshConnection;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -286,4 +287,61 @@ pub async fn pull(
         );
     })
     .await
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshTests {
+    pub tested: Vec<SshTest>,
+}
+
+impl crate::output::Human for SshTests {
+    fn human(&self) -> String {
+        if self.tested.is_empty() {
+            return "no remotes to try a key on".to_owned();
+        }
+        let mut s = String::new();
+        for test in &self.tested {
+            if !s.is_empty() {
+                s.push('\n');
+            }
+            let _ = write!(s, "{}: {}", test.remote, verdict_said(&test.verdict));
+            for c in &test.connections {
+                let _ = write!(s, "\n  {}", c.summary());
+            }
+        }
+        s
+    }
+}
+
+fn verdict_said(verdict: &SshVerdict) -> String {
+    match verdict {
+        SshVerdict::Reads { head: Some(head) } => format!("reads it; HEAD is {head}"),
+        SshVerdict::Reads { head: None } => "reads it".to_owned(),
+        SshVerdict::CannotRead => "signed in, as an account that cannot read it".to_owned(),
+        SshVerdict::Refused => "every key refused".to_owned(),
+        SshVerdict::CouldNotSign => "the server would take the key; ssh could not sign".to_owned(),
+        SshVerdict::NoConnection => "could not connect".to_owned(),
+        SshVerdict::Failed => "failed".to_owned(),
+        SshVerdict::NotSsh => "not reached over ssh".to_owned(),
+    }
+}
+
+/// Tries a key against one remote or all of them, without saving anything.
+///
+/// # Errors
+/// An unknown host key, unless `--trust-host-key` named it; git failures not about a remote.
+pub async fn ssh_test(
+    path: &Path,
+    remote: Option<String>,
+    key: KeyToTry,
+) -> Result<SshTests, CoralError> {
+    let (runner, loc) = open(path).await?;
+    let mut tested = Vec::new();
+    for found in loc.remotes(&runner).await? {
+        if remote.as_ref().is_none_or(|named| *named == found.name) {
+            tested.push(loc.test_ssh(&runner, &found, &key).await?);
+        }
+    }
+    Ok(SshTests { tested })
 }

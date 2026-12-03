@@ -354,6 +354,11 @@ export type InheritedSsh = { "variable": "GIT_SSH_COMMAND", command: string, } |
 export type Judged = { oid: string, verdict: Verdict, };
 
 /**
+ * The key to try against a repository's ssh remotes.
+ */
+export type KeyToTry = { "kind": "asConfigured" } | { "kind": "agent" } | { "kind": "key", path: string, };
+
+/**
  * A file locked on the LFS server.
  */
 export type LfsLock = { id: string, path: string, 
@@ -811,7 +816,29 @@ useAgent: boolean, publicKey: string | null, credentialHelper: string | null, };
 /**
  * Ssh as it stands for one repository: what will happen, what it inherits, what it sets.
  */
-export type SshScopes = { effective: SshConfig, global: SshConfig, local: SshOverrides, inherited: InheritedSsh | null, };
+export type SshScopes = { effective: SshConfig, global: SshConfig, local: SshOverrides, inherited: InheritedSsh | null, 
+/**
+ * The remotes git reaches over ssh here: the ones a key can be tried against.
+ */
+remotes: Array<string>, };
+
+/**
+ * One remote, tried.
+ */
+export type SshTest = { remote: string, url: string, 
+/**
+ * What git was told to run, before Coral asked it to log.
+ */
+command: string, connections: Array<SshConnection>, verdict: SshVerdict, 
+/**
+ * git's own account of a failure; empty when it read the repository.
+ */
+detail: string, };
+
+/**
+ * How trying a key against one remote ended.
+ */
+export type SshVerdict = { "kind": "reads", head: string | null, } | { "kind": "cannotRead" } | { "kind": "refused" } | { "kind": "couldNotSign" } | { "kind": "noConnection" } | { "kind": "failed" } | { "kind": "notSsh" };
 
 /**
  * One entry on the stash stack.

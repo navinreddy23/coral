@@ -660,7 +660,8 @@
   const tools = new ToolsState();
   const openRequests = new RequestsState();
   const assist = new AssistState();
-  const ssh = new SshState();
+  // Asks, as a fetch does, when a key test meets a host ssh has not seen.
+  const ssh = new SshState(trustHost);
   const toasts = new ToastsState();
   const updates = new UpdateState();
   const autoFetch = new AutoFetchState();

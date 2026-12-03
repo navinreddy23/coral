@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{AppConfig, Scope};
 use crate::error::CoralError;
-use crate::process::GitRunner;
+use crate::process::{GitCommand, GitRunner};
 use crate::repo::RepoLocation;
 
 /// How git is told to reach an ssh server.
@@ -93,6 +93,8 @@ pub struct SshScopes {
     pub global: SshConfig,
     pub local: SshOverrides,
     pub inherited: Option<InheritedSsh>,
+    /// The remotes git reaches over ssh here: the ones a key can be tried against.
+    pub remotes: Vec<String>,
 }
 
 impl SshScopes {
@@ -107,6 +109,56 @@ impl SshScopes {
             None => "ssh".to_owned(),
         }
     }
+}
+
+/// The key to try against a repository's ssh remotes.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum KeyToTry {
+    /// What git would use here now, from either level or the environment.
+    AsConfigured,
+    /// Whatever the agent and `~/.ssh/config` offer.
+    Agent,
+    /// This key alone, saved anywhere or not.
+    Key { path: String },
+}
+
+/// How trying a key against one remote ended.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SshVerdict {
+    /// Signed in and read it. `head` is the branch its HEAD names, when it names one.
+    Reads { head: Option<String> },
+    /// Signed in, as an account that cannot read this repository: the wrong key for it.
+    CannotRead,
+    /// The server took none of the keys offered, or there was none to offer.
+    Refused,
+    /// The server would take a key ssh could not sign with: the agent refused it, or it needs
+    /// a passphrase.
+    CouldNotSign,
+    /// Never got as far as offering a key.
+    NoConnection,
+    /// Failed through a program whose keys Coral cannot see.
+    Failed,
+    /// Reached over something other than ssh, so there is no key to try.
+    NotSsh,
+}
+
+/// One remote, tried.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+#[serde(rename_all = "camelCase")]
+pub struct SshTest {
+    pub remote: String,
+    pub url: String,
+    /// What git was told to run, before Coral asked it to log.
+    pub command: String,
+    pub connections: Vec<crate::sshlog::SshConnection>,
+    pub verdict: SshVerdict,
+    /// git's own account of a failure; empty when it read the repository.
+    pub detail: String,
 }
 
 /// One private key on disk, found in `~/.ssh` or chosen from anywhere.
@@ -460,6 +512,13 @@ impl RepoLocation {
                 std::env::var_os("GIT_SSH_COMMAND"),
                 std::env::var_os("GIT_SSH"),
             ),
+            remotes: self
+                .remotes(runner)
+                .await?
+                .into_iter()
+                .filter(crate::remote::Remote::over_ssh)
+                .map(|r| r.name)
+                .collect(),
         })
     }
 
@@ -538,6 +597,86 @@ impl RepoLocation {
         .await
     }
 
+    /// Tries `key` against `remote`: signs in and lists its HEAD, the least that proves the
+    /// account can read it. Changes nothing, saved settings included.
+    ///
+    /// `ls-remote` starts one ssh, so telling it to log here is enough; no relay is needed,
+    /// and this works where there is none.
+    ///
+    /// # Errors
+    /// An unknown host key, for the window to ask about and try again; and git failures that
+    /// are not about the remote, such as a repository that has gone.
+    pub async fn test_ssh(
+        &self,
+        runner: &GitRunner,
+        remote: &crate::remote::Remote,
+        key: &KeyToTry,
+    ) -> Result<SshTest, CoralError> {
+        let url = [&remote.fetch_url, &remote.push_url]
+            .into_iter()
+            .find(|url| crate::remote::over_ssh(url));
+        let command = match key {
+            KeyToTry::AsConfigured => self.ssh_scopes(runner, AppConfig::default()).await?.runs(),
+            KeyToTry::Agent => "ssh".to_owned(),
+            KeyToTry::Key { path } => command_for(path),
+        };
+        let mut test = SshTest {
+            remote: remote.name.clone(),
+            url: url.unwrap_or(&remote.fetch_url).clone(),
+            command,
+            connections: Vec::new(),
+            verdict: SshVerdict::NotSsh,
+            detail: String::new(),
+        };
+        if url.is_none() {
+            return Ok(test);
+        }
+        let logs = tempfile::tempdir()?;
+        let log = logs.path().join("ssh.log");
+        let watched = is_ssh(&test.command);
+        let run = if watched {
+            // The log level straight after the program, where it wins over one the command or
+            // the config sets, as ssh takes the first; an option rather than `-v`, which ssh would
+            // hand on to a `ProxyJump` to print into git's output. Then a bounded wait for a host
+            // that never answers, after the command, so one it sets wins.
+            let command = test.command.trim_start();
+            let (program, rest) = command
+                .split_once(char::is_whitespace)
+                .unwrap_or((command, ""));
+            format!(
+                "{program} -o LogLevel=DEBUG1 -E {} {rest} -o ConnectTimeout=15",
+                crate::process::shell_word(&log.display().to_string())
+            )
+        } else {
+            test.command.clone()
+        };
+        let listed = runner
+            .output(
+                GitCommand::network("ls-remote", self.display_path())
+                    .args(["ls-remote", "--symref"])
+                    .arg(&test.url)
+                    .arg("HEAD")
+                    .env("GIT_SSH_COMMAND", run),
+            )
+            .await;
+        if let Ok(bytes) = std::fs::read(&log) {
+            test.connections = crate::sshlog::parse(&String::from_utf8_lossy(&bytes));
+        }
+        match listed {
+            Ok(out) => {
+                test.verdict = SshVerdict::Reads {
+                    head: head_named(&String::from_utf8_lossy(&out.stdout)),
+                };
+            }
+            Err(CoralError::GitExit { stderr, .. }) => {
+                test.verdict = verdict_of(test.connections.last());
+                test.detail = stderr;
+            }
+            Err(other) => return Err(other),
+        }
+        Ok(test)
+    }
+
     async fn read_ssh(&self, runner: &GitRunner, at: Scope<'_>) -> Result<SshConfig, CoralError> {
         let command = self
             .config_get(runner, at, "core.sshCommand")
@@ -562,4 +701,43 @@ impl RepoLocation {
 
 fn none_if_empty(value: &str) -> Option<&str> {
     if value.is_empty() { None } else { Some(value) }
+}
+
+/// Whether a command runs OpenSSH, which understands the `-o LogLevel -E` the test adds.
+fn is_ssh(command: &str) -> bool {
+    let program = command
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_matches(['\'', '"']);
+    Path::new(program)
+        .file_stem()
+        .is_some_and(|stem| stem == "ssh")
+}
+
+/// The branch `ls-remote --symref` says HEAD points at: `ref: refs/heads/main\tHEAD`.
+fn head_named(listed: &str) -> Option<String> {
+    listed.lines().find_map(|line| {
+        let target = line.strip_prefix("ref: ")?.strip_suffix("\tHEAD")?;
+        Some(
+            target
+                .strip_prefix("refs/heads/")
+                .unwrap_or(target)
+                .to_owned(),
+        )
+    })
+}
+
+/// What a failed listing comes to, from how its connection ended.
+fn verdict_of(last: Option<&crate::sshlog::SshConnection>) -> SshVerdict {
+    use crate::sshlog::SshOutcome;
+    match last.map(|c| &c.outcome) {
+        Some(
+            SshOutcome::SignedIn { .. } | SshOutcome::SignedInWithout { .. } | SshOutcome::Reused,
+        ) => SshVerdict::CannotRead,
+        Some(SshOutcome::Refused) => SshVerdict::Refused,
+        Some(SshOutcome::CouldNotSign { .. }) => SshVerdict::CouldNotSign,
+        Some(SshOutcome::NoAnswer { .. }) => SshVerdict::NoConnection,
+        None => SshVerdict::Failed,
+    }
 }

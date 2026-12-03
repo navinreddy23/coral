@@ -360,7 +360,43 @@ const FIXTURES: Record<string, unknown> = {
       credentialHelper: null,
     },
     inherited: null,
+    remotes: ['origin'],
   },
+  ssh_test: [
+    {
+      remote: 'origin',
+      url: 'git@github.com:coral-dev/coral.git',
+      command: "ssh -F none -i '/home/dev/.ssh/id_ed25519' -o IdentitiesOnly=yes",
+      connections: [
+        {
+          host: 'github.com',
+          port: 22,
+          user: 'git',
+          command: "git-upload-pack 'coral-dev/coral.git'",
+          jumpTo: null,
+          offered: [
+            {
+              name: '/home/dev/.ssh/id_ed25519',
+              kind: 'ED25519',
+              fingerprint: 'SHA256:PreviewKeyNotARealFingerprint0000000000000',
+              agent: false,
+            },
+          ],
+          outcome: {
+            kind: 'signedIn',
+            key: {
+              name: '/home/dev/.ssh/id_ed25519',
+              kind: 'ED25519',
+              fingerprint: 'SHA256:PreviewKeyNotARealFingerprint0000000000000',
+              agent: false,
+            },
+          },
+        },
+      ],
+      verdict: { kind: 'reads', head: 'main' },
+      detail: '',
+    },
+  ],
   terminal_defaults: { shell: '/bin/zsh', login: false },
   ssh_keys: [
     {

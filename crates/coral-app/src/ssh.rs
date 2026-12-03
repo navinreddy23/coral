@@ -1,7 +1,8 @@
 use coral_core::config::AppConfig;
 use coral_core::process::GitRunner;
 use coral_core::repo::RepoLocation;
-use coral_core::ssh::{SshConfig, SshKey, SshOverrides, SshScopes};
+use coral_core::ssh::{KeyToTry, SshConfig, SshKey, SshOverrides, SshScopes, SshTest, SshVerdict};
+use coral_core::sshlog::SshOutcome;
 
 use crate::commands::IpcError;
 
@@ -121,4 +122,94 @@ pub async fn ssh_trust_host_key(host: String, fingerprint: String) -> Result<(),
     })?;
     coral_core::hostkey::trust(&host, fingerprint);
     Ok(())
+}
+
+/// Tries a key against each of a repository's remotes, or the one named, without saving it.
+///
+/// Logged like any other operation, a line for each connection and one for what it came to,
+/// so the log says which key reached which repository.
+///
+/// # Errors
+/// [`coral_core::CoralError::UnknownHostKey`] for the window to ask about and try again, and
+/// git failures that are not about a remote.
+#[tauri::command]
+pub async fn ssh_test(
+    path: String,
+    remote: Option<String>,
+    key: KeyToTry,
+) -> Result<Vec<SshTest>, IpcError> {
+    let (runner, loc) = located(&path).await?;
+    let remotes: Vec<_> = loc
+        .remotes(&runner)
+        .await?
+        .into_iter()
+        .filter(|r| remote.as_ref().is_none_or(|named| &r.name == named))
+        .collect();
+    let label = match &key {
+        KeyToTry::AsConfigured => "Test the configured ssh key".to_owned(),
+        KeyToTry::Agent => "Test the ssh agent's keys".to_owned(),
+        KeyToTry::Key { path } => format!("Test ssh key {path}"),
+    };
+    let entry = crate::activity::started(&path, &label);
+    let mut tested = Vec::new();
+    for remote in &remotes {
+        match loc.test_ssh(&runner, remote, &key).await {
+            Ok(test) => {
+                noted(&path, &test);
+                tested.push(test);
+            }
+            Err(e) => {
+                entry.failed(&e.to_string());
+                return Err(e.into());
+            }
+        }
+    }
+    entry.finished();
+    Ok(tested)
+}
+
+fn noted(path: &str, test: &SshTest) {
+    use crate::activity::{Level, note};
+    for connection in &test.connections {
+        let level = if matches!(connection.outcome, SshOutcome::SignedIn { .. }) {
+            Level::Info
+        } else {
+            Level::Warn
+        };
+        note(
+            path,
+            level,
+            format!("{}: {}", test.remote, connection.summary()),
+        );
+    }
+    let (level, said) = verdict_said(&test.verdict);
+    note(path, level, format!("{}: {said}", test.remote));
+}
+
+/// What one remote's test came to, in the log's words.
+#[must_use]
+pub fn verdict_said(verdict: &SshVerdict) -> (crate::activity::Level, String) {
+    use crate::activity::Level;
+    match verdict {
+        SshVerdict::Reads { head: Some(head) } => (
+            Level::Info,
+            format!("signed in and can read it; HEAD is {head}."),
+        ),
+        SshVerdict::Reads { head: None } => (Level::Info, "signed in and can read it.".to_owned()),
+        SshVerdict::CannotRead => (
+            Level::Warn,
+            "signed in, as an account that cannot read this repository.".to_owned(),
+        ),
+        SshVerdict::Refused => (Level::Warn, "the server refused every key.".to_owned()),
+        SshVerdict::CouldNotSign => (
+            Level::Warn,
+            "the server would take the key, but ssh could not sign with it.".to_owned(),
+        ),
+        SshVerdict::NoConnection => (Level::Warn, "could not connect.".to_owned()),
+        SshVerdict::Failed => (Level::Warn, "failed.".to_owned()),
+        SshVerdict::NotSsh => (
+            Level::Info,
+            "not reached over ssh, so no key to try.".to_owned(),
+        ),
+    }
 }

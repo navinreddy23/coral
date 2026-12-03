@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { choiceOf } from '../src/app/sshchoice';
+import { choiceOf, keyInForm } from '../src/app/sshchoice';
+import type { SshConfig } from '../src/ipc/types';
+
+const PINNED: SshConfig = {
+  useAgent: false,
+  privateKey: '/keys/app',
+  publicKey: '',
+  command: "ssh -F none -i '/keys/app' -o IdentitiesOnly=yes",
+  credentialHelper: '',
+};
+const AGENT: SshConfig = { ...PINNED, useAgent: true, privateKey: '', command: '' };
 
 const local = (over: Partial<{ privateKey: string | null; useAgent: boolean }> = {}) => ({
   privateKey: null,
@@ -17,5 +27,48 @@ describe('the repository level’s three choices', () => {
     // The agent wins over a key named beside it, as it does when it is written.
     expect(choiceOf(local({ useAgent: true, privateKey: '/keys/here' }))).toBe('agent');
     expect(choiceOf(local({ privateKey: '' }))).toBe('inherit');
+  });
+});
+
+describe('the key a test tries', () => {
+  const form = (over: Partial<Parameters<typeof keyInForm>[0]>) => ({
+    level: 'repo' as const,
+    useAgent: false,
+    choice: 'inherit' as const,
+    privateKey: '',
+    ...over,
+  });
+
+  it('is what the form holds, saved or not', () => {
+    expect(keyInForm(form({ choice: 'key', privateKey: ' /keys/typed ' }), PINNED)).toEqual({
+      kind: 'key',
+      path: '/keys/typed',
+    });
+    expect(keyInForm(form({ choice: 'agent', privateKey: '/keys/typed' }), PINNED)).toEqual({
+      kind: 'agent',
+    });
+  });
+
+  it('is every repository’s when this one inherits', () => {
+    expect(keyInForm(form({ choice: 'inherit' }), PINNED)).toEqual({
+      kind: 'key',
+      path: '/keys/app',
+    });
+    expect(keyInForm(form({ choice: 'inherit' }), AGENT)).toEqual({ kind: 'agent' });
+  });
+
+  it('follows the tick box at the app level', () => {
+    expect(keyInForm(form({ level: 'app', useAgent: true, privateKey: '/k' }), PINNED)).toEqual({
+      kind: 'agent',
+    });
+    expect(keyInForm(form({ level: 'app', useAgent: false, privateKey: '/k' }), AGENT)).toEqual({
+      kind: 'key',
+      path: '/k',
+    });
+  });
+
+  it('is nothing when a key is asked for and none is named', () => {
+    expect(keyInForm(form({ choice: 'key', privateKey: '  ' }), PINNED)).toBeNull();
+    expect(keyInForm(form({ level: 'app', useAgent: false }), PINNED)).toBeNull();
   });
 });

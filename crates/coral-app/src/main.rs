@@ -288,6 +288,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync +
         ssh::ssh_generate,
         ssh::ssh_public_key,
         ssh::ssh_trust_host_key,
+        ssh::ssh_test,
         terminal::terminal_open,
         terminal::terminal_defaults,
         terminal::terminal_write,

@@ -8,8 +8,10 @@ import {
   sshRead,
   sshSetApp,
   sshSetRepo,
+  sshTest,
 } from '../ipc/commands';
-import type { SshConfig, SshKey, SshOverrides, SshScopes } from '../ipc/types';
+import type { KeyToTry, SshConfig, SshKey, SshOverrides, SshScopes, SshTest } from '../ipc/types';
+import { neverTrust, retryAfterTrust, type AskTrust } from './hosttrust';
 import { messageOf } from '../ipc/error';
 import { front } from './front';
 
@@ -55,7 +57,17 @@ export class SshState {
   /** What the last successful action did, so the screen can confirm it. */
   done = $state<string | null>(null);
 
+  /** The last test's result, a remote each; null until one has run. */
+  tested = $state<SshTest[] | null>(null);
+  testing = $state(false);
+
   #path = '';
+  #askTrust: AskTrust;
+
+  /** `askTrust` is put to the user when a test meets a host ssh has not seen. */
+  constructor(askTrust: AskTrust = neverTrust) {
+    this.#askTrust = askTrust;
+  }
 
   /** What git will actually do here. */
   effective = $derived<SshConfig | null>(this.scopes?.effective ?? null);
@@ -74,6 +86,8 @@ export class SshState {
 
   async load(path: string): Promise<void> {
     if (!front.admits(path)) return;
+    // A result says what a key did against one repository's remotes, and no other's.
+    if (path !== this.#path) this.tested = null;
     this.#path = path;
     this.error = null;
     const current = () => this.#path === path && front.admits(path);
@@ -94,6 +108,36 @@ export class SshState {
     this.scopes = null;
     this.error = null;
     this.done = null;
+    this.tested = null;
+    this.testing = false;
+  }
+
+  /**
+   * Tries `key` against every remote of the open repository, without saving anything.
+   *
+   * A host ssh has not seen is asked about, as a fetch asks, and the test runs again once it
+   * is trusted.
+   */
+  async test(key: KeyToTry): Promise<void> {
+    const path = this.#path;
+    if (path === '' || !front.admits(path)) return;
+    const current = () => this.#path === path && front.admits(path);
+    this.testing = true;
+    this.error = null;
+    this.tested = null;
+    try {
+      let got: SshTest[];
+      try {
+        got = await sshTest(path, null, key);
+      } catch (e) {
+        got = await retryAfterTrust(e, () => sshTest(path, null, key), this.#askTrust);
+      }
+      if (current()) this.tested = got;
+    } catch (e) {
+      if (current()) this.error = messageOf(e);
+    } finally {
+      if (current()) this.testing = false;
+    }
   }
 
   /**

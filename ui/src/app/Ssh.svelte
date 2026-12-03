@@ -3,7 +3,8 @@
   import { copyText } from './clipboard';
   import type { SshState } from '../state/ssh.svelte';
   import { baseName } from './path';
-  import { choiceOf, type RepoChoice } from './sshchoice';
+  import { choiceOf, keyInForm, type RepoChoice } from './sshchoice';
+  import { offers, passed, verdictText } from './sshtest';
 
   const { ssh, onCopied }: {
     ssh: SshState;
@@ -161,6 +162,11 @@
       ? 'the ssh agent'
       : baseName(global.privateKey);
   });
+  const toTry = $derived(
+    ssh.scopes ? keyInForm({ level: ssh.level, useAgent, choice, privateKey }, ssh.scopes.global) : null,
+  );
+  const sshRemotes = $derived(ssh.scopes?.remotes ?? []);
+  const results = $derived((ssh.tested ?? []).filter((t) => t.verdict.kind !== 'notSsh'));
 </script>
 
 <section class="pane">
@@ -260,6 +266,57 @@
     </span>
   </label>
   {#if problem !== null}<p class="error" role="alert">{problem}</p>{/if}
+
+  <div class="test">
+    <span class="row">
+      <button
+        disabled={ssh.testing || toTry === null || sshRemotes.length === 0}
+        onclick={() => {
+          if (toTry !== null) void ssh.test(toTry);
+        }}
+      >
+        {ssh.testing ? 'Testing…' : 'Test this key'}
+      </button>
+    </span>
+    <p class="hint">
+      {#if sshRemotes.length === 0}
+        No remote of this repository is reached over ssh, so there is nothing to try a key on.
+      {:else if toTry === null}
+        Choose a key to test.
+      {:else}
+        Signs in to {sshRemotes.join(', ')} with {toTry.kind === 'key'
+          ? baseName(toTry.path)
+          : 'the agent’s keys'} and reads it, as the form stands, without saving anything.
+      {/if}
+    </p>
+  </div>
+  {#if results.length > 0}
+    <ul class="results">
+      {#each results as result (result.remote)}
+        <li class:passed={passed(result.verdict)}>
+          <p class="verdict">
+            <span class="mark" aria-hidden="true">{passed(result.verdict) ? '✓' : '✗'}</span>
+            <strong>{result.remote}</strong>
+            {verdictText(result.verdict)}
+          </p>
+          {#if offers(result).length > 0}
+            <ol class="offered" aria-label="Keys ssh offered to {result.remote}, in order">
+              {#each offers(result) as offer, i (i)}
+                <li class:accepted={offer.accepted}>
+                  <span class="mono">{offer.name}</span>{offer.agent ? ' from the agent' : ''}
+                  {#if offer.detail !== ''}<span class="mono fingerprint">{offer.detail}</span>{/if}
+                  {#if offer.accepted}<span class="tag set">signed in</span>{/if}
+                </li>
+              {/each}
+            </ol>
+          {:else if result.connections.length > 0}
+            <p class="hint">ssh offered no key.</p>
+          {/if}
+          {#if result.detail !== ''}<pre class="detail">{result.detail}</pre>{/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
 
   <label>
     SSH public key
@@ -383,6 +440,27 @@
     margin: 0; padding: 0; border: 0;
   }
   .choice legend { padding: 0; margin-bottom: var(--space-1); font-size: var(--text-sm); color: var(--fg-2); }
+  .test { display: flex; flex-direction: column; gap: var(--space-1); width: 100%; max-width: 44em; }
+  .results {
+    list-style: none; margin: 0; padding: 0; width: 100%; max-width: 44em;
+    display: flex; flex-direction: column; gap: var(--space-2);
+  }
+  .results > li {
+    padding: var(--space-2) var(--space-3); border-radius: var(--radius-1);
+    background: var(--bg-1); box-shadow: inset 2px 0 0 var(--danger);
+  }
+  .results > li.passed { box-shadow: inset 2px 0 0 var(--ok); }
+  .verdict { margin: 0; }
+  .mark { display: inline-block; width: 1.2em; color: var(--danger); }
+  .passed .mark { color: var(--ok); }
+  .offered { margin: var(--space-1) 0 0; padding-left: 1.6em; font-size: var(--text-sm); color: var(--fg-1); }
+  .offered li.accepted { color: var(--fg-0); }
+  .mono { font-family: var(--font-mono); font-variant-ligatures: none; overflow-wrap: anywhere; }
+  .fingerprint { margin-left: var(--space-2); color: var(--fg-2); }
+  .detail {
+    margin: var(--space-1) 0 0; font-size: var(--text-xs); color: var(--fg-2);
+    white-space: pre-wrap; overflow-wrap: anywhere;
+  }
   .error { margin: 0; color: var(--danger); }
   .ok { margin: 0; color: var(--ok); }
 

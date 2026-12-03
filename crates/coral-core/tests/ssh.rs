@@ -4,9 +4,10 @@ use coral_core::config::AppConfig;
 use coral_core::process::GitRunner;
 use coral_core::repo::RepoLocation;
 use coral_core::ssh::{
-    InheritedSsh, SshConfig, SshOverrides, command_for, default_directory, expanded, inherited,
-    key_at, key_in_command, keys_in,
+    InheritedSsh, KeyToTry, SshConfig, SshOverrides, SshVerdict, command_for, default_directory,
+    expanded, inherited, key_at, key_in_command, keys_in,
 };
+use coral_core::sshlog::SshOutcome;
 use coral_core::testutil::TestRepo;
 use std::path::Path;
 
@@ -681,4 +682,196 @@ fn the_agent_default_leaves_the_user_config_entirely_alone() {
         .unwrap();
     let resolved = String::from_utf8_lossy(&out.stdout);
     assert!(resolved.contains("user git"), "{resolved}");
+}
+
+/// A stand-in for ssh, named `ssh` so the test logs through it: it writes one of the logs
+/// captured from a real sshd to the file `-E` names, then serves the repository on this
+/// machine, or fails the way that server did.
+#[cfg(unix)]
+fn fake_ssh(dir: &Path, log: &str, fails: Option<&str>) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fixture = format!(
+        "{}/tests/fixtures/sshlog/{log}.log",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let ending = match fails {
+        Some(said) => format!("echo '{said}' >&2; exit 128"),
+        None => "exec sh -c \"$*\"".to_owned(),
+    };
+    let script = format!(
+        "#!/bin/sh\nlog=\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    -E) log=$2; shift 2 ;;\n    \
+         -o|-p|-i|-F|-l) shift 2 ;;\n    -*) shift ;;\n    *) break ;;\n  esac\ndone\nshift\n\
+         [ -n \"$log\" ] && cat '{fixture}' >> \"$log\"\n{ending}\n"
+    );
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let ssh = bin.join("ssh");
+    std::fs::write(&ssh, script).unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ssh.display().to_string()
+}
+
+/// A repository whose `origin` is a bare one on this machine, reached by an ssh URL.
+fn served() -> (TestRepo, tempfile::TempDir) {
+    let repo = fixture();
+    let bare = tempfile::tempdir().unwrap();
+    let at = bare.path().join("project.git");
+    repo.git(["clone", "-q", "--bare", ".", at.to_str().unwrap()]);
+    repo.git([
+        "remote",
+        "add",
+        "origin",
+        &format!("ssh://git@example.invalid{}", at.display()),
+    ]);
+    (repo, bare)
+}
+
+async fn origin(loc: &RepoLocation, runner: &GitRunner) -> coral_core::remote::Remote {
+    loc.remotes(runner)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.name == "origin")
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_that_reads_the_repository_says_so_and_which_key_it_was() {
+    let (repo, bare) = served();
+    let fake = fake_ssh(bare.path(), "pinned", None);
+    repo.git(["config", "core.sshCommand", &fake]);
+    let (runner, loc) = located(&repo).await;
+    let remote = origin(&loc, &runner).await;
+    let scopes = loc.ssh_scopes(&runner, AppConfig::default()).await.unwrap();
+    assert_eq!(scopes.remotes, ["origin"]);
+
+    let test = loc
+        .test_ssh(&runner, &remote, &KeyToTry::AsConfigured)
+        .await
+        .unwrap();
+    assert_eq!(
+        test.command, fake,
+        "what was configured, before Coral asked it to log"
+    );
+    assert_eq!(
+        test.verdict,
+        SshVerdict::Reads {
+            head: Some("main".to_owned())
+        }
+    );
+    assert_eq!(test.connections.len(), 1);
+    let SshOutcome::SignedIn { key } = &test.connections[0].outcome else {
+        panic!("{:?}", test.connections)
+    };
+    assert_eq!(key.name, "/FIX/keys/bob");
+    assert_eq!(test.detail, "");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_in_as_an_account_that_cannot_read_it_is_the_wrong_key() {
+    let (repo, bare) = served();
+    let fake = fake_ssh(
+        bare.path(),
+        "pinned-wrong",
+        Some("ERROR: The project you were looking for could not be found."),
+    );
+    repo.git(["config", "core.sshCommand", &fake]);
+    let (runner, loc) = located(&repo).await;
+    let remote = origin(&loc, &runner).await;
+
+    let test = loc
+        .test_ssh(&runner, &remote, &KeyToTry::AsConfigured)
+        .await
+        .unwrap();
+    assert_eq!(test.verdict, SshVerdict::CannotRead);
+    assert!(
+        test.detail.contains("could not be found"),
+        "{}",
+        test.detail
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_the_server_refuses_is_refused() {
+    let (repo, bare) = served();
+    let fake = fake_ssh(
+        bare.path(),
+        "refused",
+        Some("git@example.invalid: Permission denied (publickey)."),
+    );
+    repo.git(["config", "core.sshCommand", &fake]);
+    let (runner, loc) = located(&repo).await;
+    let remote = origin(&loc, &runner).await;
+
+    let test = loc
+        .test_ssh(&runner, &remote, &KeyToTry::AsConfigured)
+        .await
+        .unwrap();
+    assert_eq!(test.verdict, SshVerdict::Refused);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_that_is_not_reached_over_ssh_has_no_key_to_try() {
+    let repo = fixture();
+    let elsewhere = tempfile::tempdir().unwrap();
+    repo.git([
+        "remote",
+        "add",
+        "origin",
+        elsewhere.path().to_str().unwrap(),
+    ]);
+    let (runner, loc) = located(&repo).await;
+    let remote = origin(&loc, &runner).await;
+    let test = loc
+        .test_ssh(&runner, &remote, &KeyToTry::Agent)
+        .await
+        .unwrap();
+    assert_eq!(test.verdict, SshVerdict::NotSsh);
+    assert_eq!(test.connections, Vec::new());
+    let scopes = loc.ssh_scopes(&runner, AppConfig::default()).await.unwrap();
+    assert_eq!(
+        scopes.remotes,
+        Vec::<String>::new(),
+        "nothing here to try a key on"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_tried_against_a_host_that_does_not_answer_never_gets_to_offer_it() {
+    // The system's own ssh, pinned to a key that does not exist and nothing of the user's,
+    // against a port on loopback that refuses: no server and no network.
+    let has_ssh = std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("ssh").is_file()));
+    if !has_ssh {
+        return;
+    }
+    let repo = fixture();
+    repo.git([
+        "remote",
+        "add",
+        "origin",
+        "ssh://git@127.0.0.1:1/project.git",
+    ]);
+    let (runner, loc) = located(&repo).await;
+    let remote = origin(&loc, &runner).await;
+    let test = loc
+        .test_ssh(
+            &runner,
+            &remote,
+            &KeyToTry::Key {
+                path: "/nonexistent/key".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(test.verdict, SshVerdict::NoConnection);
+    assert!(
+        test.command.contains("/nonexistent/key"),
+        "{}",
+        test.command
+    );
+    assert_eq!(test.connections.len(), 1);
 }

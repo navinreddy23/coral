@@ -48,6 +48,7 @@ const SCOPES = {
   global: AGENT,
   local: { privateKey: null, useAgent: false, publicKey: null, credentialHelper: null },
   inherited: null as unknown,
+  remotes: ['origin'],
 };
 
 const BLANK = {
@@ -59,10 +60,13 @@ const BLANK = {
 const calls: { cmd: string; args: unknown }[] = [];
 /** What `ssh_read` and the saves answer with, changed by a test that needs another state. */
 let scopes: Record<string, unknown> = SCOPES;
+/** What `ssh_test` answers with, or throws. */
+let tests: () => unknown = () => [];
 
 function wire() {
   calls.length = 0;
   scopes = SCOPES;
+  tests = () => [];
   invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
     calls.push({ cmd, args });
     switch (cmd) {
@@ -70,6 +74,10 @@ function wire() {
       case 'ssh_set_repo':
       case 'ssh_set_app':
         return scopes;
+      case 'ssh_test':
+        return tests();
+      case 'ssh_trust_host_key':
+        return undefined;
       case 'ssh_keys':
         return [];
       case 'ssh_directory':
@@ -96,8 +104,8 @@ beforeEach(() => {
   wire();
 });
 
-async function sshPane() {
-  const ssh = new SshState();
+async function sshPane(askTrust?: (key: unknown) => Promise<boolean>) {
+  const ssh = new SshState(askTrust);
   await ssh.load('/work/repo');
   const view = render(Ssh, { props: { ssh, onCopied: () => undefined } });
   return { view, ssh };
@@ -207,6 +215,101 @@ describe('an ssh command Coral was started with', () => {
 
 const BOB = { name: '/keys/bob', kind: 'ED25519', fingerprint: 'SHA256:bob', agent: false };
 const CAROL = { name: 'carol', kind: 'ED25519', fingerprint: 'SHA256:carol', agent: true };
+
+describe('testing a key', () => {
+  it('cannot be asked for where no remote is reached over ssh, and says why', async () => {
+    scopes = { ...SCOPES, remotes: [] };
+    const { view } = await sshPane();
+    const button = view.getByText('Test this key') as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(view.container.textContent).toContain('No remote of this repository is reached over ssh');
+  });
+
+  it('tries the key typed in, unsaved, and lists what ssh offered', async () => {
+    tests = () => [
+      {
+        remote: 'origin',
+        url: 'git@example.org:team/project.git',
+        command: "ssh -F none -i '/keys/bob' -o IdentitiesOnly=yes",
+        connections: [
+          {
+            host: 'example.org',
+            port: 22,
+            user: 'git',
+            command: "git-upload-pack 'team/project.git'",
+            jumpTo: null,
+            offered: [CAROL, BOB],
+            outcome: { kind: 'signedIn', key: BOB },
+          },
+        ],
+        verdict: { kind: 'reads', head: 'main' },
+        detail: '',
+      },
+    ];
+    const { view } = await sshPane();
+    await fireEvent.click(view.getByLabelText('The key below'));
+    const priv = view.container.querySelector('.row input') as HTMLInputElement;
+    await fireEvent.input(priv, { target: { value: '/keys/bob' } });
+    await fireEvent.click(view.getByText('Test this key'));
+
+    await view.findByText('Signs in and can read it; HEAD is main');
+    expect(calls.find((c) => c.cmd === 'ssh_test')?.args).toEqual({
+      path: '/work/repo',
+      remote: null,
+      key: { kind: 'key', path: '/keys/bob' },
+    });
+    expect(calls.some((c) => c.cmd === 'ssh_set_repo'), 'nothing saved').toBe(false);
+    const offered = view.getByRole('list', { name: /Keys ssh offered to origin/ });
+    const items = [...offered.querySelectorAll('li')];
+    expect(items.map((li) => li.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+      'carol from the agent ED25519 SHA256:carol',
+      '/keys/bob ED25519 SHA256:bob signed in',
+    ]);
+  });
+
+  it('says when the account it signed in as cannot read the repository', async () => {
+    tests = () => [
+      {
+        remote: 'origin',
+        url: 'git@example.org:team/project.git',
+        command: 'ssh',
+        connections: [],
+        verdict: { kind: 'cannotRead' },
+        detail: 'ERROR: The project you were looking for could not be found.',
+      },
+    ];
+    const { view } = await sshPane();
+    await fireEvent.click(view.getByText('Test this key'));
+    await view.findByText(/cannot read this repository/);
+    expect(view.container.textContent).toContain('could not be found');
+    expect(calls.find((c) => c.cmd === 'ssh_test')?.args).toMatchObject({
+      key: { kind: 'agent' },
+    });
+  });
+
+  it('asks about a host ssh has not seen, and tries again once it is trusted', async () => {
+    let asked = 0;
+    tests = () => {
+      if (!calls.some((c) => c.cmd === 'ssh_trust_host_key')) {
+        throw {
+          code: 'unknown_host_key',
+          message: 'ssh has no record of this host',
+          hostKey: { host: 'example.org', kind: 'ED25519', fingerprint: 'SHA256:host' },
+        };
+      }
+      return [];
+    };
+    const { view } = await sshPane(() => {
+      asked += 1;
+      return Promise.resolve(true);
+    });
+    await fireEvent.click(view.getByText('Test this key'));
+    await waitFor(() => {
+      if (calls.filter((c) => c.cmd === 'ssh_test').length < 2) throw new Error('not retried');
+    });
+    expect(asked).toBe(1);
+  });
+});
 
 describe('a profile’s ssh key', () => {
   it('is chosen from anywhere and saved with the profile', async () => {
