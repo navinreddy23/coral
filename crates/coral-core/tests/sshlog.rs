@@ -224,6 +224,10 @@ fn the_activity_line_says_who_which_keys_and_how_it_ended() {
         only("mux-client").summary(),
         "ssh: reused a connection already open, so no key was offered."
     );
+    // One key, the one that signed in: its path, which is long, is said once.
+    let pinned = only("pinned").summary();
+    assert!(pinned.ends_with("); signed in with it."), "{pinned}");
+    assert_eq!(pinned.matches("/FIX/keys/").count(), 1, "{pinned}");
 }
 
 #[test]
@@ -245,6 +249,6 @@ fn a_proxy_jump_is_two_connections_and_says_which_is_the_jump() {
     assert_eq!(
         jump.summary(),
         "ssh me@127.0.0.1:2222 as the jump to 127.0.0.2:2222: offered /FIX/keys/bob (ED25519 \
-         SHA256:+Lzv/870l2i5xUhfe1Ckzkes2PYh5WtFGnKrDOaNo8M); signed in with /FIX/keys/bob."
+         SHA256:+Lzv/870l2i5xUhfe1Ckzkes2PYh5WtFGnKrDOaNo8M); signed in with it."
     );
 }

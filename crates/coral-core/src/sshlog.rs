@@ -307,8 +307,16 @@ impl SshConnection {
             let keys: Vec<String> = self.offered.iter().map(ToString::to_string).collect();
             format!(" offered {};", keys.join(", then "))
         };
+        // A pinned key is usually the only one offered, and its path is long: said once.
+        let named = |key: &OfferedKey| {
+            if self.offered.len() == 1 && self.offered[0] == *key {
+                "it".to_owned()
+            } else {
+                key.name.clone()
+            }
+        };
         let ended = match &self.outcome {
-            SshOutcome::SignedIn { key } => format!("signed in with {}", key.name),
+            SshOutcome::SignedIn { key } => format!("signed in with {}", named(key)),
             SshOutcome::SignedInWithout { method } => {
                 format!("signed in by {method}, not with a key")
             }
@@ -319,7 +327,7 @@ impl SshConnection {
             SshOutcome::CouldNotSign { key } => format!(
                 "the server would take {}, but ssh could not sign with it: the agent refused, \
                  or the key needs its passphrase",
-                key.name
+                named(key)
             ),
             SshOutcome::Reused => {
                 "reused a connection already open, so no key was offered".to_owned()
