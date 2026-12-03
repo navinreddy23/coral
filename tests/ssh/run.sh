@@ -68,6 +68,10 @@ path=${path//\'/}
 # Which account each connection arrived as, for the sections that follow the key through every
 # stage. One line per connection.
 echo "$account $verb" >> "$(dirname "$0")/seen"
+# And the key it arrived with, once sshd is told to say (ExposeAuthInfo, for the last sections).
+if [ -n "${SSH_USER_AUTH:-}" ]; then
+    { printf '%s ' "$account"; cat "$SSH_USER_AUTH"; } >> "$(dirname "$0")/auth" || true
+fi
 if [ ! -d "$root/$path" ]; then
     echo "ERROR: The project you were looking for could not be found." >&2
     exit 128
@@ -511,6 +515,225 @@ PY
     say "ok   a changed host key is refused, says so, and is never offered for trust"
 else
     say "skipped: first contact (CORAL_BIN is not set; run it through just ssh-test)"
+fi
+
+
+# ------------------------------------------------------------ which key ssh offered, logged
+# What Coral says each connection offered and signed in with, against what the server saw:
+# sshd at DEBUG1 logs every key put to it, and ExposeAuthInfo tells the shim which one it took.
+# Coral reads ssh's own account through a relay put first on git's PATH, so this also checks
+# that git, behind the relay, sees exactly what it saw before.
+if [ -n "${CORAL_BIN:-}" ]; then
+    kill "$SSHD_PID" 2>/dev/null || true
+    wait "$SSHD_PID" 2>/dev/null || true
+    sed -i.bak 's/^LogLevel ERROR$/LogLevel DEBUG1/' "$DIR/sshd_config"
+    printf 'ExposeAuthInfo yes\nListenAddress 127.0.0.2\n' >> "$DIR/sshd_config"
+    # A source that fails to sign in is locked out for a while from OpenSSH 9.8, which the
+    # refusals below would trip; older sshd does not know the word.
+    printf 'PerSourcePenalties no\n' >> "$DIR/sshd_config"
+    "$SSHD" -t -f "$DIR/sshd_config" 2>/dev/null || sed -i.bak '/^PerSourcePenalties/d' "$DIR/sshd_config"
+    # 127.0.0.2 is for the jump below, and only Linux answers on it unasked.
+    "$SSHD" -t -f "$DIR/sshd_config" 2>/dev/null || sed -i.bak '/^ListenAddress 127.0.0.2$/d' "$DIR/sshd_config"
+    "$SSHD" -f "$DIR/sshd_config" -D -E "$DIR/sshd-auth.log" &
+    SSHD_PID=$!
+    for _ in $(seq 1 40); do
+        (exec 3<>/dev/tcp/127.0.0.1/"$PORT") 2>/dev/null && break
+        sleep 0.25
+    done
+    kill -0 "$SSHD_PID" 2>/dev/null || { cat "$DIR/sshd-auth.log" >&2; fail "sshd would not start again"; }
+
+    # The throwaway host options again, without the level: the relay's own has to come first
+    # to be ssh's, and a wrapper that puts one before it hides the connection. And by ssh's
+    # own name, which is the name ssh gives the ssh it starts for a jump.
+    printf '#!/usr/bin/env bash\nexec -a ssh %s %s "$@"\n' "$(command -v ssh)" \
+        "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" > "$DIR/bin/ssh"
+    # One that names ssh by its path, which a jump then runs without the relay.
+    mkdir -p "$DIR/bypath"
+    printf '#!/usr/bin/env bash\nexec %s %s "$@"\n' "$(command -v ssh)" \
+        "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" > "$DIR/bypath/ssh"
+    chmod +x "$DIR/bypath/ssh"
+
+    ssh-keygen -q -t ed25519 -N '' -C coral-fixture-dave -f "$DIR/keys/dave"
+    chmod 600 "$DIR/keys/dave"
+    fp() { ssh-keygen -lf "$1" | awk '{print $2}'; }
+    ALICE=$(fp "$DIR/keys/alice.pub"); BOB=$(fp "$DIR/keys/bob.pub"); DAVE=$(fp "$DIR/keys/dave.pub")
+    pin() { printf "ssh -F none -i '%s' -o IdentitiesOnly=yes" "$DIR/keys/$1"; }
+
+    # The keys sshd was offered since the mark, in order, and the one the shim was told about.
+    # OpenSSH 10 names the method first: `userauth_pubkey: publickey test pkalg …`.
+    offered_since() {
+        tail -c +"$(($1 + 1))" "$DIR/sshd-auth.log" | grep -o 'userauth_pubkey: [a-z-]* *test pkalg [^ ]* pkblob [A-Z0-9-]* SHA256:[^ ]*' \
+            | awk '{print $NF}' | tr '\n' ' ' | sed 's/ $//'
+    }
+    taken_since() {
+        tail -n +"$(($1 + 1))" "$DIR/auth" 2>/dev/null | awk '{print $3 " " $4}' | while read -r kind blob; do
+            printf '%s %s\n' "$kind" "$blob" | ssh-keygen -lf - | awk '{print $2}'
+        done | tr '\n' ' ' | sed 's/ $//'
+    }
+    log_mark() { wc -c < "$DIR/sshd-auth.log"; }
+    auth_mark() { [ -f "$DIR/auth" ] && wc -l < "$DIR/auth" || echo 0; }
+    # What Coral's JSON says: for each connection, the fingerprints offered, then the one that
+    # signed in, or the outcome's kind when none did.
+    said() {
+        python3 -c 'import json,sys
+d = json.load(sys.stdin)["result"]
+for c in d.get("ssh") or [c for t in d.get("tested", []) for c in t["connections"]]:
+    o = c["outcome"]
+    print(" ".join(k["fingerprint"] for k in c["offered"]), "|", o["key"]["fingerprint"] if o["kind"] == "signedIn" else o["kind"])'
+    }
+
+    rm -rf "$DIR/logged"
+    PATH="$DIR/bin:$PATH" git clone -q -c core.sshCommand="$(pin bob)" "$direct_url" "$DIR/logged" 2>/dev/null \
+        || fail "a plain clone for the logging sections"
+    git -C "$DIR/logged" config user.email fixture@coral.test
+    git -C "$DIR/logged" config user.name Fixture
+
+    # 21. Pinned to bob: one key offered, bob, and bob is the key the server took.
+    lm=$(log_mark); am=$(auth_mark)
+    PATH="$DIR/bin:$PATH" "$CORAL" --json --repo "$DIR/logged" fetch >"$DIR/logged.json" 2>"$DIR/logged.err" \
+        || { cat "$DIR/logged.json" "$DIR/logged.err" >&2; fail "the logged fetch"; }
+    got=$(said < "$DIR/logged.json")
+    [ "$got" = "$BOB | $BOB" ] || fail "coral said '$got' for a fetch pinned to bob"
+    [ "$(offered_since "$lm")" = "$BOB" ] || fail "the server was offered '$(offered_since "$lm")', not bob alone"
+    [ "$(taken_since "$am")" = "$BOB" ] || fail "the server took '$(taken_since "$am")', not bob"
+    say "ok   a pinned fetch logs bob offered and bob signed in, as the server saw it"
+
+    # 21b. A fetch of every remote is a connection each, and a push is one more.
+    git -C "$DIR/logged" remote add second "$direct_url"
+    lm=$(log_mark); am=$(auth_mark)
+    PATH="$DIR/bin:$PATH" "$CORAL" --json --repo "$DIR/logged" fetch >"$DIR/logged.json" 2>/dev/null \
+        || fail "the fetch of both remotes"
+    got=$(said < "$DIR/logged.json" | tr '\n' ';')
+    [ "$got" = "$BOB | $BOB;$BOB | $BOB;" ] || fail "coral said '$got' for two remotes"
+    [ "$(offered_since "$lm")" = "$BOB $BOB" ] || fail "the server was offered '$(offered_since "$lm")'"
+    [ "$(taken_since "$am")" = "$BOB $BOB" ] || fail "the server took '$(taken_since "$am")'"
+    git -C "$DIR/logged" remote remove second
+    git -C "$DIR/logged" checkout -q -b logged-push
+    git -C "$DIR/logged" commit -q --allow-empty -m "logged push"
+    lm=$(log_mark)
+    PATH="$DIR/bin:$PATH" "$CORAL" --json --repo "$DIR/logged" push --set-upstream origin logged-push \
+        >"$DIR/logged.json" 2>"$DIR/logged.err" || { cat "$DIR/logged.json" "$DIR/logged.err" >&2; fail "the logged push"; }
+    [ "$(said < "$DIR/logged.json")" = "$BOB | $BOB" ] || fail "coral said '$(said < "$DIR/logged.json")' for a push"
+    [ "$(offered_since "$lm")" = "$BOB" ] || fail "the server was offered '$(offered_since "$lm")' for the push"
+    say "ok   a fetch of two remotes logs both connections, and a push its own"
+
+    # 22. No pin, an agent holding dave then bob: dave refused, bob taken, in that order. The
+    # config names a key that is not there, so ssh's default files, the owner's, are never read.
+    ssh-add -q -D 2>/dev/null
+    SSH_ASKPASS_REQUIRE=never ssh-add -q "$DIR/keys/dave" "$DIR/keys/bob" 2>/dev/null
+    printf 'IdentityFile %s\n' "$DIR/keys/none-such" > "$DIR/agent_config"
+    git -C "$DIR/logged" config core.sshCommand "ssh -F $DIR/agent_config"
+    lm=$(log_mark); am=$(auth_mark)
+    PATH="$DIR/bin:$PATH" "$CORAL" --json --repo "$DIR/logged" fetch >"$DIR/logged.json" 2>"$DIR/logged.err" \
+        || { cat "$DIR/logged.json" "$DIR/logged.err" >&2; fail "the agent fetch"; }
+    got=$(said < "$DIR/logged.json")
+    [ "$got" = "$DAVE $BOB | $BOB" ] || fail "coral said '$got' for the agent's dave then bob"
+    [ "$(offered_since "$lm")" = "$DAVE $BOB" ] || fail "the server was offered '$(offered_since "$lm")'"
+    [ "$(taken_since "$am")" = "$BOB" ] || fail "the server took '$(taken_since "$am")'"
+    say "ok   the agent's keys are logged in the agent's order, the refused one and the taken one"
+
+    # 23. Pinned to dave: refused, said so, and the fetch's own error is what it always was.
+    git -C "$DIR/logged" config core.sshCommand "$(pin dave)"
+    lm=$(log_mark)
+    if PATH="$DIR/bin:$PATH" "$CORAL" --json --repo "$DIR/logged" fetch >"$DIR/logged.json" 2>/dev/null; then
+        fail "dave fetched bob's project"
+    fi
+    field error message < "$DIR/logged.json" | grep -q "Permission denied (publickey)" \
+        || { cat "$DIR/logged.json" >&2; fail "ssh's refusal did not reach the message through the relay"; }
+    [ "$(offered_since "$lm")" = "$DAVE" ] || fail "the server was offered '$(offered_since "$lm")', not dave"
+    say "ok   a refused key fails as before, with ssh's own reason, and the server saw only dave"
+
+    # 24. The key test, unsaved: bob reads it, alice signs in and cannot, dave is refused, and the
+    # agent offers dave then bob. Nothing it tries is written to the repository.
+    before=$(git -C "$DIR/logged" config core.sshCommand)
+    for case in "bob:reads:$BOB | $BOB" "alice:cannotRead:$ALICE | $ALICE" "dave:refused:$DAVE | refused"; do
+        who=${case%%:*}; rest=${case#*:}; want=${rest%%:*}; keys=${rest#*:}
+        PATH="$DIR/bin:$PATH" "$CORAL" --json --repo "$DIR/logged" ssh-test origin --key "$DIR/keys/$who" \
+            >"$DIR/tested.json" 2>"$DIR/tested.err" || { cat "$DIR/tested.json" "$DIR/tested.err" >&2; fail "ssh-test $who"; }
+        verdict=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["tested"][0]["verdict"]["kind"])' < "$DIR/tested.json")
+        [ "$verdict" = "$want" ] || fail "ssh-test --key $who said $verdict, not $want"
+        got=$(said < "$DIR/tested.json")
+        [ "$got" = "$keys" ] || fail "ssh-test --key $who logged '$got'"
+    done
+    git -C "$DIR/logged" config core.sshCommand "ssh -F $DIR/agent_config"
+    PATH="$DIR/bin:$PATH" "$CORAL" --json --repo "$DIR/logged" ssh-test --agent >"$DIR/tested.json" 2>/dev/null \
+        || fail "ssh-test --agent"
+    [ "$(said < "$DIR/tested.json")" = "$DAVE $BOB | $BOB" ] || fail "ssh-test --agent logged '$(said < "$DIR/tested.json")'"
+    git -C "$DIR/logged" config core.sshCommand "$before"
+    [ "$(git -C "$DIR/logged" config core.sshCommand)" = "$before" ] || fail "the test changed the setting"
+    say "ok   ssh-test: bob reads, alice cannot, dave is refused, the agent offers dave then bob"
+
+    # 25. Behind the relay git sees what it saw without it: the same exit, output and errors,
+    # for a key taken, a wrong account, a refusal, no answer, -q and LogLevel=ERROR.
+    mkdir -p "$DIR/link"
+    ln -sf "$CORAL" "$DIR/link/ssh"
+    same_both_ways() {
+        local name=$1 cmd=$2 url=$3 wrapper=${5:-$DIR/bin}
+        mkdir -p "$DIR/trail-$name"
+        for way in plain relay; do
+            local path="$wrapper:$PATH" status=0
+            [ "$way" = relay ] && path="$DIR/link:$path"
+            (cd "$DIR" && PATH="$path" CORAL_SSH_TRAIL="$DIR/trail-$name" GIT_SSH_COMMAND="$cmd" \
+                timeout 30 git ls-remote "$url") >"$DIR/$name.$way.out" 2>"$DIR/$name.$way.err" || status=$?
+            echo "$status" >"$DIR/$name.$way.code"
+        done
+        for part in out err code; do
+            cmp -s "$DIR/$name.plain.$part" "$DIR/$name.relay.$part" \
+                || { diff "$DIR/$name.plain.$part" "$DIR/$name.relay.$part" >&2; fail "$name: git's $part differs behind the relay"; }
+        done
+        [ -n "$(ls "$DIR/trail-$name")" ] || [ "$4" = unwatched ] || fail "$name: nothing was logged"
+    }
+    same_both_ways taken "$(pin bob)" "$direct_url" watched
+    same_both_ways wrong "$(pin alice)" "$direct_url" watched
+    same_both_ways refused "$(pin dave)" "$direct_url" watched
+    same_both_ways noanswer "$(pin bob) -o ConnectTimeout=5" "ssh://$(id -un)@127.0.0.1:1/project.git" watched
+    same_both_ways quiet "$(pin dave) -q" "$direct_url" unwatched
+    same_both_ways errors-only "$(pin dave) -o LogLevel=ERROR" "$direct_url" watched
+    say "ok   behind the relay git sees what it saw without it, and every connection is logged"
+
+    # 26. A jump on the way is logged as one, and none of its -v reaches git.
+    if grep -q '^ListenAddress 127.0.0.2$' "$DIR/sshd_config"; then
+        cat > "$DIR/jump_config" <<CONF
+Host target
+  HostName 127.0.0.2
+  Port $PORT
+  User $(id -un)
+  ProxyJump $(id -un)@127.0.0.1:$PORT
+Host *
+  IdentityFile $DIR/keys/bob
+  IdentitiesOnly yes
+  StrictHostKeyChecking no
+  UserKnownHostsFile /dev/null
+  LogLevel ERROR
+CONF
+        same_both_ways jump "ssh -F $DIR/jump_config" "ssh://target/project.git" watched
+        grep -q debug "$DIR/jump.relay.err" && fail "the jump's -v reached git"
+        [ "$(ls "$DIR/trail-jump" | wc -l)" -eq 2 ] || fail "the jump and the connection are two logs"
+        grep -qh "channel_connect_stdio_fwd: 127.0.0.2:$PORT" "$DIR/trail-jump"/*.log || fail "the jump does not say where it went"
+        # Through a wrapper that names ssh by its path, the jump runs without the relay. It is
+        # not seen, and still says nothing it would not have said.
+        same_both_ways jump-by-path "ssh -F $DIR/jump_config" "ssh://target/project.git" watched "$DIR/bypath"
+        grep -q debug "$DIR/jump-by-path.relay.err" && fail "a jump run by path printed ssh's log into git's"
+        say "ok   a ProxyJump is logged as the jump it was, and none of its log reaches git"
+    else
+        say "skipped: a ProxyJump (nothing answers on 127.0.0.2 here)"
+    fi
+
+    # 27. A master that persists does not hold git up, and the next connection says it rode on it.
+    mkdir -p "$DIR/mux"
+    git -C "$DIR/logged" config core.sshCommand \
+        "$(pin bob) -o ControlMaster=auto -o ControlPath=$DIR/mux/%C -o ControlPersist=60"
+    start=$(date +%s)
+    PATH="$DIR/bin:$PATH" timeout 20 "$CORAL" --json --repo "$DIR/logged" fetch >"$DIR/logged.json" 2>/dev/null \
+        || fail "a fetch that starts a persisting master did not return"
+    [ $(($(date +%s) - start)) -lt 10 ] || fail "git waited for the persisting master"
+    PATH="$DIR/bin:$PATH" timeout 20 "$CORAL" --json --repo "$DIR/logged" fetch >"$DIR/logged.json" 2>/dev/null \
+        || fail "the fetch on the shared connection"
+    [ "$(said < "$DIR/logged.json")" = " | reused" ] || fail "the second fetch said '$(said < "$DIR/logged.json")'"
+    ssh -F none -o ControlPath="$DIR/mux/%C" -O exit -p "$PORT" "$(id -un)@127.0.0.1" 2>/dev/null || true
+    say "ok   a persisting master does not hold git up, and the next fetch says it reused it"
+else
+    say "skipped: which key was offered (CORAL_BIN is not set; run it through just ssh-test)"
 fi
 
 say "passed"
