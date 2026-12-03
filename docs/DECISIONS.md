@@ -406,6 +406,42 @@ Somebody who has already built host aliases for this — one `Host` per account,
 own key — should keep using them and leave Coral on the agent. Their alias in the URL does the
 same job with the config intact, and it travels with the remote rather than with one client.
 
+## Which key was offered is read from ssh, through a relay on PATH
+
+What decides which key reaches a host is ssh, and only ssh says what it did: git prints nothing
+about keys, and `GIT_TRACE` shows the command, not what the agent then offered. The pinned
+command says which key was *meant*; a repository on the agent, a submodule with its own key, or
+a config the user wrote decides the rest. So the log is ssh's own, at `DEBUG1`.
+
+Getting that level onto every connection without changing which key any of them uses:
+
+- `GIT_SSH_COMMAND` would have done it for one command, and that is what the key test uses,
+  since `ls-remote` starts exactly one ssh. For an action it would override a submodule's own
+  `core.sshCommand` and the pin a clone passes in the environment: the very choice being logged.
+- A link named `ssh`, first on `PATH`, is reached by all of them, because every level's command
+  (`ssh -F none -i …`, plain `ssh`, nothing at all) names ssh by name. The link is the running
+  binary, which sees its `argv[0]` and runs the real ssh found further down `PATH`. It sits in a
+  fresh 0700 temporary directory per action, gone when the action is.
+- `-E <file>` rather than reading stderr: ssh writes everything it logs to the file, so its
+  ordinary messages are picked back out of it and written to git as they come, and a
+  `ControlPersist` master holds no pipe of git's open, which is what would hang a fetch.
+- `-o LogLevel=DEBUG1` rather than `-v`, which logs the same lines. ssh passes its own `-v`s to
+  the ssh it starts for a `ProxyJump`, named by the `argv[0]` it was given; through a wrapper that
+  runs ssh by its path, that jump bypasses the relay and prints its debug lines into git's error
+  output. The option is not passed on. Its price: a wrapper that puts a `LogLevel` of its own
+  before Coral's wins, since ssh takes the first, and that connection is not seen.
+- Only git's own transports and jumps are watched. A hook that runs ssh, a `-q`, or a command
+  line that already says where ssh logs (`-E`, `-y`) gets the real ssh untouched.
+
+Measured against a real sshd (`just ssh-test`): git's exit, output and errors are byte for byte
+the same with and without the relay, for a key taken, a wrong account, a refusal, no answer,
+`-q` and `LogLevel=ERROR`, and every key logged matches what sshd says it was offered.
+
+Not on Windows. Git for Windows puts its own `usr/bin`, with its own ssh, before anything on
+`PATH`, so a link there is never reached, and a relay that cannot be tested here is not shipped.
+There the log names the key that is configured, and the key test, which needs no relay, still
+shows what ssh offered.
+
 ## A submodule is handed the key, because it inherits nothing
 
 A pinned key is `core.sshCommand` in the repository's own config, and a submodule reads none of

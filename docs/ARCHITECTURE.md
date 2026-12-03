@@ -237,7 +237,8 @@ raised as an error.
 work. Choosing *which* key is configuration, and is layered per repository exactly as signing
 is — an app-level default in the user's own git config, overridden per repository. Using the
 agent means writing *nothing*, since an empty `core.sshCommand` still shadows whatever the user
-set by hand.
+set by hand — except for one repository that wants the agent where every other is pinned, which
+writes a local command of plain `ssh`, read before the global pin.
 
 Pinning a key writes `core.sshCommand` with **both** `IdentitiesOnly=yes` and `-F none`, and
 neither is optional. The first stops the agent offering everything it holds. The second stops
@@ -286,6 +287,17 @@ missing. It asserts the submodule case there too, since a submodule reading none
 superproject's command is not visible any other way. Its second half keeps strict host checking
 and an empty `known_hosts`, then follows one key through first contact, clone, fetch, pull,
 push and both submodule paths.
+
+**Which key ssh offered is read from ssh itself.** Every action's git gets a private directory
+first on `PATH` holding a link named `ssh` to the running binary (`relay.rs`), so every ssh that
+git, git-lfs or a `ProxyJump` starts goes through it, whichever level chose the key. It runs the
+real ssh with `-o LogLevel=DEBUG1 -E <file>` in front and nothing else changed, writes ssh's
+ordinary messages back as they come, and `sshlog.rs` turns the file into one activity line per
+connection: the keys offered, in order, and the one that signed in. "Test this key" runs
+`ls-remote` with the same two options in `GIT_SSH_COMMAND` and no relay, so it also works on
+Windows, where Git's own `usr/bin` comes before anything on `PATH` and the log names the
+configured key instead (see `docs/DECISIONS.md`). `just ssh-test` checks every logged key
+against what sshd itself saw.
 
 Coral is its own **git credential helper**, so tokens never appear in a remote URL, a config
 file, or an argument list. Any process on the machine can run the coral binary, so the helper
