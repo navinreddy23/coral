@@ -56,6 +56,8 @@ export class SigningState {
 
   async load(path: string): Promise<void> {
     if (!front.admits(path)) return;
+    // A confirmation is of something done to one repository.
+    if (path !== this.#path) this.done = null;
     this.#path = path;
     this.error = null;
     const current = () => this.#path === path && front.admits(path);

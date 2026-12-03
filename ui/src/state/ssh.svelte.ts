@@ -59,6 +59,8 @@ export class SshState {
 
   /** The last test's result, a remote each; null until one has run. */
   tested = $state<SshTest[] | null>(null);
+  /** The key that result is for. */
+  testedWith = $state<KeyToTry | null>(null);
   testing = $state(false);
 
   #path = '';
@@ -86,8 +88,13 @@ export class SshState {
 
   async load(path: string): Promise<void> {
     if (!front.admits(path)) return;
-    // A result says what a key did against one repository's remotes, and no other's.
-    if (path !== this.#path) this.tested = null;
+    // A result says what a key did against one repository's remotes, and no other's; a
+    // confirmation is of something done to one repository.
+    if (path !== this.#path) {
+      this.tested = null;
+      this.testedWith = null;
+      this.done = null;
+    }
     this.#path = path;
     this.error = null;
     const current = () => this.#path === path && front.admits(path);
@@ -109,6 +116,7 @@ export class SshState {
     this.error = null;
     this.done = null;
     this.tested = null;
+    this.testedWith = null;
     this.testing = false;
   }
 
@@ -132,7 +140,10 @@ export class SshState {
       } catch (e) {
         got = await retryAfterTrust(e, () => sshTest(path, null, key), this.#askTrust);
       }
-      if (current()) this.tested = got;
+      if (current()) {
+        this.tested = got;
+        this.testedWith = key;
+      }
     } catch (e) {
       if (current()) this.error = messageOf(e);
     } finally {

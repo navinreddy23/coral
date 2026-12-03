@@ -42,3 +42,8 @@ export function keyInForm(form: KeyForm, global: SshConfig): KeyToTry | null {
         : { kind: 'key', path: global.privateKey };
   }
 }
+
+export function sameKey(a: KeyToTry, b: KeyToTry): boolean {
+  if (a.kind === 'key' && b.kind === 'key') return a.path === b.path;
+  return a.kind === b.kind;
+}

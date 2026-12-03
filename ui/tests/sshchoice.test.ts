@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { choiceOf, keyInForm } from '../src/app/sshchoice';
+import { choiceOf, keyInForm, sameKey } from '../src/app/sshchoice';
 import type { SshConfig } from '../src/ipc/types';
 
 const PINNED: SshConfig = {
@@ -70,5 +70,15 @@ describe('the key a test tries', () => {
   it('is nothing when a key is asked for and none is named', () => {
     expect(keyInForm(form({ choice: 'key', privateKey: '  ' }), PINNED)).toBeNull();
     expect(keyInForm(form({ level: 'app', useAgent: false }), PINNED)).toBeNull();
+  });
+});
+
+describe('whether two keys tried are the same', () => {
+  it('compares a key by its path and the rest by kind', () => {
+    expect(sameKey({ kind: 'key', path: '/k/bob' }, { kind: 'key', path: '/k/bob' })).toBe(true);
+    expect(sameKey({ kind: 'key', path: '/k/bob' }, { kind: 'key', path: '/k/alice' })).toBe(false);
+    expect(sameKey({ kind: 'agent' }, { kind: 'agent' })).toBe(true);
+    expect(sameKey({ kind: 'agent' }, { kind: 'key', path: '/k/bob' })).toBe(false);
+    expect(sameKey({ kind: 'asConfigured' }, { kind: 'agent' })).toBe(false);
   });
 });

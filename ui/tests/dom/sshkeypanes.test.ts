@@ -216,6 +216,21 @@ describe('an ssh command Coral was started with', () => {
 const BOB = { name: '/keys/bob', kind: 'ED25519', fingerprint: 'SHA256:bob', agent: false };
 const CAROL = { name: 'carol', kind: 'ED25519', fingerprint: 'SHA256:carol', agent: true };
 
+describe('a confirmation', () => {
+  it('stays with the repository it was given for', async () => {
+    // Seen in the window: "This repository’s ssh settings saved" under another repository,
+    // which nothing had been saved for.
+    const { view, ssh } = await sshPane();
+    await fireEvent.click(view.getByLabelText(/The local ssh agent, whatever/));
+    await fireEvent.click(view.getByText('Save for this repository'));
+    await view.findByText('This repository’s ssh settings saved');
+    await ssh.load('/work/other');
+    await waitFor(() => {
+      expect(view.queryByText('This repository’s ssh settings saved')).toBeNull();
+    });
+  });
+});
+
 describe('testing a key', () => {
   it('cannot be asked for where no remote is reached over ssh, and says why', async () => {
     scopes = { ...SCOPES, remotes: [] };
@@ -265,6 +280,37 @@ describe('testing a key', () => {
       'carol from the agent ED25519 SHA256:carol',
       '/keys/bob ED25519 SHA256:bob signed in',
     ]);
+  });
+
+  it('shows a result only while the form holds the key it tried', async () => {
+    // Seen in the window: the agent's result stayed under a form that now named alice, beside
+    // a hint saying alice would be tried.
+    tests = () => [
+      {
+        remote: 'origin',
+        url: 'git@example.org:team/project.git',
+        command: "ssh -F none -i '/keys/bob' -o IdentitiesOnly=yes",
+        connections: [],
+        verdict: { kind: 'reads', head: 'main' },
+        detail: '',
+      },
+    ];
+    const said = 'Signs in and can read it; HEAD is main';
+    const { view } = await sshPane();
+    await fireEvent.click(view.getByLabelText('The key below'));
+    const priv = view.container.querySelector('.row input') as HTMLInputElement;
+    await fireEvent.input(priv, { target: { value: '/keys/bob' } });
+    await fireEvent.click(view.getByText('Test this key'));
+    await view.findByText(said);
+
+    await fireEvent.input(priv, { target: { value: '/keys/alice' } });
+    expect(view.queryByText(said), 'another key typed in').toBeNull();
+    await fireEvent.click(view.getByLabelText(/The local ssh agent, whatever/));
+    expect(view.queryByText(said), 'the agent chosen').toBeNull();
+
+    await fireEvent.click(view.getByLabelText('The key below'));
+    await fireEvent.input(priv, { target: { value: '/keys/bob' } });
+    expect(view.getByText(said), 'the key it tried, again').toBeTruthy();
   });
 
   it('says when the account it signed in as cannot read the repository', async () => {

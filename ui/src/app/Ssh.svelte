@@ -3,7 +3,7 @@
   import { copyText } from './clipboard';
   import type { SshState } from '../state/ssh.svelte';
   import { baseName } from './path';
-  import { choiceOf, keyInForm, type RepoChoice } from './sshchoice';
+  import { choiceOf, keyInForm, sameKey, type RepoChoice } from './sshchoice';
   import { offers, passed, verdictText } from './sshtest';
 
   const { ssh, onCopied }: {
@@ -166,7 +166,14 @@
     ssh.scopes ? keyInForm({ level: ssh.level, useAgent, choice, privateKey }, ssh.scopes.global) : null,
   );
   const sshRemotes = $derived(ssh.scopes?.remotes ?? []);
-  const results = $derived((ssh.tested ?? []).filter((t) => t.verdict.kind !== 'notSsh'));
+  /** The last test's result, while the form still holds the key it tried. */
+  const results = $derived.by(() => {
+    const triedWith = ssh.testedWith;
+    if (ssh.tested === null || triedWith === null || toTry === null || !sameKey(triedWith, toTry)) {
+      return [];
+    }
+    return ssh.tested.filter((t) => t.verdict.kind !== 'notSsh');
+  });
 </script>
 
 <section class="pane">
