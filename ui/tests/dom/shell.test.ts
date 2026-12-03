@@ -1721,6 +1721,78 @@ describe('changing profile', () => {
   });
 });
 
+describe('resetting a branch to its remote', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  function branch(short: string, row: number, over: Record<string, unknown> = {}) {
+    return {
+      name: `refs/heads/${short}`,
+      short,
+      kind: { kind: 'local_branch' },
+      target: frameOids[row],
+      peeled: null,
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      gone: false,
+      row,
+      ...over,
+    };
+  }
+
+  /**
+   * The owner's report: from `origin/master`, "Reset master to origin/master" checked master
+   * out, which put the view on master's commit, and then reset it — and the view stayed there,
+   * on a commit master no longer had, with its details beside it.
+   */
+  it('puts the view on the commit the branch was reset to', async () => {
+    let reset = false;
+    const remote = {
+      ...branch('origin/master', 0),
+      name: 'refs/remotes/origin/master',
+      kind: { kind: 'remote_branch', remote: 'origin' },
+    };
+    const view = await shell({
+      repo_refs: () => [
+        reset
+          ? branch('master', 0, { upstream: 'origin/master' })
+          : branch('master', 2, { upstream: 'origin/master', ahead: 1, behind: 2 }),
+        remote,
+      ],
+      repo_action: (a: { action: { kind: string } }) => {
+        if (a.action.kind === 'reset') reset = true;
+        return { what: a.action.kind, message: '', conflicted: false };
+      },
+    });
+
+    const pill = await waitFor(() => {
+      const found = [...view.container.querySelectorAll('button.pill')].find((b) =>
+        b.getAttribute('title')?.startsWith('origin/master'),
+      );
+      if (!found) throw new Error('no origin/master pill yet');
+      return found as HTMLElement;
+    });
+    await fireEvent.dblClick(pill);
+    const choice = await waitFor(() => {
+      const found = [...document.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Reset master to origin/master',
+      );
+      if (!found) throw new Error('not asked yet');
+      return found as HTMLElement;
+    });
+    await fireEvent.click(choice);
+
+    await waitFor(() => {
+      if (!reset) throw new Error('not reset yet');
+      const selected = view.container.querySelector('li.row.selected .sha')?.textContent;
+      expect(selected, 'the row the view is on').toBe((frameOids[0] ?? '').slice(0, 8));
+    });
+  });
+});
+
 describe('a repository that will not open', () => {
   beforeEach(() => {
     invoke.mockReset();
