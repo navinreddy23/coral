@@ -18,6 +18,7 @@
     onOpenRequest = () => undefined,
     sshKeys,
     defaultSshKey,
+    unsetSshKey,
     onChooseSshKey,
     onOpen,
     onPickDirectory,
@@ -33,6 +34,8 @@
     sshKeys: SshKey[];
     /** The current profile's key, which is what the form starts on. */
     defaultSshKey: string;
+    /** What a clone with no key chosen is reached with. */
+    unsetSshKey: string;
     /** Asks for a key file anywhere on disk, since keys are not always in `~/.ssh`. */
     onChooseSshKey: () => Promise<KeyChoice | null>;
     /** Asks before something that cannot be undone. Returns whether to go ahead. */
@@ -254,6 +257,7 @@
               value={cloneKey}
               onChange={(path) => (pickedKey = { over: defaultSshKey, path })}
               onChooseFile={onChooseSshKey}
+              unset={unsetSshKey}
             />
           </div>
           <p class="note">

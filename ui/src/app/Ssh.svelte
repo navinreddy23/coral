@@ -3,7 +3,7 @@
   import { copyText } from './clipboard';
   import type { SshState } from '../state/ssh.svelte';
   import { baseName } from './path';
-  import { choiceOf, keyInForm, sameKey, type RepoChoice } from './sshchoice';
+  import { appLevelNamed, choiceOf, keyInForm, sameKey, type RepoChoice } from './sshchoice';
   import { offers, passed, verdictText } from './sshtest';
 
   const { ssh, onCopied }: {
@@ -155,13 +155,7 @@
   /** Whether the key field is the one in use at the level being edited. */
   const keyNamed = $derived(ssh.level === 'app' ? !useAgent : choice === 'key');
   /** What every repository uses, for the repository level's first choice to name. */
-  const inheritedSays = $derived.by(() => {
-    const global = ssh.scopes?.global;
-    if (!global) return '';
-    return global.useAgent || global.privateKey === ''
-      ? 'the ssh agent'
-      : baseName(global.privateKey);
-  });
+  const inheritedSays = $derived(appLevelNamed(ssh.scopes?.global ?? null));
   const toTry = $derived(
     ssh.scopes ? keyInForm({ level: ssh.level, useAgent, choice, privateKey }, ssh.scopes.global) : null,
   );

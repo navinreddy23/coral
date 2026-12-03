@@ -22,6 +22,18 @@ pub async fn ssh_read(path: String) -> Result<SshScopes, IpcError> {
     Ok(loc.ssh_scopes(&runner, AppConfig::default()).await?)
 }
 
+/// The app-level defaults alone, for a form with no repository open to read them through.
+///
+/// # Errors
+/// Propagates git failures.
+#[tauri::command]
+pub async fn ssh_read_app() -> Result<SshConfig, IpcError> {
+    let runner = GitRunner::discover().await?;
+    // Any directory will do: `--global` reads the user's file and nothing in a repository.
+    let anywhere = std::env::temp_dir();
+    Ok(coral_core::ssh::app_level(&runner, &anywhere, AppConfig::default()).await?)
+}
+
 /// Sets the app-level defaults every repository inherits.
 ///
 /// # Errors

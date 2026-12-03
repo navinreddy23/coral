@@ -6,6 +6,7 @@ import {
   sshKeys,
   sshPublicKey,
   sshRead,
+  sshReadApp,
   sshSetApp,
   sshSetRepo,
   sshTest,
@@ -56,6 +57,8 @@ export class SshState {
   error = $state<string | null>(null);
   /** What the last successful action did, so the screen can confirm it. */
   done = $state<string | null>(null);
+  /** The app level, which a clone or a repository made under a profile starts on. */
+  app = $state<SshConfig | null>(null);
 
   /** The last test's result, a remote each; null until one has run. */
   tested = $state<SshTest[] | null>(null);
@@ -102,6 +105,7 @@ export class SshState {
       const scopes = await sshRead(path);
       if (!current()) return;
       this.scopes = scopes;
+      this.app = scopes.global;
     } catch (e) {
       if (!current()) return;
       this.error = messageOf(e);
@@ -148,6 +152,15 @@ export class SshState {
       if (current()) this.error = messageOf(e);
     } finally {
       if (current()) this.testing = false;
+    }
+  }
+
+  /** The app level, for a form that has no repository to read it through. */
+  async loadApp(): Promise<void> {
+    try {
+      this.app = await sshReadApp();
+    } catch {
+      // Unread, the forms say "what every repository uses" without naming it.
     }
   }
 
@@ -275,6 +288,7 @@ export class SshState {
     this.done = null;
     try {
       this.scopes = await action();
+      this.app = this.scopes.global;
       this.done = said;
     } catch (e) {
       this.error = messageOf(e);

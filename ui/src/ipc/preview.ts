@@ -362,6 +362,13 @@ const FIXTURES: Record<string, unknown> = {
     inherited: null,
     remotes: ['origin'],
   },
+  ssh_read_app: {
+    useAgent: true,
+    privateKey: '',
+    publicKey: '',
+    command: '',
+    credentialHelper: '',
+  },
   ssh_test: [
     {
       remote: 'origin',

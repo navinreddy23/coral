@@ -8,12 +8,15 @@
     value,
     onChange,
     onChooseFile,
+    unset,
     label = 'SSH key',
   }: {
     /** The keys to offer: those in `~/.ssh` and any chosen from elsewhere before. */
     keys: SshKey[];
-    /** The chosen private key's path, or '' for whatever the agent offers. */
+    /** The chosen private key's path, or '' for none chosen here. */
     value: string;
+    /** What none chosen here comes to, which depends on what else is set. */
+    unset: string;
     onChange: (path: string) => void;
     /** Opens the file picker. Null when it was closed without a choice. */
     onChooseFile: () => Promise<KeyChoice | null>;
@@ -54,7 +57,7 @@
         onChange(e.currentTarget.value);
       }}
     >
-      <option value="">Whatever the agent offers</option>
+      <option value="">{unset}</option>
       {#each keys as key (key.path)}
         <option value={key.path}>{named(key)}</option>
       {/each}

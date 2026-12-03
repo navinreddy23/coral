@@ -297,6 +297,38 @@ fn keys_live_in_the_home_folder_even_where_home_is_not_set() {
 }
 
 #[test]
+fn the_app_level_reads_where_there_is_no_repository() {
+    // What a clone starts on, and a clone has no repository yet to read it from.
+    let repo = fixture();
+    let app = tempfile::NamedTempFile::new().unwrap();
+    let at = AppConfig(Some(app.path()));
+    let nowhere = tempfile::tempdir().unwrap();
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let before = coral_core::ssh::app_level(&runner, nowhere.path(), at)
+            .await
+            .unwrap();
+        assert!(before.use_agent, "nothing set is the agent");
+        loc.set_ssh_global(
+            &runner,
+            at,
+            &SshConfig {
+                use_agent: false,
+                private_key: "/keys/app".to_owned(),
+                ..SshConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let after = coral_core::ssh::app_level(&runner, nowhere.path(), at)
+            .await
+            .unwrap();
+        assert_eq!(after.private_key, "/keys/app");
+        assert!(!after.use_agent);
+    });
+}
+
+#[test]
 fn a_repository_overrides_the_app_level_and_can_be_cleared_back_to_it() {
     let repo = fixture();
     let app = tempfile::NamedTempFile::new().unwrap();

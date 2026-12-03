@@ -1,5 +1,6 @@
 import type { KeyToTry, SshConfig, SshOverrides } from '../ipc/types';
 import type { Level } from '../state/ssh.svelte';
+import { baseName } from './path';
 
 /**
  * What the repository level asks for: what every repository uses, the agent whatever that is,
@@ -46,4 +47,20 @@ export function keyInForm(form: KeyForm, global: SshConfig): KeyToTry | null {
 export function sameKey(a: KeyToTry, b: KeyToTry): boolean {
   if (a.kind === 'key' && b.kind === 'key') return a.path === b.path;
   return a.kind === b.kind;
+}
+
+/** The app level's key by name, or the agent; empty while it has not been read. */
+export function appLevelNamed(global: SshConfig | null): string {
+  if (global === null) return '';
+  return global.useAgent || global.privateKey === '' ? 'the ssh agent' : baseName(global.privateKey);
+}
+
+/**
+ * What a form's empty key choice means: nothing written, so what every repository uses.
+ *
+ * Not "whatever the agent offers", which it is only while the app level pins no key.
+ */
+export function everyRepository(global: SshConfig | null): string {
+  const named = appLevelNamed(global);
+  return named === '' ? 'What every repository uses' : `What every repository uses: ${named}`;
 }

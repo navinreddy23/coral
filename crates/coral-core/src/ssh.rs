@@ -678,25 +678,35 @@ impl RepoLocation {
     }
 
     async fn read_ssh(&self, runner: &GitRunner, at: Scope<'_>) -> Result<SshConfig, CoralError> {
-        let command = self
-            .config_get(runner, at, "core.sshCommand")
-            .await?
-            .unwrap_or_default();
-        let private_key = key_in_command(&command).unwrap_or_default();
-        Ok(SshConfig {
-            use_agent: private_key.is_empty(),
-            private_key,
-            public_key: self
-                .config_get(runner, at, "coral.sshPublicKey")
-                .await?
-                .unwrap_or_default(),
-            command,
-            credential_helper: self
-                .config_get(runner, at, "credential.helper")
-                .await?
-                .unwrap_or_default(),
-        })
+        read_in(runner, self.display_path(), at).await
     }
+}
+
+/// The app-level settings, which every repository inherits; read where there may be none.
+///
+/// What a clone, or a repository made under a profile with no key of its own, starts with.
+///
+/// # Errors
+/// Propagates git failures other than an unset key or a global file never written.
+pub async fn app_level(
+    runner: &GitRunner,
+    dir: &Path,
+    app: AppConfig<'_>,
+) -> Result<SshConfig, CoralError> {
+    read_in(runner, dir, Scope::App(app)).await
+}
+
+async fn read_in(runner: &GitRunner, dir: &Path, at: Scope<'_>) -> Result<SshConfig, CoralError> {
+    let get = |key| crate::config::get_in(runner, dir, at, key);
+    let command = get("core.sshCommand").await?.unwrap_or_default();
+    let private_key = key_in_command(&command).unwrap_or_default();
+    Ok(SshConfig {
+        use_agent: private_key.is_empty(),
+        private_key,
+        public_key: get("coral.sshPublicKey").await?.unwrap_or_default(),
+        command,
+        credential_helper: get("credential.helper").await?.unwrap_or_default(),
+    })
 }
 
 fn none_if_empty(value: &str) -> Option<&str> {

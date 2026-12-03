@@ -280,6 +280,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync +
         signing::signing_keys,
         signing::signing_generate,
         ssh::ssh_read,
+        ssh::ssh_read_app,
         ssh::ssh_set_app,
         ssh::ssh_set_repo,
         ssh::ssh_keys,

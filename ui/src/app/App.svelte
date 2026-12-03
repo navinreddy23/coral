@@ -187,6 +187,7 @@
   import Shortcuts from './Shortcuts.svelte';
   import TabBar from './TabBar.svelte';
   import Toolbar from './Toolbar.svelte';
+  import { everyRepository } from './sshchoice';
   import type {
     CommitMeta,
     RepoInfo,
@@ -5742,6 +5743,7 @@
       // The clone form offers a key, and the keys are on this machine rather than in any
       // repository, so there may be none open to have read them already.
       void ssh.loadKeys();
+      void ssh.loadApp();
     }
   });
 
@@ -6519,6 +6521,7 @@
       onOpenRequest={(url) => void openInBrowser(url)}
       sshKeys={ssh.keys}
       defaultSshKey={profiles.current.settings.ssh.privateKey ?? ''}
+      unsetSshKey={everyRepository(ssh.app)}
       onChooseSshKey={() => ssh.chooseFile()}
       onOpen={(path, notes) => void openFromStart(path, notes)}
       onPickDirectory={pickDirectory}

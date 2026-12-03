@@ -6,6 +6,7 @@
   import type { SshState } from '../state/ssh.svelte';
   import { laneColour } from './lane';
   import SshKeyField from './SshKeyField.svelte';
+  import { everyRepository } from './sshchoice';
 
   const { profiles, ssh, repository, identity, onSwitch, onDelete, onApplyHere }: {
     profiles: ProfilesState;
@@ -210,6 +211,7 @@
       value={sshKey}
       onChange={(path) => (sshKey = path)}
       onChooseFile={() => ssh.chooseFile()}
+      unset={everyRepository(ssh.app)}
     />
   </div>
   <div class="field">

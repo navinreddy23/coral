@@ -1000,6 +1000,10 @@ export function sshRead(path: string): Promise<SshScopes> {
   return invoke<SshScopes>('ssh_read', { path });
 }
 
+export function sshReadApp(): Promise<SshConfig> {
+  return invoke<SshConfig>('ssh_read_app');
+}
+
 export function sshSetApp(path: string, config: SshConfig): Promise<SshScopes> {
   return invoke<SshScopes>('ssh_set_app', { path, config });
 }

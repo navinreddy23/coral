@@ -74,6 +74,8 @@ function wire() {
       case 'ssh_set_repo':
       case 'ssh_set_app':
         return scopes;
+      case 'ssh_read_app':
+        return (scopes as typeof SCOPES).global;
       case 'ssh_test':
         return tests();
       case 'ssh_trust_host_key':
@@ -215,6 +217,19 @@ describe('an ssh command Coral was started with', () => {
 
 const BOB = { name: '/keys/bob', kind: 'ED25519', fingerprint: 'SHA256:bob', agent: false };
 const CAROL = { name: 'carol', kind: 'ED25519', fingerprint: 'SHA256:carol', agent: true };
+
+describe('the app level', () => {
+  it('is read with no repository open, and follows a save', async () => {
+    // The clone and profile forms say what no key chosen comes to, and that is the app level.
+    const ssh = new SshState();
+    await ssh.loadApp();
+    expect(ssh.app).toEqual(AGENT);
+    await ssh.load('/work/repo');
+    scopes = { ...SCOPES, global: PINNED, effective: PINNED };
+    await ssh.saveApp(PINNED);
+    expect(ssh.app).toEqual(PINNED);
+  });
+});
 
 describe('a confirmation', () => {
   it('stays with the repository it was given for', async () => {

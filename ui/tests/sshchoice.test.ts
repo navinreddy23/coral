@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { choiceOf, keyInForm, sameKey } from '../src/app/sshchoice';
+import { choiceOf, everyRepository, keyInForm, sameKey } from '../src/app/sshchoice';
 import type { SshConfig } from '../src/ipc/types';
 
 const PINNED: SshConfig = {
@@ -80,5 +80,13 @@ describe('whether two keys tried are the same', () => {
     expect(sameKey({ kind: 'agent' }, { kind: 'agent' })).toBe(true);
     expect(sameKey({ kind: 'agent' }, { kind: 'key', path: '/k/bob' })).toBe(false);
     expect(sameKey({ kind: 'asConfigured' }, { kind: 'agent' })).toBe(false);
+  });
+});
+
+describe('what a form with no key chosen comes to', () => {
+  it('names the app level key, the agent, or neither before it is read', () => {
+    expect(everyRepository(PINNED)).toBe('What every repository uses: app');
+    expect(everyRepository(AGENT)).toBe('What every repository uses: the ssh agent');
+    expect(everyRepository(null)).toBe('What every repository uses');
   });
 });
