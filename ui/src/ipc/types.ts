@@ -394,6 +394,27 @@ export type Misspelling = { word: string, start: number, end: number, };
 export type ModeChange = { old: string, new: string, };
 
 /**
+ * One key as ssh names it.
+ */
+export type OfferedKey = { 
+/**
+ * The file ssh read it from, or the comment the agent holds it under.
+ */
+name: string, 
+/**
+ * `ED25519`, `RSA`, `ECDSA`…, empty for a file ssh tried without its public half.
+ */
+kind: string, 
+/**
+ * `SHA256:…`, empty for the same reason.
+ */
+fingerprint: string, 
+/**
+ * Held by the agent rather than read from a file.
+ */
+agent: boolean, };
+
+/**
  * The result of an operation that may stop for conflicts.
  */
 export type OpOutcome = { 
@@ -717,6 +738,27 @@ command: string,
 credentialHelper: string, };
 
 /**
+ * One ssh connection, from its own log.
+ */
+export type SshConnection = { 
+/**
+ * The host as ssh connected to it, after any alias was resolved.
+ */
+host: string, port: number | null, user: string | null, 
+/**
+ * What the connection was for: `git-upload-pack '/group/project.git'`.
+ */
+command: string | null, 
+/**
+ * Where it forwarded to, when it was the ssh a `ProxyJump` started on the way.
+ */
+jumpTo: string | null, 
+/**
+ * Every key put to the server, in the order ssh offered them.
+ */
+offered: Array<OfferedKey>, outcome: SshOutcome, };
+
+/**
  * One private key on disk, found in `~/.ssh` or chosen from anywhere.
  */
 export type SshKey = { 
@@ -740,6 +782,11 @@ kind: string,
  * Readable by others, which OpenSSH refuses to use ("UNPROTECTED PRIVATE KEY FILE").
  */
 tooOpen: boolean, };
+
+/**
+ * How one connection ended, as far as keys are concerned.
+ */
+export type SshOutcome = { "kind": "signedIn", key: OfferedKey, } | { "kind": "signedInWithout", method: string, } | { "kind": "refused" } | { "kind": "couldNotSign", key: OfferedKey, } | { "kind": "reused" } | { "kind": "noAnswer", reason: string | null, };
 
 /**
  * What this repository sets for itself. `None` means it inherits.

@@ -40,6 +40,7 @@ pub mod signoff;
 pub mod sparse;
 pub mod spelling;
 pub mod ssh;
+pub mod sshlog;
 pub mod stash;
 pub mod status;
 pub mod statuscache;
