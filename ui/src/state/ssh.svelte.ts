@@ -66,6 +66,7 @@ export class SshState {
     if (!local) return true;
     return (
       local.privateKey === null &&
+      !local.useAgent &&
       local.publicKey === null &&
       local.credentialHelper === null
     );
@@ -177,7 +178,12 @@ export class SshState {
 
   /** Clears every override, so the repository follows the app level again. */
   async inherit(): Promise<void> {
-    await this.saveRepo({ privateKey: null, publicKey: null, credentialHelper: null });
+    await this.saveRepo({
+      privateKey: null,
+      useAgent: false,
+      publicKey: null,
+      credentialHelper: null,
+    });
   }
 
   /** Creates a key pair and lists it. Does not select it: that is a separate decision. */

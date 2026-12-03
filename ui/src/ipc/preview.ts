@@ -311,7 +311,7 @@ const FIXTURES: Record<string, unknown> = {
         colour: 'lane1',
         settings: {
           user: { name: 'Ada Lovelace', email: 'ada@example.invalid' },
-          ssh: { privateKey: null, publicKey: null, credentialHelper: null },
+          ssh: { privateKey: null, useAgent: false, publicKey: null, credentialHelper: null },
           signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
         },
       },
@@ -321,7 +321,12 @@ const FIXTURES: Record<string, unknown> = {
         colour: 'lane3',
         settings: {
           user: { name: 'A. Lovelace', email: 'a.lovelace@analytical.invalid' },
-          ssh: { privateKey: '/home/dev/.ssh/id_work', publicKey: null, credentialHelper: null },
+          ssh: {
+            privateKey: '/home/dev/.ssh/id_work',
+            useAgent: false,
+            publicKey: null,
+            credentialHelper: null,
+          },
           signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
         },
       },
@@ -350,9 +355,11 @@ const FIXTURES: Record<string, unknown> = {
     },
     local: {
       privateKey: '/home/dev/.ssh/id_ed25519',
+      useAgent: false,
       publicKey: '/home/dev/.ssh/id_ed25519.pub',
       credentialHelper: null,
     },
+    inherited: null,
   },
   terminal_defaults: { shell: '/bin/zsh', login: false },
   ssh_keys: [

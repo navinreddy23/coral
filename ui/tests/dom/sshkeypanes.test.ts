@@ -35,29 +35,41 @@ const AGENT = {
   credentialHelper: '',
 };
 
+const PINNED = {
+  useAgent: false,
+  privateKey: '/keys/app',
+  publicKey: '/keys/app.pub',
+  command: "ssh -F none -i '/keys/app' -o IdentitiesOnly=yes",
+  credentialHelper: '',
+};
+
 const SCOPES = {
   effective: AGENT,
   global: AGENT,
-  local: { privateKey: null, publicKey: null, credentialHelper: null },
+  local: { privateKey: null, useAgent: false, publicKey: null, credentialHelper: null },
+  inherited: null as unknown,
 };
 
 const BLANK = {
   user: { name: 'Dev', email: 'dev@example.com' },
-  ssh: { privateKey: null, publicKey: null, credentialHelper: 'store' },
+  ssh: { privateKey: null, useAgent: false, publicKey: null, credentialHelper: 'store' },
   signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
 };
 
 const calls: { cmd: string; args: unknown }[] = [];
+/** What `ssh_read` and the saves answer with, changed by a test that needs another state. */
+let scopes: Record<string, unknown> = SCOPES;
 
 function wire() {
   calls.length = 0;
+  scopes = SCOPES;
   invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
     calls.push({ cmd, args });
     switch (cmd) {
       case 'ssh_read':
       case 'ssh_set_repo':
       case 'ssh_set_app':
-        return SCOPES;
+        return scopes;
       case 'ssh_keys':
         return [];
       case 'ssh_directory':
@@ -95,7 +107,7 @@ describe('the ssh settings pane', () => {
   it('browses for a private key and fills both halves', async () => {
     dialog.mockResolvedValue(FAR.path);
     const { view } = await sshPane();
-    await fireEvent.click(view.getByLabelText('Use the local ssh agent'));
+    await fireEvent.click(view.getByLabelText('The key below'));
     await fireEvent.click(view.getByText('Browse…'));
 
     const [priv, pub] = [...view.container.querySelectorAll('.row input')] as HTMLInputElement[];
@@ -110,13 +122,13 @@ describe('the ssh settings pane', () => {
       if (!calls.some((c) => c.cmd === 'ssh_set_repo')) throw new Error('not saved');
     });
     expect(calls.find((c) => c.cmd === 'ssh_set_repo')?.args).toMatchObject({
-      overrides: { privateKey: FAR.path, publicKey: FAR.publicPath },
+      overrides: { privateKey: FAR.path, useAgent: false, publicKey: FAR.publicPath },
     });
   });
 
   it('refuses to save a typed path that is not a key, and says why', async () => {
     const { view } = await sshPane();
-    await fireEvent.click(view.getByLabelText('Use the local ssh agent'));
+    await fireEvent.click(view.getByLabelText('The key below'));
     const priv = view.container.querySelector('.row input') as HTMLInputElement;
     await fireEvent.input(priv, { target: { value: '/home/dev/.ssh/id_typo' } });
     await fireEvent.click(view.getByText('Save for this repository'));
@@ -136,6 +148,65 @@ describe('the ssh settings pane', () => {
     expect(calls.some((c) => c.cmd === 'ssh_key_at')).toBe(false);
   });
 });
+
+describe('the repository level’s three choices', () => {
+  it('saves the agent here over a key every repository is pinned to', async () => {
+    // Ticking the agent used to clear the override, so this repository went on inheriting
+    // the pinned key under a pane that said it used the agent.
+    scopes = { ...SCOPES, effective: PINNED, global: PINNED };
+    const { view } = await sshPane();
+    expect(view.getByLabelText(/What every repository uses: app/)).toHaveProperty('checked', true);
+    await fireEvent.click(view.getByLabelText(/The local ssh agent, whatever/));
+    await fireEvent.click(view.getByText('Save for this repository'));
+    await waitFor(() => {
+      if (!calls.some((c) => c.cmd === 'ssh_set_repo')) throw new Error('not saved');
+    });
+    expect(calls.find((c) => c.cmd === 'ssh_set_repo')?.args).toMatchObject({
+      overrides: { privateKey: null, useAgent: true },
+    });
+  });
+
+  it('reads the agent back as the agent, not as inheriting', async () => {
+    scopes = {
+      ...SCOPES,
+      global: PINNED,
+      local: { ...SCOPES.local, useAgent: true },
+    };
+    const { view } = await sshPane();
+    expect(view.getByLabelText(/The local ssh agent, whatever/)).toHaveProperty('checked', true);
+    expect(view.container.textContent).toContain('overridden here');
+  });
+
+  it('will not save a key that names no file', async () => {
+    const { view } = await sshPane();
+    await fireEvent.click(view.getByLabelText('The key below'));
+    await fireEvent.click(view.getByText('Save for this repository'));
+    const alert = await view.findByRole('alert');
+    expect(alert.textContent).toContain('Choose the key');
+    expect(calls.some((c) => c.cmd === 'ssh_set_repo')).toBe(false);
+  });
+});
+
+describe('an ssh command Coral was started with', () => {
+  it('is said above both levels, since git runs it over either', async () => {
+    scopes = {
+      ...SCOPES,
+      inherited: { variable: 'GIT_SSH_COMMAND', command: 'ssh -i /keys/from-env' },
+    };
+    const { view } = await sshPane();
+    const note = view.getByRole('note');
+    expect(note.textContent).toContain('GIT_SSH_COMMAND');
+    expect(note.textContent).toContain('ssh -i /keys/from-env');
+  });
+
+  it('is not mentioned when there is none', async () => {
+    const { view } = await sshPane();
+    expect(view.queryByRole('note')).toBeNull();
+  });
+});
+
+const BOB = { name: '/keys/bob', kind: 'ED25519', fingerprint: 'SHA256:bob', agent: false };
+const CAROL = { name: 'carol', kind: 'ED25519', fingerprint: 'SHA256:carol', agent: true };
 
 describe('a profile’s ssh key', () => {
   it('is chosen from anywhere and saved with the profile', async () => {
@@ -171,7 +242,12 @@ describe('a profile’s ssh key', () => {
       settings: {
         ...BLANK,
         // Both halves change together; the credential helper is about the host and stays.
-        ssh: { privateKey: FAR.path, publicKey: FAR.publicPath, credentialHelper: 'store' },
+        ssh: {
+          privateKey: FAR.path,
+          useAgent: false,
+          publicKey: FAR.publicPath,
+          credentialHelper: 'store',
+        },
       },
     });
   });

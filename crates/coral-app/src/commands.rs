@@ -276,6 +276,8 @@ fn ssh_for_clone(
     coral_core::ssh::SshOverrides {
         public_key: key.as_deref().and_then(public_half),
         private_key: key,
+        // A key was chosen for this clone, which is not the agent's choice.
+        use_agent: false,
         credential_helper: profile.credential_helper.clone(),
     }
 }
@@ -516,6 +518,7 @@ mod tests {
             private_key: Some(key.to_owned()),
             public_key: Some(format!("{key}.pub")),
             credential_helper: Some("manager".to_owned()),
+            ..SshOverrides::default()
         }
     }
 

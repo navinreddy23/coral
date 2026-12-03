@@ -93,6 +93,8 @@
     const key = ssh.keys.find((k) => k.path === sshKey);
     return {
       privateKey: sshKey === '' ? null : sshKey,
+      // A key chosen here is the profile's; none chosen goes back to inheriting.
+      useAgent: false,
       publicKey: key?.publicPath ?? null,
       credentialHelper: was.credentialHelper,
     };

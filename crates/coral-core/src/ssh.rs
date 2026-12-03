@@ -36,6 +36,11 @@ pub struct SshConfig {
 pub struct SshOverrides {
     /// The private key to use here. Setting it writes `core.sshCommand`.
     pub private_key: Option<String>,
+    /// The agent chooses here, even where every other repository is pinned to a key: a plain
+    /// `ssh` written over the pin. Wins over a key named beside it. Absent from profiles saved
+    /// before it existed, which meant no.
+    #[serde(default)]
+    pub use_agent: bool,
     pub public_key: Option<String>,
     pub credential_helper: Option<String>,
 }
@@ -44,8 +49,39 @@ impl SshOverrides {
     /// True when this repository overrides nothing and simply inherits.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.private_key.is_none() && self.public_key.is_none() && self.credential_helper.is_none()
+        self.private_key.is_none()
+            && !self.use_agent
+            && self.public_key.is_none()
+            && self.credential_helper.is_none()
     }
+}
+
+/// An ssh command in the environment Coral was started with, which git reads beside its config.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+#[serde(tag = "variable")]
+pub enum InheritedSsh {
+    /// Run instead of what either level sets.
+    #[serde(rename = "GIT_SSH_COMMAND")]
+    Command { command: String },
+    /// Run, as a program rather than through the shell, where neither level sets a command.
+    #[serde(rename = "GIT_SSH")]
+    Program { program: String },
+}
+
+/// Which of the two variables git will look at, given their values.
+///
+/// Set but empty still counts: git reads either as soon as it is set, and an empty one is
+/// what then fails.
+#[must_use]
+pub fn inherited(
+    command: Option<std::ffi::OsString>,
+    program: Option<std::ffi::OsString>,
+) -> Option<InheritedSsh> {
+    let text = |v: std::ffi::OsString| v.to_string_lossy().into_owned();
+    command
+        .map(|c| InheritedSsh::Command { command: text(c) })
+        .or_else(|| program.map(|p| InheritedSsh::Program { program: text(p) }))
 }
 
 /// Ssh as it stands for one repository: what will happen, what it inherits, what it sets.
@@ -56,6 +92,21 @@ pub struct SshScopes {
     pub effective: SshConfig,
     pub global: SshConfig,
     pub local: SshOverrides,
+    pub inherited: Option<InheritedSsh>,
+}
+
+impl SshScopes {
+    /// What git will run to reach an ssh server here, in git's own order: `GIT_SSH_COMMAND`,
+    /// then `core.sshCommand`, then `GIT_SSH`, then `ssh`.
+    #[must_use]
+    pub fn runs(&self) -> String {
+        match &self.inherited {
+            Some(InheritedSsh::Command { command }) => command.clone(),
+            _ if !self.effective.command.is_empty() => self.effective.command.clone(),
+            Some(InheritedSsh::Program { program }) => program.clone(),
+            None => "ssh".to_owned(),
+        }
+    }
 }
 
 /// One private key on disk, found in `~/.ssh` or chosen from anywhere.
@@ -392,8 +443,11 @@ impl RepoLocation {
 
         let at = Scope::Repository;
         let local_command = self.config_get(runner, at, "core.sshCommand").await?;
+        let private_key = local_command.as_deref().and_then(key_in_command);
         let local = SshOverrides {
-            private_key: local_command.as_deref().and_then(key_in_command),
+            // A command of its own that names no key leaves the choice to the agent.
+            use_agent: local_command.is_some() && private_key.is_none(),
+            private_key,
             public_key: self.config_get(runner, at, "coral.sshPublicKey").await?,
             credential_helper: self.config_get(runner, at, "credential.helper").await?,
         };
@@ -402,6 +456,10 @@ impl RepoLocation {
             effective,
             global,
             local,
+            inherited: inherited(
+                std::env::var_os("GIT_SSH_COMMAND"),
+                std::env::var_os("GIT_SSH"),
+            ),
         })
     }
 
@@ -451,11 +509,17 @@ impl RepoLocation {
         overrides: &SshOverrides,
     ) -> Result<(), CoralError> {
         let at = Scope::Repository;
-        let command = overrides
-            .private_key
-            .as_deref()
-            .filter(|k| !k.is_empty())
-            .map(command_for);
+        // Unlike the app level, the agent here has to be said: saying nothing would inherit
+        // the app's key.
+        let command = if overrides.use_agent {
+            Some("ssh".to_owned())
+        } else {
+            overrides
+                .private_key
+                .as_deref()
+                .filter(|k| !k.is_empty())
+                .map(command_for)
+        };
         self.config_put(runner, at, "core.sshCommand", command.as_deref())
             .await?;
         self.config_put(

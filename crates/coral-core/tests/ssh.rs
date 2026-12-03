@@ -4,8 +4,8 @@ use coral_core::config::AppConfig;
 use coral_core::process::GitRunner;
 use coral_core::repo::RepoLocation;
 use coral_core::ssh::{
-    SshConfig, SshOverrides, command_for, default_directory, expanded, key_at, key_in_command,
-    keys_in,
+    InheritedSsh, SshConfig, SshOverrides, command_for, default_directory, expanded, inherited,
+    key_at, key_in_command, keys_in,
 };
 use coral_core::testutil::TestRepo;
 use std::path::Path;
@@ -332,6 +332,7 @@ fn a_repository_overrides_the_app_level_and_can_be_cleared_back_to_it() {
                 private_key: Some("/keys/this-repo".to_owned()),
                 public_key: Some("/keys/this-repo.pub".to_owned()),
                 credential_helper: None,
+                ..SshOverrides::default()
             },
         )
         .await
@@ -386,6 +387,151 @@ fn using_the_agent_says_nothing_rather_than_saying_something_empty() {
 }
 
 #[test]
+fn one_repository_can_use_the_agent_where_every_other_is_pinned() {
+    // Ticking "the agent" here used to clear the override, and the repository went on
+    // inheriting the app's key under a pane that said it used the agent.
+    let repo = fixture();
+    let app = tempfile::NamedTempFile::new().unwrap();
+    let at = AppConfig(Some(app.path()));
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.set_ssh_global(
+            &runner,
+            at,
+            &SshConfig {
+                private_key: "/keys/app".to_owned(),
+                ..SshConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        loc.set_ssh_local(
+            &runner,
+            &SshOverrides {
+                use_agent: true,
+                ..SshOverrides::default()
+            },
+        )
+        .await
+        .unwrap();
+        let scopes = loc.ssh_scopes(&runner, at).await.unwrap();
+        assert!(scopes.effective.use_agent, "{:?}", scopes.effective);
+        assert_eq!(scopes.effective.private_key, "");
+        assert!(scopes.local.use_agent, "read back as the agent, here");
+        assert_eq!(scopes.local.private_key, None);
+        assert!(!scopes.local.is_empty(), "an override, not inheriting");
+        assert_eq!(
+            scopes.global.private_key, "/keys/app",
+            "every other repository"
+        );
+
+        // And clearing it inherits the pin again.
+        loc.set_ssh_local(&runner, &SshOverrides::default())
+            .await
+            .unwrap();
+        let scopes = loc.ssh_scopes(&runner, at).await.unwrap();
+        assert_eq!(scopes.effective.private_key, "/keys/app");
+        assert!(scopes.local.is_empty());
+    });
+
+    let listed = repo.git(["config", "--local", "--list"]);
+    assert!(
+        !listed.contains("core.sshcommand"),
+        "cleared, not blank: {listed}"
+    );
+}
+
+#[test]
+fn the_agent_wins_over_a_key_named_beside_it() {
+    let repo = fixture();
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.set_ssh_local(
+            &runner,
+            &SshOverrides {
+                use_agent: true,
+                private_key: Some("/keys/ignored".to_owned()),
+                ..SshOverrides::default()
+            },
+        )
+        .await
+        .unwrap();
+    });
+    let configured = repo.git(["config", "--local", "--get", "core.sshCommand"]);
+    assert_eq!(configured.trim(), "ssh");
+}
+
+#[test]
+fn a_profile_saved_before_the_agent_choice_still_reads() {
+    // profiles.json written by 1.9.4 has no `useAgent`.
+    let old: SshOverrides = serde_json::from_str(
+        r#"{"privateKey":"/keys/work","publicKey":null,"credentialHelper":null}"#,
+    )
+    .unwrap();
+    assert_eq!(old.private_key.as_deref(), Some("/keys/work"));
+    assert!(!old.use_agent);
+}
+
+#[test]
+fn an_ssh_command_coral_was_started_with_is_reported() {
+    // git reads `GIT_SSH_COMMAND` before either level, and `GIT_SSH` after both.
+    assert_eq!(inherited(None, None), None);
+    assert_eq!(
+        inherited(
+            Some("ssh -i /keys/env".into()),
+            Some("/usr/bin/plink".into())
+        ),
+        Some(InheritedSsh::Command {
+            command: "ssh -i /keys/env".to_owned()
+        }),
+        "the command wins over the program, as it does in git"
+    );
+    assert_eq!(
+        inherited(None, Some("/usr/bin/plink".into())),
+        Some(InheritedSsh::Program {
+            program: "/usr/bin/plink".to_owned()
+        })
+    );
+}
+
+#[test]
+fn what_git_runs_follows_git_s_own_order() {
+    use coral_core::ssh::SshScopes;
+    let pinned = SshScopes {
+        effective: SshConfig {
+            command: command_for("/keys/app"),
+            ..SshConfig::default()
+        },
+        ..SshScopes::default()
+    };
+    assert_eq!(pinned.runs(), command_for("/keys/app"));
+    let overridden = SshScopes {
+        inherited: Some(InheritedSsh::Command {
+            command: "ssh -i /keys/env".to_owned(),
+        }),
+        ..pinned.clone()
+    };
+    assert_eq!(overridden.runs(), "ssh -i /keys/env");
+    let program_under_a_pin = SshScopes {
+        inherited: Some(InheritedSsh::Program {
+            program: "/usr/bin/plink".to_owned(),
+        }),
+        ..pinned
+    };
+    assert_eq!(program_under_a_pin.runs(), command_for("/keys/app"));
+    let program_alone = SshScopes {
+        inherited: Some(InheritedSsh::Program {
+            program: "/usr/bin/plink".to_owned(),
+        }),
+        ..SshScopes::default()
+    };
+    assert_eq!(program_alone.runs(), "/usr/bin/plink");
+    assert_eq!(SshScopes::default().runs(), "ssh");
+}
+
+#[test]
 fn the_settings_are_written_where_git_itself_reads_them() {
     // Not a private store: the point of using git's own configuration is that the command line
     // beside Coral behaves the same way.
@@ -400,6 +546,7 @@ fn the_settings_are_written_where_git_itself_reads_them() {
                 private_key: Some("/keys/only-here".to_owned()),
                 public_key: None,
                 credential_helper: None,
+                ..SshOverrides::default()
             },
         )
         .await

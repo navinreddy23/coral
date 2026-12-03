@@ -3,6 +3,7 @@
   import { copyText } from './clipboard';
   import type { SshState } from '../state/ssh.svelte';
   import { baseName } from './path';
+  import { choiceOf, type RepoChoice } from './sshchoice';
 
   const { ssh, onCopied }: {
     ssh: SshState;
@@ -14,9 +15,12 @@
    * The form, seeded from whichever level is being edited.
    *
    * Held separately from the loaded settings so a half-typed path is not written on every
-   * keystroke, and so leaving the screen without saving changes nothing.
+   * keystroke, and so leaving the screen without saving changes nothing. The app level chooses
+   * between the agent and the key below (`useAgent`); the repository level has a third choice,
+   * whatever every repository uses (`choice`).
    */
   let useAgent = $state(true);
+  let choice = $state<RepoChoice>('inherit');
   let privateKey = $state('');
   let publicKey = $state('');
   let helper = $state('');
@@ -46,7 +50,7 @@
       helper = scopes.global.credentialHelper;
     } else {
       const local = scopes.local;
-      useAgent = local.privateKey === null || local.privateKey === '';
+      choice = choiceOf(local);
       privateKey = local.privateKey ?? '';
       publicKey = local.publicKey ?? '';
       helper = local.credentialHelper ?? '';
@@ -62,7 +66,11 @@
   async function checked(): Promise<boolean> {
     problem = null;
     const typed = privateKey.trim();
-    if (useAgent || typed === '') return true;
+    if (ssh.level === 'repo' && choice === 'key' && typed === '') {
+      problem = 'Choose the key this repository signs in with, or one of the other two.';
+      return false;
+    }
+    if (!keyNamed || typed === '') return true;
     const got = await ssh.adopt(typed);
     if ('error' in got) {
       problem = got.error;
@@ -101,7 +109,8 @@
     // An empty field at the repository level means "inherit", which is a different state from
     // an empty value; that difference is what lets an override be cleared.
     await ssh.saveRepo({
-      privateKey: useAgent ? null : privateKey.trim() || null,
+      privateKey: choice === 'key' ? privateKey.trim() : null,
+      useAgent: choice === 'agent',
       publicKey: publicKey.trim() || null,
       credentialHelper: helper.trim() || null,
     });
@@ -114,6 +123,7 @@
     privateKey = found.path;
     publicKey = found.publicPath ?? '';
     useAgent = false;
+    choice = 'key';
     problem = found.tooOpen ? refusedBySsh(found.path) : null;
   }
 
@@ -141,6 +151,16 @@
   }
 
   const effective = $derived(ssh.effective);
+  /** Whether the key field is the one in use at the level being edited. */
+  const keyNamed = $derived(ssh.level === 'app' ? !useAgent : choice === 'key');
+  /** What every repository uses, for the repository level's first choice to name. */
+  const inheritedSays = $derived.by(() => {
+    const global = ssh.scopes?.global;
+    if (!global) return '';
+    return global.useAgent || global.privateKey === ''
+      ? 'the ssh agent'
+      : baseName(global.privateKey);
+  });
 </script>
 
 <section class="pane">
@@ -175,15 +195,49 @@
     </p>
   {/if}
 
-  <label class="check">
-    <input type="checkbox" bind:checked={useAgent} />
-    Use the local ssh agent
-  </label>
+  {#if ssh.scopes?.inherited}
+    <!-- Above both levels in git's own order, so whatever is set below does nothing until it
+         goes: the reason a saved key can seem to be ignored. -->
+    <p class="warning" role="note">
+      {#if ssh.scopes.inherited.variable === 'GIT_SSH_COMMAND'}
+        Coral was started with <code>GIT_SSH_COMMAND</code> set to
+        <code>{ssh.scopes.inherited.command}</code>. git runs that instead of what either level
+        says, until Coral is started without it.
+      {:else}
+        Coral was started with <code>GIT_SSH</code> set to
+        <code>{ssh.scopes.inherited.program}</code>, which git runs wherever neither level names
+        a key.
+      {/if}
+    </p>
+  {/if}
+
+  {#if ssh.level === 'app'}
+    <label class="check">
+      <input type="checkbox" bind:checked={useAgent} />
+      Use the local ssh agent
+    </label>
+  {:else}
+    <fieldset class="choice">
+      <legend>This repository signs in with</legend>
+      <label class="check">
+        <input type="radio" name="ssh-choice" value="inherit" bind:group={choice} />
+        What every repository uses{inheritedSays === '' ? '' : `: ${inheritedSays}`}
+      </label>
+      <label class="check">
+        <input type="radio" name="ssh-choice" value="agent" bind:group={choice} />
+        The local ssh agent, whatever every repository uses
+      </label>
+      <label class="check">
+        <input type="radio" name="ssh-choice" value="key" bind:group={choice} />
+        The key below
+      </label>
+    </fieldset>
+  {/if}
   <p class="hint">
-    The agent offers whichever keys it holds. Turn this off to pin one key, which is what makes
-    a repository push as the right account when the agent holds more than one. A pinned key is
-    the only key: git is told to ignore <code>~/.ssh/config</code> here, since a key named there
-    for the same host would otherwise be offered first and authenticate as the other account.
+    The agent offers whichever keys it holds. Pinning one key is what makes a repository push
+    as the right account when the agent holds more than one. A pinned key is the only key: git
+    is told to ignore <code>~/.ssh/config</code> here, since a key named there for the same
+    host would otherwise be offered first and authenticate as the other account.
   </p>
 
   <label>
@@ -191,18 +245,18 @@
     <!-- The path on a line of its own: a key kept outside ~/.ssh has a long one, and it is the
          one thing on this screen that has to be read in full. -->
     <span class="row">
-      <input bind:value={privateKey} disabled={useAgent} spellcheck="false" placeholder="~/.ssh/id_ed25519" />
+      <input bind:value={privateKey} disabled={!keyNamed} spellcheck="false" placeholder="~/.ssh/id_ed25519" />
     </span>
     <span class="row">
       {#if ssh.keys.length > 0}
-        <select disabled={useAgent} onchange={(e) => choose(e.currentTarget.value)}>
+        <select disabled={!keyNamed} onchange={(e) => choose(e.currentTarget.value)}>
           <option value="">Choose…</option>
           {#each ssh.keys as key (key.path)}
             <option value={key.path}>{baseName(key.path)} · {key.kind}</option>
           {/each}
         </select>
       {/if}
-      <button disabled={useAgent} onclick={() => void browse()}>Browse…</button>
+      <button disabled={!keyNamed} onclick={() => void browse()}>Browse…</button>
     </span>
   </label>
   {#if problem !== null}<p class="error" role="alert">{problem}</p>{/if}
@@ -319,6 +373,16 @@
   input:focus, select:focus { border-color: var(--accent); }
   input:not([type='checkbox']):disabled { background: var(--bg-2); color: var(--fg-2); }
   .hint { margin: 0; font-size: var(--text-sm); color: var(--fg-2); max-width: 44em; line-height: 1.5; }
+  .warning {
+    margin: 0; padding: var(--space-2) var(--space-3); width: 100%; box-sizing: border-box;
+    border-radius: var(--radius-1); background: var(--bg-2); color: var(--fg-0);
+    box-shadow: inset 2px 0 0 var(--danger);
+  }
+  .choice {
+    display: flex; flex-direction: column; gap: var(--space-1);
+    margin: 0; padding: 0; border: 0;
+  }
+  .choice legend { padding: 0; margin-bottom: var(--space-1); font-size: var(--text-sm); color: var(--fg-2); }
   .error { margin: 0; color: var(--danger); }
   .ok { margin: 0; color: var(--ok); }
 

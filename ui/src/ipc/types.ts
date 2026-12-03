@@ -344,6 +344,11 @@ export type Identity = { name: string | null, email: string | null, };
 export type IdentityScopes = { effective: Identity, global: Identity, local: Identity, };
 
 /**
+ * An ssh command in the environment Coral was started with, which git reads beside its config.
+ */
+export type InheritedSsh = { "variable": "GIT_SSH_COMMAND", command: string, } | { "variable": "GIT_SSH", program: string, };
+
+/**
  * One verdict on one commit, as `BISECT_LOG` records it.
  */
 export type Judged = { oid: string, verdict: Verdict, };
@@ -795,12 +800,18 @@ export type SshOverrides = {
 /**
  * The private key to use here. Setting it writes `core.sshCommand`.
  */
-privateKey: string | null, publicKey: string | null, credentialHelper: string | null, };
+privateKey: string | null, 
+/**
+ * The agent chooses here, even where every other repository is pinned to a key: a plain
+ * `ssh` written over the pin. Wins over a key named beside it. Absent from profiles saved
+ * before it existed, which meant no.
+ */
+useAgent: boolean, publicKey: string | null, credentialHelper: string | null, };
 
 /**
  * Ssh as it stands for one repository: what will happen, what it inherits, what it sets.
  */
-export type SshScopes = { effective: SshConfig, global: SshConfig, local: SshOverrides, };
+export type SshScopes = { effective: SshConfig, global: SshConfig, local: SshOverrides, inherited: InheritedSsh | null, };
 
 /**
  * One entry on the stash stack.
