@@ -1,5 +1,64 @@
 # Changelog
 
+## 1.9.5
+
+### Added
+
+- **The activity log names the keys each ssh connection offered, and which one signed in.**
+  A fetch, pull, push, clone or submodule update now writes a line per connection: who it
+  signed in as and where, the keys ssh offered in order with their fingerprints and whether
+  each came from the agent, and how it ended: signed in with one, every key refused, or the
+  server would take a key ssh could not sign with. This is read from ssh's own log rather than
+  from the settings, so it says what really happened even when `~/.ssh/config`, the agent or a
+  `GIT_SSH_COMMAND` decided. A background fetch writes it the first time and then only when the
+  key changes or the connection fails. A clone's lines are in the log of the repository it made,
+  and a failed clone's in the application log. `coral fetch`, `pull` and `push` print the same
+  lines, a failed one included. When ssh is set to log only errors (`LogLevel ERROR`), Coral
+  leaves it untouched and says why no key is named. On Windows the log names the configured key
+  instead.
+- **Test this key, in Settings → SSH.** Tries the key the form holds, saved or not, against
+  every ssh remote of the open repository, and says for each whether it signed in and can read
+  the repository, signed in as an account that cannot, or was refused, with the keys offered.
+  A host not seen before asks first, as a fetch does. `coral ssh-test [REMOTE] [--key PATH |
+  --agent]` does the same from the command line.
+- **A repository can use the ssh agent when every other repository is pinned to a key.**
+  "This repository signs in with" now offers what every repository uses, the local ssh agent,
+  or a key of its own. Choosing the agent cleared the override before, so the repository went
+  on using the app-level key. Its submodules are handed the same choice.
+
+### Fixed
+
+- **Another repository's tags, branches or remotes can no longer appear in the one in front.**
+  Switching profile, or tab, while a large repository was still being read showed the other
+  repository with the first one's tags in its sidebar, and remotes, the merge tool, the bisect
+  bar and the repository's tools could be left pointing at the repository that had been left,
+  so acting from them acted on the wrong one. Nothing was written into the other repository's
+  git, but deleting a tag from a remote during a profile switch could have deleted the
+  same-named tag from the other repository's remote. Every panel now loads and acts only for
+  the repository in front.
+- **Each profile keeps its own tabs.** A tab opened just as the profile changed was added to the
+  profile switched to, and deleting the profile in use brought its folder back with its tabs.
+- **A folder that is no longer a repository does not open the one around it.** A submodule
+  taken out with `deinit`, or a folder whose `.git` was deleted, showed the enclosing
+  repository's graph, tags and actions under the folder's name.
+- **The view follows HEAD after a reset.** "Reset master to origin/master", and the commit
+  menu's resets, left the selection on the commit the branch had been on.
+- **Coral says when `GIT_SSH_COMMAND` or `GIT_SSH` in its own environment overrides both ssh
+  levels**, rather than showing a key git does not use.
+- **A key whose path holds "-i" reads back whole.** A key such as `~/.ssh/work-id` or
+  `deploy-infra`, pinned at either level, read back cut short at the second "-i", so Settings →
+  SSH named a key that does not exist and a submodule was handed that path and could not sign
+  in.
+- **"No key chosen" says what it comes to.** The clone form, a profile and the submodule panel
+  offered "Whatever the agent offers", while a clone with nothing chosen used the key every
+  repository is pinned to. They now name it: "What every repository uses: work".
+- **A save that finishes after another repository is opened stays with the one it was for.**
+  Saving SSH or signing settings and switching repository before it came back showed the first
+  repository's settings in the second's form, where saving again would have written them there.
+- **A clone's lines in the activity log can be read.** "Clone …: started" and "finished" were
+  filed under the folder the repository was cloned into, which no tab shows; they are now in
+  the new repository's own log.
+
 ## 1.9.4
 
 ### Fixed
