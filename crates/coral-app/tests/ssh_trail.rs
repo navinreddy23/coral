@@ -150,6 +150,11 @@ fn where_ssh_cannot_be_watched_the_log_names_the_configured_key() {
     assert!(said.contains("pins /keys/work"), "{said}");
     let said = unwatched_note("ssh", false).expect("said");
     assert!(said.contains("ssh agent"), "{said}");
+    // Named without IdentitiesOnly, the key is one of those offered, not the only one.
+    let said = unwatched_note("ssh -i /keys/loose", false).expect("said");
+    assert!(!said.contains("pins"), "{said}");
+    assert!(said.contains("names /keys/loose"), "{said}");
+    assert!(said.contains("other keys too"), "{said}");
 }
 
 #[test]
@@ -161,5 +166,5 @@ fn an_empty_trail_behind_plain_ssh_means_ssh_was_not_used() {
     );
     let said = unwatched_note("/usr/bin/ssh -i /keys/work", true).expect("by its path");
     assert!(said.contains("/usr/bin/ssh"), "{said}");
-    assert!(said.contains("pins /keys/work"), "{said}");
+    assert!(said.contains("names /keys/work"), "{said}");
 }

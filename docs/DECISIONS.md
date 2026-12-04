@@ -422,14 +422,17 @@ command with a key and something more lost the something more the same way.
 So anything that is not exactly one of Coral's own shapes is the user's own command. The pane
 names it and offers it as a choice of its own while it is there; a test runs it as written;
 and a save leaves `core.sshCommand` alone unless the choice was changed, comparing what the
-value there amounts to rather than its spelling.
+value there amounts to rather than its spelling. Coral never writes such a command, only
+keeps one: the form sends back the command it read, and one edited or unset in a terminal
+since is the newer word, so a save of something else leaves whatever is there.
 
 A pin is a key only word for word. `ssh -i <key>`, with or without `IdentitiesOnly`, lets
 `~/.ssh/config` offer another key first, and a path the shell reads more into (`$HOME`, a
 backquote, a `;`) is not the path it seems to name; read as the key, either was tested as
 Coral's pin of it, which passed where the real fetch signed in as someone else. A value set
 to nothing is a command too: git runs it and every fetch over ssh fails, so the pane says so
-rather than naming the agent. At the app level, where the agent is said by saying nothing, a
+rather than naming the agent, at either level, and a save keeps it as it keeps any other. At
+the app level, where the agent is said by saying nothing, a
 plain `ssh` written there by hand is kept when the agent is saved, and a key field cleared
 unpins the key rather than keeping the pin the form read.
 

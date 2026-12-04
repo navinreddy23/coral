@@ -17,9 +17,12 @@ export function keyOf(overrides: SshOverrides): string | null {
   return overrides.signsIn.kind === 'key' ? overrides.signsIn.path : null;
 }
 
-/** A command of the user's own at the app level, or null; Coral's pin and the agent are not. */
+/**
+ * A command of the user's own at the app level, or null; Coral's pin and the agent are not.
+ * Empty when it is set to nothing, which git runs, and fails on.
+ */
 export function ownCommand(config: SshConfig): string | null {
-  return !config.useAgent && config.privateKey === '' && config.command !== '' ? config.command : null;
+  return !config.useAgent && config.privateKey === '' ? config.command : null;
 }
 
 /** What the form's choice saves as. A command of the user's own goes back as it was read. */
@@ -87,7 +90,7 @@ export function sameKey(a: KeyToTry, b: KeyToTry): boolean {
 export function appLevelNamed(global: SshConfig | null): string {
   if (global === null) return '';
   const own = ownCommand(global);
-  if (own !== null) return own;
+  if (own !== null) return own === '' ? 'a command set to nothing, which git cannot run' : own;
   return global.useAgent || global.privateKey === '' ? 'the ssh agent' : baseName(global.privateKey);
 }
 

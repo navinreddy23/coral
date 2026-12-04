@@ -281,10 +281,34 @@ impl Profiles {
 
 fn write(dir: &Path, registry: &Registry) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    std::fs::write(
-        dir.join("profiles.json"),
-        serde_json::to_vec_pretty(registry)?,
-    )
+    let mut json = serde_json::to_value(registry)?;
+    readable_by_2_0_0(registry, &mut json);
+    std::fs::write(dir.join("profiles.json"), serde_json::to_vec_pretty(&json)?)
+}
+
+// 2.0.0 reads a profile's ssh choice from `privateKey` and `useAgent` alone, and saves back
+// only what it read: written beside `signsIn`, a key outlives going back to it and forward.
+fn readable_by_2_0_0(registry: &Registry, json: &mut serde_json::Value) {
+    let Some(written) = json
+        .get_mut("profiles")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    for (profile, written) in registry.profiles.iter().zip(written) {
+        let Some(ssh) = written
+            .pointer_mut("/settings/ssh")
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        let choice = &profile.settings.ssh;
+        ssh.insert("privateKey".to_owned(), choice.key().into());
+        ssh.insert(
+            "useAgent".to_owned(),
+            (choice.signs_in == coral_core::ssh::SignsIn::Agent).into(),
+        );
+    }
 }
 
 /// The directory name for a profile called `name`.

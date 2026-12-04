@@ -349,7 +349,7 @@ const FIXTURES: Record<string, unknown> = {
       useAgent: true,
       privateKey: '',
       publicKey: '',
-      command: '',
+      command: null,
       credentialHelper: '',
     },
     local: {
@@ -364,7 +364,7 @@ const FIXTURES: Record<string, unknown> = {
     useAgent: true,
     privateKey: '',
     publicKey: '',
-    command: '',
+    command: null,
     credentialHelper: '',
   },
   ssh_test: [

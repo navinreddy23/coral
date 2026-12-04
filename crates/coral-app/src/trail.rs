@@ -94,9 +94,10 @@ fn level_of(outcome: &SshOutcome) -> Level {
         SshOutcome::SignedIn { .. } | SshOutcome::SignedInWithout { .. } | SshOutcome::Reused => {
             Level::Info
         }
-        SshOutcome::Refused | SshOutcome::CouldNotSign { .. } | SshOutcome::NoAnswer { .. } => {
-            Level::Warn
-        }
+        SshOutcome::Refused
+        | SshOutcome::CouldNotSign { .. }
+        | SshOutcome::NoAnswer { .. }
+        | SshOutcome::Unanswered { .. } => Level::Warn,
     }
 }
 
@@ -140,10 +141,15 @@ async fn unwatched(repo: &str, relayed: bool) -> Option<String> {
 /// which goes around the relay.
 #[must_use]
 pub fn unwatched_note(runs: &str, relayed: bool) -> Option<String> {
-    let chooses = coral_core::ssh::key_in_command(runs).map_or_else(
-        || "which leaves the key to the ssh agent and ~/.ssh/config".to_owned(),
-        |key| format!("which pins {key}"),
-    );
+    use coral_core::ssh::{SignsIn, key_in_command, signs_in};
+    let chooses = match (signs_in(Some(runs)), key_in_command(runs)) {
+        (SignsIn::Key { path }, _) => format!("which pins {path}"),
+        // Without Coral's pin around it, ssh offers the key named among any others it finds.
+        (_, Some(key)) => format!(
+            "which names {key}, but lets the ssh agent and ~/.ssh/config offer other keys too"
+        ),
+        (_, None) => "which leaves the key to the ssh agent and ~/.ssh/config".to_owned(),
+    };
     if !relayed {
         return Some(format!(
             "ssh: Coral cannot see which key ssh offers on this system. git runs `{runs}`, \

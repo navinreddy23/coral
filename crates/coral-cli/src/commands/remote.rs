@@ -385,6 +385,7 @@ fn verdict_said(verdict: &SshVerdict) -> String {
         SshVerdict::NoConnection => "could not connect".to_owned(),
         SshVerdict::Failed => "failed".to_owned(),
         SshVerdict::Stalled => "signed in, then no answer".to_owned(),
+        SshVerdict::Unanswered => "offered a key, and had no answer when stopped".to_owned(),
         SshVerdict::NotSsh => "not reached over ssh".to_owned(),
     }
 }

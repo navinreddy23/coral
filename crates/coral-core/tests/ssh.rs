@@ -375,7 +375,7 @@ fn a_repository_overrides_the_app_level_and_can_be_cleared_back_to_it() {
                 use_agent: false,
                 private_key: "/keys/app".to_owned(),
                 public_key: "/keys/app.pub".to_owned(),
-                command: String::new(),
+                command: None,
                 credential_helper: String::new(),
             },
         )
@@ -446,7 +446,7 @@ fn using_the_agent_says_nothing_rather_than_saying_something_empty() {
 
         let scopes = loc.ssh_scopes(&runner, at).await.unwrap();
         assert!(scopes.global.use_agent);
-        assert_eq!(scopes.global.command, "", "no command is written at all");
+        assert_eq!(scopes.global.command, None, "no command is written at all");
         assert_eq!(scopes.global.private_key, "");
     });
 }
@@ -572,7 +572,7 @@ fn what_git_runs_follows_git_s_own_order() {
     use coral_core::ssh::SshScopes;
     let pinned = SshScopes {
         effective: SshConfig {
-            command: command_for("/keys/app"),
+            command: Some(command_for("/keys/app")),
             ..SshConfig::default()
         },
         ..SshScopes::default()
@@ -996,6 +996,11 @@ fn what_a_command_amounts_to() {
     assert_eq!(signs_in(Some("ssh")), SignsIn::Agent);
     assert_eq!(signs_in(Some(&command_for("/keys/a b"))), key("/keys/a b"));
     assert_eq!(signs_in(Some(&command_for("/keys/a;b"))), key("/keys/a;b"));
+    // Read back trimmed, Coral's own pin of a name with a space at its end was not its pin.
+    assert_eq!(
+        signs_in(Some(&command_for("/keys/edge "))),
+        key("/keys/edge ")
+    );
     // Only Coral's own pin is a key. Anything less lets `~/.ssh/config` or the agent offer
     // another key first, which a test of the key alone would not show; anything the shell
     // reads more into is not the path it seems to name.
@@ -1176,8 +1181,148 @@ fn the_app_level_keeps_a_command_of_the_users_own() {
         .await
         .unwrap();
         let scopes = loc.ssh_scopes(&runner, at).await.unwrap();
-        assert_eq!(scopes.global.command, "ssh -o ServerAliveInterval=30");
+        assert_eq!(
+            scopes.global.command.as_deref(),
+            Some("ssh -o ServerAliveInterval=30")
+        );
         assert_eq!(scopes.global.credential_helper, "store");
+    });
+}
+
+/// The form sends back the command it read, and one changed since in a terminal was put back
+/// as it had been, or set again after being unset, by a save of something else.
+#[test]
+fn a_command_changed_since_the_form_read_it_is_not_put_back() {
+    for since in [Some("ssh -o ServerAliveInterval=60"), None] {
+        let repo = fixture();
+        repo.git(["config", "core.sshCommand", "ssh -o ServerAliveInterval=30"]);
+        let app = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            app.path(),
+            "[core]\n\tsshCommand = ssh -o ServerAliveInterval=30\n",
+        )
+        .unwrap();
+        let at = AppConfig(Some(app.path()));
+        let read = run(async {
+            let (runner, loc) = located(&repo).await;
+            loc.ssh_scopes(&runner, at).await.unwrap()
+        });
+        if let Some(command) = since {
+            repo.git(["config", "core.sshCommand", command]);
+            let file = format!("[core]\n\tsshCommand = {command}\n");
+            std::fs::write(app.path(), file).unwrap();
+        } else {
+            repo.git(["config", "--unset", "core.sshCommand"]);
+            std::fs::write(app.path(), "").unwrap();
+        }
+
+        run(async {
+            let (runner, loc) = located(&repo).await;
+            loc.set_ssh_local(
+                &runner,
+                &SshOverrides {
+                    credential_helper: Some("store".to_owned()),
+                    ..read.local
+                },
+            )
+            .await
+            .unwrap();
+            loc.set_ssh_global(
+                &runner,
+                at,
+                &SshConfig {
+                    credential_helper: "store".to_owned(),
+                    ..read.global
+                },
+            )
+            .await
+            .unwrap();
+        });
+
+        let local = repo
+            .command(["config", "--local", "--get", "core.sshCommand"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&local.stdout).trim(),
+            since.unwrap_or_default(),
+            "this repository, {since:?}"
+        );
+        let file = std::fs::read_to_string(app.path()).unwrap();
+        assert_eq!(
+            file.contains("sshCommand"),
+            since.is_some(),
+            "every repository, {since:?}: {file}"
+        );
+        if let Some(command) = since {
+            assert!(file.contains(command), "{file}");
+        }
+    }
+}
+
+/// A level read alone skips its `include.path` files unless asked, though git reads them: a
+/// command kept in one read as nothing set, and the pane named the agent.
+#[test]
+fn a_command_in_an_included_file_is_read_at_its_level() {
+    let repo = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let included = dir.path().join("ssh.inc");
+    std::fs::write(
+        &included,
+        "[core]\n\tsshCommand = ssh -o ServerAliveInterval=30\n",
+    )
+    .unwrap();
+    let app = dir.path().join("app.gitconfig");
+    std::fs::write(
+        &app,
+        format!("[include]\n\tpath = {}\n", included.display()),
+    )
+    .unwrap();
+    repo.git(["config", "include.path", &included.display().to_string()]);
+    let at = AppConfig(Some(&app));
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let scopes = loc.ssh_scopes(&runner, at).await.unwrap();
+        assert_eq!(
+            scopes.global.command.as_deref(),
+            Some("ssh -o ServerAliveInterval=30"),
+            "{:?}",
+            scopes.global
+        );
+        assert_eq!(
+            scopes.local.signs_in,
+            SignsIn::Command {
+                command: "ssh -o ServerAliveInterval=30".to_owned()
+            }
+        );
+    });
+}
+
+/// Set to nothing at the app level is a command git runs and fails on, not the agent: it read
+/// the same as nothing set, so the form could not send it back, and any save unset it.
+#[test]
+fn the_app_levels_command_set_to_nothing_is_kept_by_a_save() {
+    let repo = fixture();
+    let app = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(app.path(), "[core]\n\tsshCommand =\n").unwrap();
+    let at = AppConfig(Some(app.path()));
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = loc.ssh_scopes(&runner, at).await.unwrap().global;
+        assert!(!read.use_agent, "{read:?}");
+        assert_eq!(read.command.as_deref(), Some(""));
+        loc.set_ssh_global(
+            &runner,
+            at,
+            &SshConfig {
+                credential_helper: "store".to_owned(),
+                ..read
+            },
+        )
+        .await
+        .unwrap();
+        let after = loc.ssh_scopes(&runner, at).await.unwrap().global;
+        assert_eq!(after.command.as_deref(), Some(""), "{after:?}");
     });
 }
 
@@ -1243,7 +1388,7 @@ fn clearing_the_app_levels_key_unpins_it() {
         .unwrap();
 
         let after = loc.ssh_scopes(&runner, at).await.unwrap().global;
-        assert_eq!(after.command, "", "{after:?}");
+        assert_eq!(after.command, None, "{after:?}");
         assert!(after.use_agent);
     });
 }

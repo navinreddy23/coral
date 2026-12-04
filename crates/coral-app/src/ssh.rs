@@ -220,6 +220,10 @@ pub fn verdict_said(verdict: &SshVerdict) -> (crate::activity::Level, String) {
         ),
         SshVerdict::NoConnection => (Level::Warn, "could not connect.".to_owned()),
         SshVerdict::Failed => (Level::Warn, "failed.".to_owned()),
+        SshVerdict::Unanswered => (
+            Level::Warn,
+            "offered a key, and the server had not answered it when ssh was stopped.".to_owned(),
+        ),
         SshVerdict::Stalled => (
             Level::Warn,
             "signed in, then the server stopped answering.".to_owned(),

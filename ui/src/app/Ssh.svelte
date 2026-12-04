@@ -117,7 +117,7 @@
         privateKey: useAgent ? '' : privateKey.trim(),
         publicKey: publicKey.trim(),
         // Sent back as read, so a command of the user's own that the form left alone stays.
-        command: ssh.scopes?.global.command ?? '',
+        command: ssh.scopes?.global.command ?? null,
         credentialHelper: helper.trim(),
       });
       return;
@@ -214,7 +214,7 @@
     <p class="effective">
       {#if effective.useAgent}
         This repository uses the <strong>local ssh agent</strong>, which chooses the key.
-      {:else if effective.privateKey === '' && effective.command.trim() === ''}
+      {:else if effective.privateKey === '' && (effective.command ?? '').trim() === ''}
         This repository’s <code>core.sshCommand</code> is set to nothing, so git cannot start ssh
         here.
       {:else if effective.privateKey === ''}
@@ -253,8 +253,13 @@
     </label>
     {#if ownHere !== null && !useAgent && privateKey.trim() === ''}
       <p class="hint">
-        Every repository runs <code>{ownHere}</code>, a command set outside Coral. It stays as it
-        is until the agent or a key is chosen here.
+        {#if ownHere.trim() === ''}
+          Every repository’s <code>core.sshCommand</code> is set to nothing, so git cannot start
+          ssh.
+        {:else}
+          Every repository runs <code>{ownHere}</code>, a command set outside Coral.
+        {/if}
+        It stays as it is until the agent or a key is chosen here.
       </p>
     {/if}
   {:else}

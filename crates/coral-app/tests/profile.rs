@@ -79,6 +79,67 @@ fn a_registry_survives_a_restart() {
     );
 }
 
+/// 2.0.0 reads a profile's ssh choice from `privateKey` and `useAgent`, and saves back only
+/// those. Written as `signsIn` alone, a key chosen here was gone after going back to 2.0.0,
+/// and stayed gone after coming forward again.
+#[test]
+fn a_profiles_key_survives_going_back_to_the_version_before() {
+    use coral_app_lib::profile::ProfileSettings;
+    use coral_core::ssh::{SignsIn, SshOverrides};
+    let dir = config();
+    let profiles = Profiles::load(dir.path().to_path_buf());
+    let agent = profiles.create("Agent", GroupColour::Lane2);
+    let keyed = profiles.read().profiles[0].id.clone();
+    for (id, signs_in) in [
+        (
+            &keyed,
+            SignsIn::Key {
+                path: "/keys/work".to_owned(),
+            },
+        ),
+        (&agent, SignsIn::Agent),
+    ] {
+        profiles.set_settings(
+            id,
+            ProfileSettings {
+                ssh: SshOverrides {
+                    signs_in,
+                    ..SshOverrides::default()
+                },
+                ..ProfileSettings::default()
+            },
+        );
+    }
+
+    let file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("profiles.json")).unwrap()).unwrap();
+    for profile in file["profiles"].as_array().unwrap() {
+        let ssh = &profile["settings"]["ssh"];
+        // What 2.0.0 keeps: the older fields, without `signsIn`.
+        let older = serde_json::json!({
+            "privateKey": ssh["privateKey"],
+            "useAgent": ssh["useAgent"],
+            "publicKey": null,
+            "credentialHelper": null,
+        });
+        let back: SshOverrides = serde_json::from_value(older).unwrap();
+        let now: SshOverrides = serde_json::from_value(ssh.clone()).unwrap();
+        assert_eq!(back.signs_in, now.signs_in, "{ssh}");
+    }
+    let again = Profiles::load(dir.path().to_path_buf()).read();
+    assert_eq!(
+        again
+            .profiles
+            .iter()
+            .find(|p| p.id == keyed)
+            .unwrap()
+            .settings
+            .ssh
+            .key(),
+        Some("/keys/work")
+    );
+}
+
 #[test]
 fn a_registry_that_cannot_be_read_still_opens_the_window() {
     // A hand-edited or truncated file must leave somebody with a working application, and the

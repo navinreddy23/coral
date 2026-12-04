@@ -125,7 +125,7 @@ function answers(over: Record<string, unknown> = {}): Record<string, unknown> {
 
 /** Enough of an ssh answer for the pane to render. */
 function sshScopes() {
-  const blank = { useAgent: true, privateKey: '', publicKey: '', command: '', credentialHelper: '' };
+  const blank = { useAgent: true, privateKey: '', publicKey: '', command: null, credentialHelper: '' };
   const local = { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null };
   return { effective: blank, global: blank, local };
 }

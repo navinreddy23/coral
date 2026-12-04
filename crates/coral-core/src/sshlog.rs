@@ -39,6 +39,8 @@ pub enum SshOutcome {
     Reused,
     /// Never reached the point of offering one. `reason` is ssh's own line, when it gave one.
     NoAnswer { reason: Option<String> },
+    /// Put this key to the server and ended before it answered: ssh was stopped part way.
+    Unanswered { key: OfferedKey },
 }
 
 /// One ssh connection, from its own log.
@@ -91,6 +93,16 @@ fn message(raw: &str) -> &str {
     }
 }
 
+// How ssh said the server ended the sign-in, if it said.
+#[derive(Default, PartialEq, Eq)]
+enum Ending {
+    #[default]
+    Unsaid,
+    // Hung up, as a server does after too many keys, without ssh saying "Permission denied".
+    HungUp,
+    Refused,
+}
+
 #[derive(Default)]
 struct Reading {
     host: String,
@@ -109,7 +121,7 @@ struct Reading {
     method: Option<String>,
     connected: bool,
     multiplexed: bool,
-    refused: bool,
+    ending: Ending,
     reason: Option<String>,
 }
 
@@ -162,7 +174,13 @@ impl Reading {
         {
             self.multiplexed = true;
         } else if line.contains("Permission denied (") {
-            self.refused = true;
+            self.ending = Ending::Refused;
+        } else if line.starts_with("Received disconnect from ")
+            || line.starts_with("Disconnected from ")
+        {
+            if self.ending == Ending::Unsaid {
+                self.ending = Ending::HungUp;
+            }
         } else if !raw.starts_with("debug") && failure(line) {
             self.reason = Some(line.trim().to_owned());
         }
@@ -200,7 +218,19 @@ impl Reading {
             },
             (None, Some(key)) => SshOutcome::CouldNotSign { key },
             (None, None) if self.multiplexed && !self.connected => SshOutcome::Reused,
-            (None, None) if self.refused || !self.offered.is_empty() => SshOutcome::Refused,
+            (None, None) if self.ending == Ending::Refused => SshOutcome::Refused,
+            // A server that hangs up on too many keys has refused them without ssh saying so.
+            // A log that just stops, with no word of how it ended, is ssh stopped part way.
+            (None, None)
+                if self.ending == Ending::Unsaid
+                    && self.reason.is_none()
+                    && !self.offered.is_empty() =>
+            {
+                SshOutcome::Unanswered {
+                    key: self.offered.last().cloned().unwrap_or_default(),
+                }
+            }
+            (None, None) if !self.offered.is_empty() => SshOutcome::Refused,
             (None, None) => SshOutcome::NoAnswer {
                 reason: self.reason,
             },
@@ -334,6 +364,12 @@ impl SshConnection {
             }
             SshOutcome::NoAnswer { reason: Some(why) } => format!("no answer: {why}"),
             SshOutcome::NoAnswer { reason: None } => "no answer".to_owned(),
+            SshOutcome::Unanswered { key } => {
+                format!(
+                    "offered {}, and ended before the server answered",
+                    named(key)
+                )
+            }
         };
         let to = if who.is_empty() {
             String::new()

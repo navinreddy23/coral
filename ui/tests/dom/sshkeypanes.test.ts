@@ -32,7 +32,7 @@ const AGENT = {
   useAgent: true,
   privateKey: '',
   publicKey: '',
-  command: '',
+  command: null,
   credentialHelper: '',
 };
 
@@ -147,6 +147,32 @@ describe('the ssh settings pane', () => {
     const alert = await view.findByRole('alert');
     expect(alert.textContent).toContain('/home/dev/.ssh/id_typo does not exist');
     expect(calls.some((c) => c.cmd === 'ssh_set_repo')).toBe(false);
+  });
+
+  it('sends the app level’s command back as read: unset, or set to nothing', async () => {
+    // The two read alike once the form sent '' for both, and a save of anything unset a
+    // command set to nothing, which git had been running.
+    const nothing = { ...AGENT, useAgent: false, command: '' };
+    for (const [global, sent] of [
+      [AGENT, null],
+      [nothing, ''],
+    ] as const) {
+      wire();
+      scopes = { ...SCOPES, effective: global, global };
+      const { view } = await sshPane();
+      await fireEvent.click(view.getByText('Every repository'));
+      if (global === nothing) {
+        expect(view.container.textContent).toContain('is set to nothing, so git cannot start');
+      }
+      await fireEvent.click(view.getByText('Save for every repository'));
+      await waitFor(() => {
+        if (!calls.some((c) => c.cmd === 'ssh_set_app')) throw new Error('not saved');
+      });
+      expect(calls.find((c) => c.cmd === 'ssh_set_app')?.args).toMatchObject({
+        config: { command: sent },
+      });
+      view.unmount();
+    }
   });
 
   it('saves the agent without checking any file', async () => {

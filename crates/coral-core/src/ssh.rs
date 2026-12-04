@@ -18,15 +18,15 @@ use crate::repo::RepoLocation;
 #[serde(rename_all = "camelCase")]
 pub struct SshConfig {
     /// True when git runs a plain `ssh`, so the running agent decides which key to offer.
-    /// False with no `private_key` is a command of the user's own, in `command`, which may be
-    /// set to nothing.
+    /// False with no `private_key` is a command of the user's own, in `command`.
     pub use_agent: bool,
     /// The private key Coral pinned git to, when it pinned one.
     pub private_key: String,
     /// Its public half. git never needs this; it is what gets uploaded to the host.
     pub public_key: String,
-    /// `core.sshCommand`, verbatim, since a user may have written one by hand.
-    pub command: String,
+    /// `core.sshCommand`, verbatim, since a user may have written one by hand. Set to nothing
+    /// is not the same as not set: git runs it, and fails.
+    pub command: Option<String>,
     /// `credential.helper`, so the screen can say which one is answering.
     pub credential_helper: String,
 }
@@ -38,7 +38,7 @@ impl Default for SshConfig {
             use_agent: true,
             private_key: String::new(),
             public_key: String::new(),
-            command: String::new(),
+            command: None,
             credential_helper: String::new(),
         }
     }
@@ -173,14 +173,10 @@ impl SshScopes {
     /// `GIT_SSH` is a program git runs without a shell, so it is quoted as one word here.
     #[must_use]
     pub fn runs(&self) -> String {
-        match &self.inherited {
-            Some(InheritedSsh::Command { command }) => command.clone(),
-            // Not the agent, and set: a key's pin or a command, empty ones included.
-            _ if !self.effective.use_agent || !self.effective.command.is_empty() => {
-                self.effective.command.clone()
-            }
-            Some(InheritedSsh::Program { program }) => crate::process::shell_word(program),
-            None => "ssh".to_owned(),
+        match (&self.inherited, &self.effective.command) {
+            (Some(InheritedSsh::Command { command }), _) | (_, Some(command)) => command.clone(),
+            (Some(InheritedSsh::Program { program }), None) => crate::process::shell_word(program),
+            (None, None) => "ssh".to_owned(),
         }
     }
 }
@@ -225,6 +221,8 @@ pub enum SshVerdict {
     Failed,
     /// Signed in, then nothing more came back before the test was stopped.
     Stalled,
+    /// Offered a key, and the server had not answered it when ssh was stopped.
+    Unanswered,
     /// Reached over something other than ssh, so there is no key to try.
     NotSsh,
 }
@@ -322,7 +320,6 @@ pub fn key_in_command(command: &str) -> Option<String> {
             Some(attached) => attached,
             None => continue,
         };
-        let key = key.trim();
         return (!key.is_empty()).then(|| key.to_owned());
     }
     None
@@ -347,17 +344,6 @@ pub fn signs_in(command: Option<&str>) -> SignsIn {
         _ => SignsIn::Command {
             command: command.to_owned(),
         },
-    }
-}
-
-// The `core.sshCommand` that says `choice`; `None` unsets it.
-fn command_saying(choice: &SignsIn) -> Option<String> {
-    match choice {
-        SignsIn::Inherit => None,
-        SignsIn::Agent => Some("ssh".to_owned()),
-        SignsIn::Key { path } if path.trim().is_empty() => None,
-        SignsIn::Key { path } => Some(command_for(path)),
-        SignsIn::Command { command } => Some(command.clone()),
     }
 }
 
@@ -667,8 +653,8 @@ impl RepoLocation {
         } else {
             // The command goes back as it was read, and is kept only when it is the user's
             // own: Coral's pin of a key whose field was cleared is no key at all.
-            match signs_in(Some(&config.command)) {
-                own @ SignsIn::Command { .. } if !config.command.trim().is_empty() => own,
+            match signs_in(config.command.as_deref()) {
+                own @ SignsIn::Command { .. } => own,
                 _ => SignsIn::Inherit,
             }
         };
@@ -731,6 +717,15 @@ impl RepoLocation {
         at: Scope<'_>,
         choice: &SignsIn,
     ) -> Result<(), CoralError> {
+        let command = match choice {
+            // A command of the user's own is only ever kept. The form sends back the one it
+            // read, and one changed or unset since, in a terminal, is the newer word.
+            SignsIn::Command { .. } => return Ok(()),
+            SignsIn::Inherit => None,
+            SignsIn::Agent => Some("ssh".to_owned()),
+            SignsIn::Key { path } if path.trim().is_empty() => None,
+            SignsIn::Key { path } => Some(command_for(path)),
+        };
         let now = self.config_get(runner, at, "core.sshCommand").await?;
         let says = match (at, signs_in(now.as_deref())) {
             (Scope::App(_), SignsIn::Agent) => SignsIn::Inherit,
@@ -739,7 +734,6 @@ impl RepoLocation {
         if says == *choice {
             return Ok(());
         }
-        let command = command_saying(choice);
         self.config_put(runner, at, "core.sshCommand", command.as_deref())
             .await
     }
@@ -810,30 +804,7 @@ impl RepoLocation {
         if let Ok(bytes) = std::fs::read(&log) {
             test.connections = crate::sshlog::parse(&String::from_utf8_lossy(&bytes));
         }
-        let Ok(listed) = listed else {
-            // Nothing logged by the limit is ssh that never reached the point of offering a key,
-            // not a program that hides which key it offered.
-            test.verdict = stopped(test.connections.last());
-            let secs = limit.as_secs();
-            test.detail = format!(
-                "no answer within {secs} second{}, so the test was stopped",
-                if secs == 1 { "" } else { "s" }
-            );
-            return Ok(test);
-        };
-        match listed {
-            Ok(out) => {
-                test.verdict = SshVerdict::Reads {
-                    head: head_named(&String::from_utf8_lossy(&out.stdout)),
-                };
-            }
-            Err(CoralError::GitExit { stderr, .. }) => {
-                test.verdict = verdict_of(test.connections.last());
-                test.detail = stderr;
-            }
-            Err(other) => return Err(other),
-        }
-        Ok(test)
+        judged(test, listed.map_err(|_| limit))
     }
 
     async fn read_ssh(&self, runner: &GitRunner, at: Scope<'_>) -> Result<SshConfig, CoralError> {
@@ -863,7 +834,6 @@ async fn read_in(runner: &GitRunner, dir: &Path, at: Scope<'_>) -> Result<SshCon
         SignsIn::Key { path } => (false, path),
         SignsIn::Command { .. } => (false, String::new()),
     };
-    let command = command.unwrap_or_default();
     Ok(SshConfig {
         use_agent,
         private_key,
@@ -923,17 +893,46 @@ fn head_named(listed: &str) -> Option<String> {
     })
 }
 
-/// What a failed listing comes to, from how its connection ended.
+// The test with its verdict, from how the listing ended: read, refused, or stopped at `limit`.
+fn judged(
+    mut test: SshTest,
+    listed: Result<Result<crate::process::GitOutput, CoralError>, std::time::Duration>,
+) -> Result<SshTest, CoralError> {
+    match listed {
+        Ok(Ok(out)) => {
+            test.verdict = SshVerdict::Reads {
+                head: head_named(&String::from_utf8_lossy(&out.stdout)),
+            };
+        }
+        Ok(Err(CoralError::GitExit { stderr, .. })) => {
+            test.verdict = verdict_of(test.connections.last());
+            test.detail = stderr;
+        }
+        Ok(Err(other)) => return Err(other),
+        Err(limit) => {
+            test.verdict = stopped(test.connections.last(), is_ssh(&test.command));
+            let secs = limit.as_secs();
+            test.detail = format!(
+                "no answer within {secs} second{}, so the test was stopped",
+                if secs == 1 { "" } else { "s" }
+            );
+        }
+    }
+    Ok(test)
+}
+
 // A test stopped at its limit. One whose connection had signed in was let in and then left
-// waiting, which says nothing against the key.
-fn stopped(last: Option<&crate::sshlog::SshConnection>) -> SshVerdict {
+// waiting, which says nothing against the key. Nothing logged by ssh is ssh that never got
+// as far as offering a key; by a program that logs nothing, it says nothing.
+fn stopped(last: Option<&crate::sshlog::SshConnection>, logs: bool) -> SshVerdict {
     match verdict_of(last) {
         SshVerdict::CannotRead => SshVerdict::Stalled,
-        SshVerdict::Failed => SshVerdict::NoConnection,
+        SshVerdict::Failed if logs => SshVerdict::NoConnection,
         other => other,
     }
 }
 
+// What a failed listing comes to, from how its connection ended.
 fn verdict_of(last: Option<&crate::sshlog::SshConnection>) -> SshVerdict {
     use crate::sshlog::SshOutcome;
     match last.map(|c| &c.outcome) {
@@ -943,6 +942,7 @@ fn verdict_of(last: Option<&crate::sshlog::SshConnection>) -> SshVerdict {
         Some(SshOutcome::Refused) => SshVerdict::Refused,
         Some(SshOutcome::CouldNotSign { .. }) => SshVerdict::CouldNotSign,
         Some(SshOutcome::NoAnswer { .. }) => SshVerdict::NoConnection,
+        Some(SshOutcome::Unanswered { .. }) => SshVerdict::Unanswered,
         None => SshVerdict::Failed,
     }
 }
@@ -951,12 +951,14 @@ fn verdict_of(last: Option<&crate::sshlog::SshConnection>) -> SshVerdict {
 mod tests {
     use super::{Path, logged};
 
+    // A repository with one ssh remote, and that remote.
     #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_key_test_that_gets_no_answer_is_stopped() {
-        use super::{KeyToTry, SshVerdict};
-        // A server that stalls while signing in, a `ProxyCommand` that never returns: nothing
-        // bounded the test, and the pane waited on it for ever.
+    async fn an_ssh_remote() -> (
+        crate::testutil::TestRepo,
+        crate::process::GitRunner,
+        crate::repo::RepoLocation,
+        crate::remote::Remote,
+    ) {
         let repo = crate::testutil::TestRepo::new()
             .write("a.txt", "a")
             .commit("first");
@@ -971,9 +973,45 @@ mod tests {
             .await
             .unwrap();
         let remote = loc.remotes(&runner).await.unwrap().remove(0);
-        let hangs = KeyToTry::Command {
-            command: "sleep 30 #".to_owned(),
-        };
+        (repo, runner, loc, remote)
+    }
+
+    // An `ssh` that writes `lines` to the log it is given and then hangs, as the command to
+    // run it by.
+    #[cfg(unix)]
+    fn an_ssh_that_hangs_after(bin: &Path, lines: &[&str]) -> super::KeyToTry {
+        use std::os::unix::fs::PermissionsExt as _;
+        let ssh = bin.join("ssh");
+        let said = lines
+            .iter()
+            .map(|l| format!(" '{l}'"))
+            .collect::<Vec<_>>()
+            .concat();
+        std::fs::write(
+            &ssh,
+            format!(
+                "#!/bin/sh\n\
+                 while [ $# -gt 0 ]; do [ \"$1\" = -E ] && log=$2; shift; done\n\
+                 printf '%s\\n'{said} > \"$log\"\n\
+                 exec sleep 30\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        super::KeyToTry::Command {
+            command: crate::process::shell_word(&ssh.display().to_string()),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_key_test_that_gets_no_answer_is_stopped() {
+        use super::SshVerdict;
+        // A server that stalls while signing in, a `ProxyCommand` that never returns: nothing
+        // bounded the test, and the pane waited on it for ever.
+        let (_repo, runner, loc, remote) = an_ssh_remote().await;
+        let bin = tempfile::tempdir().unwrap();
+        let hangs = an_ssh_that_hangs_after(bin.path(), &[]);
 
         let started = std::time::Instant::now();
         let test = loc
@@ -992,46 +1030,67 @@ mod tests {
         );
     }
 
+    /// A program that is not ssh logs nothing however far it got, so its silence says nothing
+    /// about connecting: it was reported as "Could not connect".
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_program_that_hides_its_keys_is_not_said_to_have_failed_to_connect() {
+        use super::{KeyToTry, SshVerdict};
+        let (_repo, runner, loc, remote) = an_ssh_remote().await;
+        let hangs = KeyToTry::Command {
+            command: "sleep 30 #".to_owned(),
+        };
+
+        let test = loc
+            .test_ssh_within(&runner, &remote, &hangs, std::time::Duration::from_secs(1))
+            .await
+            .unwrap();
+
+        assert_eq!(test.verdict, SshVerdict::Failed);
+        assert!(test.detail.contains("no answer within"), "{}", test.detail);
+    }
+
+    /// A server slow to answer a key was reported as one that refused it: "The server refused
+    /// every key offered", for a key it would have taken.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_key_test_stopped_before_the_server_answered_says_so() {
+        use super::SshVerdict;
+        let (_repo, runner, loc, remote) = an_ssh_remote().await;
+        let bin = tempfile::tempdir().unwrap();
+        let waits = an_ssh_that_hangs_after(
+            bin.path(),
+            &[
+                "debug1: Connecting to example.invalid [192.0.2.1] port 22.",
+                "debug1: Offering public key: /k/id ED25519 SHA256:abc explicit",
+            ],
+        );
+
+        let test = loc
+            .test_ssh_within(&runner, &remote, &waits, std::time::Duration::from_secs(2))
+            .await
+            .unwrap();
+
+        assert_eq!(test.verdict, SshVerdict::Unanswered, "{test:?}");
+    }
+
     /// A server that let the key in and then said nothing more was reported as one that
     /// signed in an account that cannot read the repository: the wrong key, it said.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_key_test_stopped_after_signing_in_says_so() {
-        use super::{KeyToTry, SshVerdict};
-        use std::os::unix::fs::PermissionsExt as _;
-        let repo = crate::testutil::TestRepo::new()
-            .write("a.txt", "a")
-            .commit("first");
-        repo.git([
-            "remote",
-            "add",
-            "origin",
-            "ssh://git@example.invalid/team/x.git",
-        ]);
+        use super::SshVerdict;
+        let (_repo, runner, loc, remote) = an_ssh_remote().await;
         let bin = tempfile::tempdir().unwrap();
-        let ssh = bin.path().join("ssh");
-        std::fs::write(
-            &ssh,
-            "#!/bin/sh\n\
-             while [ $# -gt 0 ]; do [ \"$1\" = -E ] && log=$2; shift; done\n\
-             printf '%s\\n' \\\n\
-             'debug1: Connecting to example.invalid [192.0.2.1] port 22.' \\\n\
-             'debug1: Offering public key: /k/id ED25519 SHA256:abc explicit' \\\n\
-             'debug1: Server accepts key: /k/id ED25519 SHA256:abc explicit' \\\n\
-             'Authenticated to example.invalid ([192.0.2.1]:22) using \"publickey\".' \\\n\
-             > \"$log\"\n\
-             exec sleep 30\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let runner = crate::process::GitRunner::discover().await.unwrap();
-        let loc = crate::repo::RepoLocation::discover(&runner, repo.path())
-            .await
-            .unwrap();
-        let remote = loc.remotes(&runner).await.unwrap().remove(0);
-        let stalls = KeyToTry::Command {
-            command: crate::process::shell_word(&ssh.display().to_string()),
-        };
+        let stalls = an_ssh_that_hangs_after(
+            bin.path(),
+            &[
+                "debug1: Connecting to example.invalid [192.0.2.1] port 22.",
+                "debug1: Offering public key: /k/id ED25519 SHA256:abc explicit",
+                "debug1: Server accepts key: /k/id ED25519 SHA256:abc explicit",
+                "Authenticated to example.invalid ([192.0.2.1]:22) using \"publickey\".",
+            ],
+        );
 
         let test = loc
             .test_ssh_within(&runner, &remote, &stalls, std::time::Duration::from_secs(2))

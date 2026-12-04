@@ -762,8 +762,7 @@ folders: Array<string>, };
 export type SshConfig = { 
 /**
  * True when git runs a plain `ssh`, so the running agent decides which key to offer.
- * False with no `private_key` is a command of the user's own, in `command`, which may be
- * set to nothing.
+ * False with no `private_key` is a command of the user's own, in `command`.
  */
 useAgent: boolean, 
 /**
@@ -775,9 +774,10 @@ privateKey: string,
  */
 publicKey: string, 
 /**
- * `core.sshCommand`, verbatim, since a user may have written one by hand.
+ * `core.sshCommand`, verbatim, since a user may have written one by hand. Set to nothing
+ * is not the same as not set: git runs it, and fails.
  */
-command: string, 
+command: string | null, 
 /**
  * `credential.helper`, so the screen can say which one is answering.
  */
@@ -832,7 +832,7 @@ tooOpen: boolean, };
 /**
  * How one connection ended, as far as keys are concerned.
  */
-export type SshOutcome = { "kind": "signedIn", key: OfferedKey, } | { "kind": "signedInWithout", method: string, } | { "kind": "refused" } | { "kind": "couldNotSign", key: OfferedKey, } | { "kind": "reused" } | { "kind": "noAnswer", reason: string | null, };
+export type SshOutcome = { "kind": "signedIn", key: OfferedKey, } | { "kind": "signedInWithout", method: string, } | { "kind": "refused" } | { "kind": "couldNotSign", key: OfferedKey, } | { "kind": "reused" } | { "kind": "noAnswer", reason: string | null, } | { "kind": "unanswered", key: OfferedKey, };
 
 /**
  * What this repository sets for itself. `None` means it inherits.
@@ -864,7 +864,7 @@ detail: string, };
 /**
  * How trying a key against one remote ended.
  */
-export type SshVerdict = { "kind": "reads", head: string | null, } | { "kind": "cannotRead" } | { "kind": "refused" } | { "kind": "couldNotSign" } | { "kind": "noConnection" } | { "kind": "failed" } | { "kind": "stalled" } | { "kind": "notSsh" };
+export type SshVerdict = { "kind": "reads", head: string | null, } | { "kind": "cannotRead" } | { "kind": "refused" } | { "kind": "couldNotSign" } | { "kind": "noConnection" } | { "kind": "failed" } | { "kind": "stalled" } | { "kind": "unanswered" } | { "kind": "notSsh" };
 
 /**
  * One entry on the stash stack.

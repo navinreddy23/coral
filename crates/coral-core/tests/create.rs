@@ -249,7 +249,7 @@ async fn a_clone_given_a_key_keeps_using_it_afterwards() {
     // And by the one builder, so `IdentitiesOnly=yes` cannot be lost to a second spelling.
     assert_eq!(
         scopes.effective.command,
-        coral_core::ssh::command_for("/home/someone/.ssh/id_work")
+        Some(coral_core::ssh::command_for("/home/someone/.ssh/id_work"))
     );
 }
 

@@ -17,7 +17,9 @@ const PINNED: SshConfig = {
   command: "ssh -F none -i '/keys/app' -o IdentitiesOnly=yes",
   credentialHelper: '',
 };
-const AGENT: SshConfig = { ...PINNED, useAgent: true, privateKey: '', command: '' };
+const AGENT: SshConfig = { ...PINNED, useAgent: true, privateKey: '', command: null };
+// `core.sshCommand` set, to nothing: git runs it and fails.
+const NOTHING_APP: SshConfig = { ...PINNED, useAgent: false, privateKey: '', command: '' };
 const OWN_APP: SshConfig = { ...PINNED, useAgent: false, privateKey: '', command: 'ssh -p 2222' };
 
 const local = (signsIn: SignsIn = { kind: 'inherit' }): SshOverrides => ({
@@ -95,6 +97,17 @@ describe('the key a test tries', () => {
     });
   });
 
+  it('is every repository’s command when it is set to nothing, which fails as git would', () => {
+    expect(keyInForm(form({ choice: 'inherit' }), NOTHING_APP, none)).toEqual({
+      kind: 'command',
+      command: '',
+    });
+    expect(keyInForm(form({ level: 'app', useAgent: false }), NOTHING_APP, none)).toEqual({
+      kind: 'command',
+      command: '',
+    });
+  });
+
   it('is nothing when a key is asked for and none is named', () => {
     expect(keyInForm(form({ choice: 'key', privateKey: '  ' }), PINNED, none)).toBeNull();
     expect(keyInForm(form({ level: 'app', useAgent: false }), PINNED, none)).toBeNull();
@@ -106,6 +119,13 @@ describe('what every repository uses, by name', () => {
     expect(appLevelNamed(OWN_APP)).toBe('ssh -p 2222');
     expect(appLevelNamed(AGENT)).toBe('the ssh agent');
     expect(appLevelNamed(PINNED)).toBe('app');
+  });
+
+  it('says a command set to nothing is one, not the agent', () => {
+    expect(appLevelNamed(NOTHING_APP)).toBe('a command set to nothing, which git cannot run');
+    expect(everyRepository(NOTHING_APP)).toBe(
+      'What every repository uses: a command set to nothing, which git cannot run',
+    );
   });
 });
 

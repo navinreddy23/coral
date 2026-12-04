@@ -80,6 +80,11 @@ pub(crate) async fn get_in(
     let mut cmd = GitCommand::read("config", dir)
         .arg("config")
         .args(scope.flags());
+    // One level read alone skips its `include.path` files unless asked, and git reads them.
+    // <https://git-scm.com/docs/git-config#Documentation/git-config.txt---no-includes>
+    if !matches!(scope, Scope::Effective(_)) {
+        cmd = cmd.arg("--includes");
+    }
     for (name, value) in scope.env().into_iter().flatten() {
         cmd = cmd.env(name, value);
     }

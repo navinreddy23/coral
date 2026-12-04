@@ -200,7 +200,8 @@ pub enum SuperprojectSsh {
     Key {
         path: String,
     },
-    /// A command that names no key: the agent, chosen for this repository alone.
+    /// Any other command, handed on whole: the agent chosen for this repository alone, or a
+    /// command of the user's own.
     Command {
         command: String,
     },

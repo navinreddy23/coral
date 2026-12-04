@@ -54,6 +54,26 @@ fn the_agent_offers_in_its_own_order_and_the_second_key_signs_in() {
     assert_eq!(key.name, "fixture-bob");
 }
 
+/// A log that ends with a key offered and no answer is ssh stopped part way, not a server
+/// that said no: a key test stopped at its limit there told the user the key was refused.
+#[test]
+fn a_key_offered_and_never_answered_is_not_refused() {
+    let c = only("cut");
+    assert_eq!(names(&c), ["/FIX/keys/carol"]);
+    let SshOutcome::Unanswered { key } = &c.outcome else {
+        panic!("{:?}", c.outcome)
+    };
+    assert_eq!(key.name, "/FIX/keys/carol");
+}
+
+/// A server that hangs up after too many keys has refused them, though ssh never gets to say
+/// "Permission denied".
+#[test]
+fn a_server_that_hangs_up_on_too_many_keys_refused_them() {
+    let c = only("toomany");
+    assert_eq!(c.outcome, SshOutcome::Refused);
+}
+
 #[test]
 fn a_key_the_host_does_not_know_is_refused() {
     let c = only("refused");

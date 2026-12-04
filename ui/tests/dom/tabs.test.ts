@@ -527,7 +527,7 @@ describe('two repositories in two tabs', () => {
   it('leaves the keys with Preferences when a tab switch under it shows a terminal', async () => {
     // Changing tab works over Preferences, and the next repository's pane, shown again, took
     // the focus behind the settings: what was typed there went to its shell.
-    const agent = { useAgent: true, privateKey: '', publicKey: '', command: '', credentialHelper: '' };
+    const agent = { useAgent: true, privateKey: '', publicKey: '', command: null, credentialHelper: '' };
     const settings: Record<string, unknown> = {
       experimental_git: { chosen: { kind: 'system' }, candidates: [], inUse: null, inUseVersion: null },
       ssh_read: {
