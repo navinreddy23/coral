@@ -180,6 +180,47 @@ async fn graph_reports_rows_lanes_and_merge_flags() {
     );
 }
 
+/// Newest first across every branch by default; `--topo-order` keeps a branch's commits in one
+/// run, as `git log` does with each.
+#[tokio::test]
+async fn graph_lists_by_date_unless_asked_for_topological_order() {
+    // Two branches worked on in turn, an hour apart.
+    let repo = TestRepo::new();
+    let commit = |hours: u32, message: &str| {
+        repo.git_at(hours, ["commit", "--quiet", "--allow-empty", "-m", message]);
+    };
+    commit(0, "base");
+    repo.git(["checkout", "--quiet", "-b", "side"]);
+    commit(1, "side 1");
+    repo.git(["checkout", "--quiet", "main"]);
+    commit(2, "main 1");
+    repo.git(["checkout", "--quiet", "side"]);
+    commit(3, "side 2");
+    repo.git(["checkout", "--quiet", "main"]);
+    commit(4, "main 2");
+
+    for (flags, git_order) in [
+        (&[][..], "--date-order"),
+        (&["--topo-order"][..], "--topo-order"),
+    ] {
+        let mut args = vec!["--json", "--repo", repo.path().to_str().unwrap(), "graph"];
+        args.extend_from_slice(flags);
+        let out = coral_cli::run(argv(&args)).await;
+        let rows: Vec<String> = out.json["result"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["oid"].as_str().unwrap().to_owned())
+            .collect();
+        let git: Vec<String> = repo
+            .git(["rev-list", "--all", git_order])
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(rows, git, "coral graph {flags:?}");
+    }
+}
+
 /// A parent outside the loaded rows must serialize as null, never as a sentinel integer that
 /// a consumer would read as row 4294967295.
 #[tokio::test]

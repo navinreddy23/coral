@@ -1,0 +1,16 @@
+---
+source: crates/coral-core/tests/shapes.rs
+assertion_line: 269
+expression: "h.picture(Order::Date)"
+---
+●─╮  merge imported
+│ │
+● │  main: two
+│ │
+│ ●  imported: two
+│ │
+│ ●  imported: root
+│
+●    main: one
+│
+●    base

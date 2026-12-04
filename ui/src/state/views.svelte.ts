@@ -1,5 +1,6 @@
 import { TERMINAL_FONT, ZOOMS } from '../app/zoom';
 import type { Density } from '../graph/layout';
+import type { GraphOrder } from '../ipc/graph';
 import type { Dialect } from '../ipc/types';
 
 /**
@@ -36,6 +37,7 @@ export type Dock = 'bottom' | 'right';
 export type PanelState = 'open' | 'rail' | 'hidden';
 
 export type { Density } from '../graph/layout';
+export type { GraphOrder } from '../ipc/graph';
 
 export interface Views {
   /**
@@ -45,6 +47,14 @@ export interface Views {
    * more of them on screen is worth more than four pixels of air around each.
    */
   density: Density;
+  /**
+   * The order the commits are listed in.
+   *
+   * By date, as GitKraken lists them: a branch worked on this week is at the top whatever
+   * else was merged since. Each branch's commits kept together pushed a fresh branch pages
+   * down under a long one merged before it.
+   */
+  graphOrder: GraphOrder;
   /** The commit detail panel's file list. */
   commitFiles: Grouping;
   /** The staging panel's two lists. */
@@ -96,6 +106,7 @@ const KEY = 'coral.views';
 function defaults(): Views {
   return {
     density: 'default',
+    graphOrder: 'date',
     commitFiles: 'path',
     changes: 'tree',
     diff: 'inline',
@@ -159,6 +170,9 @@ function read(): Views {
     if (stored.density === 'compact' || stored.density === 'default'
         || stored.density === 'comfortable') {
       out.density = stored.density;
+    }
+    if (stored.graphOrder === 'date' || stored.graphOrder === 'topological') {
+      out.graphOrder = stored.graphOrder;
     }
     if (stored.commitFiles === 'path' || stored.commitFiles === 'tree') {
       out.commitFiles = stored.commitFiles;

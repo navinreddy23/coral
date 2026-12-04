@@ -54,6 +54,7 @@ describe('the appearance pane', () => {
     expect(labels).toEqual([
       'Follow the desktop', 'Light', 'Dark',
       'Compact', 'Default', 'Comfortable',
+      'By date', 'Branch by branch',
     ]);
   });
 
@@ -94,7 +95,14 @@ describe('the appearance pane', () => {
     const pressed = [...view.container.querySelectorAll('.choice')].map((c) =>
       c.getAttribute('aria-pressed'),
     );
-    expect(pressed).toEqual(['true', 'false', 'false', 'false', 'true', 'false']);
+    expect(pressed).toEqual(['true', 'false', 'false', 'false', 'true', 'false', 'true', 'false']);
+  });
+
+  it('lists commits by date until branch by branch is chosen', async () => {
+    const { view, views } = pane();
+    expect(views.current.graphOrder).toBe('date');
+    await fireEvent.click(view.getByText('Branch by branch'));
+    expect(views.current.graphOrder).toBe('topological');
   });
 
   it('opens on the shipped density, which is the dense one', () => {

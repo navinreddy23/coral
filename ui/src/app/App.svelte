@@ -204,6 +204,7 @@
   // the window forgets on the next launch.
   const views = new ViewsState();
   const graph = new GraphState();
+  graph.order = views.current.graphOrder;
   const theme = new ThemeState();
   const refs = new RefsState();
   const scope = new ScopeState();
@@ -5062,6 +5063,15 @@
     await refs.load(path);
     await stashes.load(path);
   }
+
+  // Another order is every row somewhere else, as a change of scope is, so the repository in
+  // front is walked again the same way; one behind a tab is walked when it comes back.
+  $effect(() => {
+    const order = views.current.graphOrder;
+    if (order === graph.order) return;
+    graph.order = order;
+    if (info) void rewalkForScope(info.path);
+  });
 
   /** Takes a branch or tag out of the walk, or puts it back. */
   async function toggleHidden(ref: PlacedRef) {

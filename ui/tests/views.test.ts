@@ -58,6 +58,14 @@ describe('remembered view choices', () => {
     expect(new ViewsState().current.spelling).toBe('off');
   });
 
+  it('lists commits by date unless told otherwise, and remembers the choice', () => {
+    expect(new ViewsState().current.graphOrder).toBe('date');
+    new ViewsState().set('graphOrder', 'topological');
+    expect(new ViewsState().current.graphOrder).toBe('topological');
+    localStorage.setItem('coral.views', JSON.stringify({ graphOrder: 'commit-time' }));
+    expect(new ViewsState().current.graphOrder, 'nobody chooses the stand-in').toBe('date');
+  });
+
   it('forgets a spelling dialect it has no dictionary for', () => {
     localStorage.setItem('coral.views', JSON.stringify({ spelling: 'fr-FR' }));
     expect(new ViewsState().current.spelling).toBe('en-US');

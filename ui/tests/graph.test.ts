@@ -35,6 +35,7 @@ function wire(watch?: (firstPaint: boolean) => void) {
       return Uint8Array.from({ length: 4096 }, (_, i) => i % 251).buffer;
     }
     if (cmd === 'graph_rewalk') return null;
+    if (cmd === 'set_graph_order') return null;
     if (cmd === 'graph_frame') {
       const first = (args as { firstPaint?: boolean }).firstPaint === true;
       watch?.(first);
@@ -61,6 +62,8 @@ describe('reading messages for the first screen', () => {
         return Uint8Array.from({ length: 4096 }, (_, i) => i % 251).buffer;
       }
       if (cmd === 'graph_rewalk') return null;
+      if (cmd === 'set_graph_order') return null;
+    if (cmd === 'set_graph_order') return null;
       if (cmd === 'graph_frame') {
         if ((args as { firstPaint: boolean }).firstPaint) return frame();
         return new Promise<ArrayBuffer>((r) => (finish = r));
@@ -171,6 +174,31 @@ describe('reloading the graph', () => {
   });
 });
 
+describe('the order the rows are in', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+  });
+
+  it('is sent before every walk, so none is built in the order just left', async () => {
+    const graph = new GraphState();
+    wire();
+    await graph.open('/alpha');
+    graph.order = 'topological';
+    graph.forget();
+    await graph.open('/alpha');
+
+    const asked = invoke.mock.calls
+      .map(([cmd, args]) => (cmd === 'set_graph_order' ? `${cmd} ${String((args as { order: string }).order)}` : String(cmd)))
+      .filter((cmd) => cmd.startsWith('set_graph_order') || cmd === 'graph_rewalk');
+    expect(asked).toEqual([
+      'set_graph_order date',
+      'graph_rewalk',
+      'set_graph_order topological',
+      'graph_rewalk',
+    ]);
+  });
+});
+
 describe('asking for rows that are not loaded yet', () => {
   const TOTAL = 200_000;
   const WANT = 150_000;
@@ -199,6 +227,8 @@ describe('asking for rows that are not loaded yet', () => {
         return Uint8Array.from({ length: 4096 }, (_, i) => i % 251).buffer;
       }
       if (cmd === 'graph_rewalk') return null;
+      if (cmd === 'set_graph_order') return null;
+    if (cmd === 'set_graph_order') return null;
       if (cmd === 'row_metadata') return [];
       if (cmd === 'graph_frame') {
         nth += 1;

@@ -1,12 +1,16 @@
 //! Checks every row of a real repository's layout against the rules the lane tests hold
 //! generated histories to, and the first paint against the full walk.
 //!
-//! `cargo run --release -p coral-core --example check_graph -- <repo>`
+//! `cargo run --release -p coral-core --example check_graph -- <repo> [topo]`
+//!
+//! In date order unless `topo` is given. A date-order walk is also proved to be one: every row
+//! is a commit whose children are all above it and, of all such commits, a newest.
 //!
 //! The generated histories are small and the rules fail in crowds: lines given up, lanes taken
 //! back, branches thousands of rows from their forks. A history like the kernel's is where
 //! those happen, so this walks it as the window does and reads all of it.
 
+use std::collections::BinaryHeap;
 use std::time::Instant;
 
 use coral_core::graph::{
@@ -16,16 +20,32 @@ use coral_core::graph::{
 
 const SPILL: u16 = MAX_LANES - 1;
 
+/// Rows the window's first screens come from, where a line given up is most seen: the first
+/// paint's, `StreamOpts::FIRST_PAINT_ROWS`.
+const TOP: u32 = 4096;
+
 #[derive(Default)]
 struct Tally {
     edges: u64,
     ended: u64,
     stopped: u64,
+    /// Of those, edges leaving a row in the first [`TOP`].
+    stopped_top: u64,
+    /// Where each of those stopped and where it was going, for `STOPS=1`.
+    stops_top: Vec<(u32, u32, u32)>,
     dropped: u64,
     faults: Vec<String>,
 }
 
 impl Tally {
+    fn stop(&mut self, row: u32, at: u32, parent: u32) {
+        self.stopped += 1;
+        if row < TOP {
+            self.stopped_top += 1;
+            self.stops_top.push((row, at, parent));
+        }
+    }
+
     fn fault(&mut self, what: String) {
         if self.faults.len() < 20 {
             self.faults.push(what);
@@ -111,9 +131,12 @@ fn check_lane(store: &RowStore, lane: u16, tally: &mut Tally) {
             let parent = store.parents(row).get(k).copied().unwrap_or(NO_ROW);
             match next {
                 Some((at, true)) if at == parent => tally.ended += 1,
-                Some((at, false)) if parent != NO_ROW && at <= parent => tally.stopped += 1,
+                Some((at, false)) if parent != NO_ROW && at <= parent => {
+                    tally.stop(row, at, parent);
+                }
                 // A parent outside the walk: its line may only stop or run off the bottom.
-                Some((_, false)) | None if parent == NO_ROW => tally.stopped += 1,
+                Some((at, false)) if parent == NO_ROW => tally.stop(row, at, parent),
+                None if parent == NO_ROW => tally.stop(row, store.len(), parent),
                 other => tally.fault(format!(
                     "row {row}: the line to row {parent} in lane {lane} goes to {other:?} \
                      (row, ends there)"
@@ -130,6 +153,111 @@ fn check_lane(store: &RowStore, lane: u16, tally: &mut Tally) {
     }
 }
 
+/// The rows are a date order: each one's children are all above it, and no commit whose
+/// children were all above it then is newer. Replays the walk over the rows' own parents.
+fn prove_date_order(store: &RowStore, tally: &mut Tally) {
+    let rows = store.len() as usize;
+    let mut pending = vec![0_u32; rows];
+    for row in 0..store.len() {
+        for &p in store.parents(row) {
+            if p != NO_ROW {
+                pending[p as usize] += 1;
+            }
+        }
+    }
+    let time = |row: u32| store.time(row).unwrap_or_default();
+    let mut ready: BinaryHeap<(i64, u32)> = (0..store.len())
+        .filter(|&r| pending[r as usize] == 0)
+        .map(|r| (time(r), r))
+        .collect();
+    let mut emitted = vec![false; rows];
+    for row in 0..store.len() {
+        if pending[row as usize] != 0 {
+            tally.fault(format!("row {row}: drawn before all of its children"));
+            return;
+        }
+        while ready.peek().is_some_and(|&(_, r)| emitted[r as usize]) {
+            ready.pop();
+        }
+        if let Some(&(newest, other)) = ready.peek()
+            && newest > time(row)
+        {
+            tally.fault(format!("row {row}: row {other} was ready and newer"));
+            return;
+        }
+        emitted[row as usize] = true;
+        for &p in store.parents(row) {
+            if p != NO_ROW {
+                pending[p as usize] -= 1;
+                if pending[p as usize] == 0 {
+                    ready.push((time(p), p));
+                }
+            }
+        }
+    }
+    println!("date order: proved over all {rows} rows");
+}
+
+/// Lanes drawn on each row, a node's or a line's, at the middle, the ninetieth percentile and
+/// the most, over the first screens and over everything.
+fn report_width(store: &RowStore) {
+    let drawn = |row: u32| {
+        (store.open(row) | store.lane(row).map_or(0, bit) | store.joins(row)).count_ones()
+    };
+    for (what, end) in [
+        ("first 4096 rows", TOP.min(store.len())),
+        ("all rows", store.len()),
+    ] {
+        let mut lanes: Vec<u32> = (0..end).map(drawn).collect();
+        lanes.sort_unstable();
+        let at = |percent: usize| lanes.get(lanes.len().saturating_sub(1) * percent / 100);
+        println!(
+            "lanes per row, {what}: median {:?}, p90 {:?}, max {:?}",
+            at(50),
+            at(90),
+            lanes.last()
+        );
+    }
+    let mut wanted = wanted_lines(store, TOP.min(store.len()));
+    wanted.sort_unstable();
+    let at = |percent: usize| wanted.get(wanted.len().saturating_sub(1) * percent / 100);
+    println!(
+        "lines wanted per row, first 4096 rows: median {:?}, p90 {:?}, max {:?}",
+        at(50),
+        at(90),
+        wanted.last()
+    );
+}
+
+/// How many lines would cross each of the first `end` rows with every edge drawn whole: a
+/// row's lines plus the edges passing it, which no lane rule can make fewer.
+fn wanted_lines(store: &RowStore, end: u32) -> Vec<u32> {
+    let mut delta = vec![0_i64; end as usize + 1];
+    for row in 0..end {
+        let mut targets: Vec<u32> = store.parents(row).to_vec();
+        targets.sort_unstable();
+        targets.dedup();
+        for parent in targets {
+            let last = if parent == NO_ROW {
+                end
+            } else {
+                parent.min(end)
+            };
+            if last > row + 1 {
+                delta[row as usize + 1] += 1;
+                delta[last as usize] -= 1;
+            }
+        }
+    }
+    let mut live = 0_i64;
+    (0..end)
+        .map(|row| {
+            live += delta[row as usize];
+            u32::try_from(live).unwrap_or(0) + 1
+        })
+        .collect()
+}
+
 fn same_rows(full: &RowStore, first: &RowStore) -> Option<u32> {
     (0..first.len()).find(|&row| {
         full.oid(row) != first.oid(row)
@@ -142,17 +270,27 @@ fn same_rows(full: &RowStore, first: &RowStore) -> Option<u32> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| ".".into()));
+    let order = if std::env::args().nth(2).as_deref() == Some("topo") {
+        Order::Topological
+    } else {
+        Order::Date
+    };
     let stream = GixCommitStream::open(&path)?;
     let trunk: Option<Trunk> = stream.trunk();
 
     let t = Instant::now();
-    let full = build(&stream, &StreamOpts::default())?;
+    let whole = StreamOpts {
+        order,
+        ..StreamOpts::default()
+    };
+    let full = build(&stream, &whole)?;
     println!(
-        "{} rows laid out in {} ms, {} lanes",
+        "{order:?} order: {} rows laid out in {} ms, {} lanes",
         full.len(),
         t.elapsed().as_millis(),
         full.max_lane() + 1
     );
+    report_width(&full);
 
     if let Some(at) = std::env::var("CHECK_ROW")
         .ok()
@@ -177,17 +315,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         check_lane(&full, lane, &mut tally);
     }
     println!(
-        "{} edges: {} end at their commit, {} stop before it, {} dropped in a full column",
-        tally.edges, tally.ended, tally.stopped, tally.dropped
+        "{} edges: {} end at their commit, {} stop before it ({} of them in the first {TOP} \
+         rows), {} dropped in a full column",
+        tally.edges, tally.ended, tally.stopped, tally.stopped_top, tally.dropped
     );
+    if std::env::var_os("STOPS").is_some() {
+        tally.stops_top.sort_unstable();
+        for (row, at, parent) in &tally.stops_top {
+            println!("  row {row}: line to row {parent} stops above row {at}");
+        }
+    }
+    if order == Order::Date {
+        prove_date_order(&full, &mut tally);
+    }
 
     // Without a commit-graph the first paint is in commit-time order, a stand-in the full walk
-    // replaces, so only a topological one has to agree with it.
-    let order = stream.first_paint_order();
-    if order == Order::Topological {
+    // replaces, so only one in the final order has to agree with it.
+    let first_order = stream.first_paint_order(order);
+    if first_order.is_final() {
         let first = build(
             &stream,
-            &StreamOpts::first_paint(StreamOpts::FIRST_PAINT_ROWS, order),
+            &StreamOpts::first_paint(StreamOpts::FIRST_PAINT_ROWS, first_order),
         )?;
         match same_rows(&full, &first) {
             None => println!(
@@ -195,7 +343,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 first.len()
             ),
             Some(row) => tally.fault(format!(
-                "first paint differs from the full walk at row {row}"
+                "first paint differs from the full walk at row {row}: lane {:?}/{:?}, open \
+                 {:b}/{:b}, joins {:b}/{:b}, parent lanes {:?}/{:?}",
+                first.lane(row),
+                full.lane(row),
+                first.open(row),
+                full.open(row),
+                first.joins(row),
+                full.joins(row),
+                first.parent_lanes(row),
+                full.parent_lanes(row)
             )),
         }
     } else {

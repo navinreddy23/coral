@@ -1,0 +1,22 @@
+---
+source: crates/coral-core/tests/shapes.rs
+assertion_line: 191
+expression: "h.picture(Order::Date)"
+---
+●─╮    merge feature
+│ │
+● │    main: one
+│ │
+│ ●─╮  merge sub into feature
+│ │ │
+│ ● │  feature: three
+│ │ │
+│ │ ●  sub: two
+│ │ │
+│ │ ●  sub: one
+│ │ │
+│ ●─╯  feature: two
+│ │
+│ ●    feature: one
+│ │
+●─╯    base

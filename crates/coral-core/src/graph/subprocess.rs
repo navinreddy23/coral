@@ -103,9 +103,12 @@ impl SubprocessCommitStream {
             .arg("--parents")
             .arg("--timestamp");
 
+        // git's own walk, with neither flag, is the commit-time one: newest first, a parent
+        // before its child when the clocks say so.
         cmd = match opts.order {
+            Order::Date => cmd.arg("--date-order"),
             Order::Topological => cmd.arg("--topo-order"),
-            Order::CommitTime => cmd.arg("--date-order"),
+            Order::CommitTime => cmd,
         };
         if opts.first_parent {
             cmd = cmd.arg("--first-parent");

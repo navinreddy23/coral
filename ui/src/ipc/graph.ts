@@ -5,6 +5,12 @@ import { decodeFrame, type Frame } from '../graph/frame';
 import type { CommitMeta } from './types';
 
 /**
+ * The order the graph's rows are in: newest first across every branch, as GitKraken shows it,
+ * or each branch's commits kept together.
+ */
+export type GraphOrder = 'date' | 'topological';
+
+/**
  * Fetches one binary frame of graph rows.
  *
  * `invoke` returns an ArrayBuffer when the command answered with raw bytes and the custom
@@ -77,6 +83,15 @@ export async function checkBinaryTransport(): Promise<TransportCheck> {
  */
 export function graphRewalk(path: string): Promise<void> {
   return invoke<void>('graph_rewalk', { path });
+}
+
+/**
+ * Chooses the order every walk from now on is in, for every repository.
+ *
+ * Sent before a walk is asked for, so the engine never builds one in the order just left.
+ */
+export function setGraphOrder(order: GraphOrder): Promise<void> {
+  return invoke<void>('set_graph_order', { order });
 }
 
 /** A commit a search matched, and the row it sits on. */

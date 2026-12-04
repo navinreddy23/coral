@@ -18,8 +18,8 @@ run against a real clone.
 
 ## What it looks like
 
-The graph, the palette, the terminal and the dark theme below are the Linux kernel: 1,506,079
-commits and 952 tags. The rest are a small repository, because a diff, a conflict and a rebase
+The graph, the palette, the terminal and the dark theme below are the Linux kernel: 1,508,451
+commits and 955 tags. The rest are a small repository, because a diff, a conflict and a rebase
 are easier to read when the file in them is ten lines rather than ten thousand.
 
 ![The graph on the Linux kernel](docs/screenshots/01-graph.png)
@@ -50,8 +50,9 @@ choice is remembered for that repository.*
 ## What it does
 
 **The graph.** Every ref, with lanes drawn on a canvas and the rows as text beside them, so a
-million commits cost a window's worth of DOM and nothing more. Branch and tag labels sit on the
-commit they name. A branch can be **soloed** to walk only its history, or **hidden** to take it
+million commits cost a window's worth of DOM and nothing more. Commits come newest first across
+every branch, so the branch worked on this week is at the top, or each branch's in one run if
+Appearance says so. Branch and tag labels sit on the commit they name. A branch can be **soloed** to walk only its history, or **hidden** to take it
 out of the walk, and either choice is remembered for that repository.
 
 **The panel.** Local branches, remotes with their branches nested, pull and merge requests,

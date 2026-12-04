@@ -334,23 +334,32 @@ fn every_line_ends_at_the_commit_it_was_drawn_for() {
     eprintln!("widths: {widths:?}");
 }
 
-/// A branch whose fork is too far down to hold a line to runs a few rows on down its own lane
-/// and stops: no corner on its own row, so every corner in the graph still turns one way.
-#[test]
-fn a_far_fork_runs_a_short_tail_down_its_own_lane() {
-    // Rows 0 and 1 leave from row 30; row 1 is laid out as one whose fork is far below, and
-    // rows 2.. are an unrelated line beside them.
-    let mut dag: Vec<Vec<usize>> = vec![vec![30], vec![30]];
-    for i in 2..30 {
-        dag.push(if i < 29 { vec![i + 1] } else { vec![] });
+/// Rows 0 and 1 leave from row `fork`, row 1 laid out as one whose fork is far below; rows
+/// 2.. are an unrelated line beside them, and `crowd` more tips come first, each with a root
+/// of its own far below, holding a line apiece open the whole way down.
+fn far_fork(fork: usize, crowd: usize) -> (Vec<Vec<usize>>, Vec<RowTopology>) {
+    let mut dag: Vec<Vec<usize>> = (0..crowd).map(|i| vec![fork + 1 + i]).collect();
+    let at = |row: usize| row + crowd;
+    dag.push(vec![at(fork)]);
+    dag.push(vec![at(fork)]);
+    for i in 2..fork {
+        dag.push(if i + 1 < fork {
+            vec![at(i + 1)]
+        } else {
+            vec![]
+        });
     }
     dag.push(vec![]);
+    dag.resize(at(fork) + 1 + crowd, vec![]);
+    for (i, parents) in dag.iter_mut().enumerate().take(crowd) {
+        *parents = vec![at(fork) + 1 + i];
+    }
     let mut assigner = LaneAssigner::<usize>::new();
     let rows: Vec<RowTopology> = dag
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            if i == 1 {
+            if i == at(1) {
                 assigner.push_far(&i, p)
             } else {
                 assigner.push(&i, p)
@@ -359,23 +368,141 @@ fn a_far_fork_runs_a_short_tail_down_its_own_lane() {
         .collect();
     assert_drawable(&dag, &rows, false);
     assert_branches_hold(&rows);
+    (dag, rows)
+}
 
-    let tail = rows[1].lane;
+/// A branch whose fork is far down still runs down its own lane to it while the column has
+/// room, and turns into it from the right, as `GitKraken` draws it.
+#[test]
+fn a_far_fork_in_a_quiet_column_is_reached_down_its_own_lane() {
+    let (_, rows) = far_fork(300, 0);
+    let lane = rows[1].lane;
     assert_eq!(
         rows[1].parent_lanes.as_slice(),
-        &[tail],
+        &[lane],
         "down its own lane"
     );
-    let run = rows[2..]
+    assert!(
+        rows[2..300].iter().all(|row| row.open & (1 << lane) != 0),
+        "the whole way down"
+    );
+    assert_ne!(rows[300].joins & (1 << lane), 0, "and into the fork");
+}
+
+/// Among more lines than the column holds, the same branch runs a few rows on and stops: no
+/// corner on its own row, so every corner in the graph still turns one way.
+#[test]
+fn a_far_fork_in_a_crowded_column_runs_a_short_tail() {
+    let crowd = 10;
+    let (_, rows) = far_fork(300, crowd);
+    let tail = rows[crowd + 1].lane;
+    assert_eq!(rows[crowd + 1].parent_lanes.as_slice(), &[tail]);
+    let run = rows[crowd + 2..]
         .iter()
         .take_while(|row| row.open & (1 << tail) != 0)
         .count();
     assert_eq!(run, 8, "the tail runs eight rows under the commit");
     assert_eq!(
-        rows[30].joins & (1 << tail),
+        rows[crowd + 300].joins & (1 << tail),
         0,
         "and never reaches the fork"
     );
+}
+
+/// A line held far past the usual limit in a quiet column still ends at its commit: in date
+/// order a branch worked on now and then runs thousands of rows between its commits.
+#[test]
+fn a_line_longer_than_the_limit_reaches_its_commit_in_a_quiet_column() {
+    // Row 0 leads to row 2000; rows 1.. are a line of their own beside it.
+    let mut dag: Vec<Vec<usize>> = vec![vec![2000]];
+    for i in 1..2000 {
+        dag.push(if i + 1 < 2000 { vec![i + 1] } else { vec![] });
+    }
+    dag.push(vec![]);
+    let (rows, _) = lay_out(&dag);
+    assert_drawable(&dag, &rows, true);
+    let lane = rows[0].lane;
+    assert!(rows[1..2000].iter().all(|row| row.open & (1 << lane) != 0));
+    assert_eq!(rows[2000].lane, lane, "the line ends in its commit");
+}
+
+/// Past the column's room, lines due to be given up go the most overdue first, and only as
+/// many as it takes.
+#[test]
+fn in_a_crowd_the_most_overdue_line_is_given_up_first() {
+    // Twelve tips, one a row, each leading to a root of its own far below the limit; a line
+    // of commits beside them keeps the clock going.
+    let tips = 12;
+    let bottom = 3000;
+    let mut dag: Vec<Vec<usize>> = (0..tips).map(|i| vec![bottom + i]).collect();
+    for i in tips..bottom {
+        dag.push(if i + 1 < bottom { vec![i + 1] } else { vec![] });
+    }
+    dag.extend((0..tips).map(|_| vec![]));
+    let (rows, _) = lay_out(&dag);
+    assert_drawable(&dag, &rows, false);
+    let stopped = |tip: usize| {
+        let lane = rows[tip].parent_lanes[0];
+        (tip + 1..bottom).find(|&r| rows[r].open & (1 << lane) == 0)
+    };
+    let ends: Vec<Option<usize>> = (0..tips).map(stopped).collect();
+    // The column holds eight lines: the line beside them and seven tips. The five oldest
+    // tips go, one a row as each falls due, and the newest seven run on to their roots.
+    for tip in 0..5 {
+        assert!(ends[tip].is_some(), "tip {tip} was given up: {ends:?}");
+    }
+    for tip in 5..tips {
+        assert_eq!(ends[tip], None, "tip {tip} runs on to its root: {ends:?}");
+    }
+    let given_up: Vec<usize> = ends.iter().flatten().copied().collect();
+    assert!(given_up.is_sorted(), "the most overdue first: {ends:?}");
+}
+
+/// A line held through a quiet stretch is the most overdue when a crowd arrives, but one
+/// almost at its commit runs on to it: on rpi-linux such a line was given up eighty rows short
+/// and ended in nothing just above the commit it was drawn for.
+#[test]
+fn a_line_almost_at_its_commit_is_not_given_up_in_a_crowd() {
+    // Row 0 leads to row 2040. A line of its own runs beside it, and at row 1950 twelve tips
+    // arrive, each leading to a root under row 2040.
+    let mut dag: Vec<Vec<usize>> = vec![vec![2040]];
+    for i in 1..2040 {
+        dag.push(match i {
+            1949 => vec![1962],
+            1950..=1961 => vec![2041 + (i - 1950)],
+            2039 => vec![],
+            _ => vec![i + 1],
+        });
+    }
+    dag.extend((2040..2053).map(|_| vec![]));
+    let (rows, _) = lay_out(&dag);
+    assert_drawable(&dag, &rows, true);
+    let lane = rows[0].lane;
+    assert!(rows[1..2040].iter().all(|row| row.open & (1 << lane) != 0));
+    assert_eq!(rows[2040].lane, lane, "the line ends in its commit");
+}
+
+/// A full column takes back the line due soonest, but not one almost at its commit while any
+/// other will do.
+#[test]
+fn a_full_column_takes_a_line_almost_at_its_commit_last() {
+    // Fifty tips, one a row: the first leads to row 50, the rest to roots of their own from
+    // row 200 on; a line of commits fills the rows between.
+    let mut dag: Vec<Vec<usize>> = vec![vec![50]];
+    dag.extend((1..50).map(|k| vec![200 + k]));
+    dag.push(vec![]);
+    dag.extend((51..200).map(|i| if i < 199 { vec![i + 1] } else { vec![] }));
+    dag.extend((200..250).map(|_| vec![]));
+    let (rows, _) = lay_out(&dag);
+    assert_drawable(&dag, &rows, false);
+    let lane = rows[0].parent_lanes[0];
+    assert!(rows[1..50].iter().all(|row| row.open & (1 << lane) != 0));
+    assert_eq!(rows[50].lane, lane, "the line ends in its commit");
+    let given_up = (1..50).filter(|&tip| {
+        let held = rows[tip].parent_lanes[0];
+        held != NO_LANE && (tip + 1..200 + tip).any(|r| rows[r].open & (1 << held) == 0)
+    });
+    assert!(given_up.count() > 0, "the column was full");
 }
 
 #[test]

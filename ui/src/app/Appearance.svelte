@@ -4,7 +4,7 @@
   import Icon from './Icon.svelte';
   import type { IconName } from './icon';
   import type { ThemeChoice, ThemeState } from '../state/theme.svelte';
-  import type { Density, ViewsState } from '../state/views.svelte';
+  import type { Density, GraphOrder, ViewsState } from '../state/views.svelte';
   import type { AvatarState } from '../state/avatars.svelte';
   import { ROW_HEIGHTS } from '../graph/layout';
 
@@ -29,6 +29,21 @@
     { id: 'compact', label: 'Compact', note: 'The most history on screen.' },
     { id: 'default', label: 'Default', note: 'What Coral ships with.' },
     { id: 'comfortable', label: 'Comfortable', note: 'More room around each row.' },
+  ];
+
+  const ORDERS: { id: GraphOrder; label: string; icon: IconName; note: string }[] = [
+    {
+      id: 'date',
+      label: 'By date',
+      icon: 'clock',
+      note: 'Newest first across every branch, as GitKraken lists them.',
+    },
+    {
+      id: 'topological',
+      label: 'Branch by branch',
+      icon: 'branch',
+      note: "Each branch's commits in one run, as git log --graph draws them.",
+    },
   ];
 </script>
 
@@ -82,6 +97,29 @@
     <p class="hint">
       Every row in the window follows this, not only the commit list: the lanes beside the
       messages are drawn on a canvas and are laid on the same grid.
+    </p>
+  </fieldset>
+
+  <fieldset>
+    <legend>Commit order</legend>
+    <div class="choices">
+      {#each ORDERS as choice (choice.id)}
+        <button
+          class="choice"
+          class:on={views.current.graphOrder === choice.id}
+          aria-pressed={views.current.graphOrder === choice.id}
+          onclick={() => views.set('graphOrder', choice.id)}
+        >
+          <span class="face"><Icon name={choice.icon} size={18} /></span>
+          <span class="label">{choice.label}</span>
+          <span class="note">{choice.note}</span>
+        </button>
+      {/each}
+    </div>
+    <p class="hint">
+      By date, a branch worked on this week is near the top however long the one merged before
+      it was. Branch by branch keeps a branch's commits in one run, but a long one can push the
+      rest pages down. Every open repository is walked again in the order chosen.
     </p>
   </fieldset>
 

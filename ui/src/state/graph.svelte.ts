@@ -1,4 +1,11 @@
-import { checkBinaryTransport, graphFrame, graphRewalk, rowMetadata } from '../ipc/graph';
+import {
+  checkBinaryTransport,
+  graphFrame,
+  graphRewalk,
+  rowMetadata,
+  setGraphOrder,
+  type GraphOrder,
+} from '../ipc/graph';
 import type { CommitMeta } from '../ipc/types';
 import { covers, frameStartFor, FrameFlag, type Frame } from '../graph/frame';
 import { messageOf } from '../ipc/error';
@@ -16,16 +23,18 @@ export class GraphState {
   error = $state<string | null>(null);
   /** Set when the binary IPC path is not working, which the user needs told about. */
   transportWarning = $state<string | null>(null);
-  /** True while showing commit-time rows that the topological pass will replace. */
+  /** True while showing commit-time rows that the full walk will replace. */
   provisional = $state(false);
   /**
    * True while the rows on screen come from the quick walk, in either order. With a
-   * commit-graph that walk is already topological and nothing is provisional, but it is still
+   * commit-graph that walk is already in its final order and nothing is provisional, but it is
    * a different walk from the full one, and reading a row's message from the full one means
    * waiting for it: the messages on the first screen of the kernel arrived three seconds
    * after its rows.
    */
   #quick = false;
+  /** The order the next walk is asked for in; the person's preference, set by the window. */
+  order: GraphOrder = 'date';
 
   totalRows = $derived(this.frame?.totalRows ?? 0);
 
@@ -92,9 +101,9 @@ export class GraphState {
   }
 
   /**
-   * Paints quickly, then replaces those rows with topologically correct ones.
+   * Paints quickly, then replaces those rows with ones in the order asked for.
    *
-   * Two phases is not an optimisation. Topological order has to prepaint the whole graph
+   * Two phases is not an optimisation. Either order has to count every commit's children
    * before it can emit its first row — 1.5 s on the Linux kernel, against a 300 ms budget —
    * while a commit-time walk answers in tens of milliseconds but may place a child before its
    * parent when committer clocks disagree.
@@ -208,6 +217,10 @@ export class GraphState {
       const check = await checkBinaryTransport();
       this.transportWarning = check.binary ? null : check.detail;
 
+      // The order is the person's, not the repository's, and the engine holds it for every
+      // walk: sent with each one, so a preference changed while another tab was in front is
+      // the one this walk is in.
+      await setGraphOrder(this.order);
       // Opening means walking. The engine holds one walk per repository and would otherwise
       // hand back the one it already has, which is why a commit made since did not appear.
       await graphRewalk(path);
@@ -235,7 +248,7 @@ export class GraphState {
         this.frame = first;
         this.#framePath = path;
         // What arrived, not what was asked for. The engine holds the walk between visits, so
-        // asking for a quick one can be answered with the topological walk it still has, and
+        // asking for a quick one can be answered with the full walk it still has, and
         // saying the rows are out of order when they are not is a badge nobody can dismiss.
         this.provisional = (first.flags & FrameFlag.Provisional) !== 0;
         this.#quick = true;

@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 
 use coral_core::CoralError;
@@ -25,6 +25,32 @@ pub struct GraphCache {
     slots: std::sync::Mutex<HashMap<String, Arc<Slot>>>,
     /// Counts uses, so the least recently used slot can be named without a clock.
     tick: AtomicU64,
+    /// Whether the window wants each branch's commits together rather than in date order.
+    ///
+    /// The person's preference, so one for every repository rather than one per slot: every
+    /// reader of a walk asks for the same order without having to be told it.
+    topological: AtomicBool,
+}
+
+/// The two orders a person can choose the graph in.
+///
+/// Not [`Order`] itself, which also has the commit-time stand-in a first paint falls back to:
+/// nobody chooses that one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GraphOrder {
+    #[default]
+    Date,
+    Topological,
+}
+
+impl From<GraphOrder> for Order {
+    fn from(order: GraphOrder) -> Self {
+        match order {
+            GraphOrder::Date => Self::Date,
+            GraphOrder::Topological => Self::Topological,
+        }
+    }
 }
 
 /// One repository's walk, and its own lock.
@@ -47,13 +73,13 @@ struct Slot {
     /// What the refs hashed to when the held walk was asked for, so a tab switch back to a
     /// repository nobody has touched is free rather than another walk of it.
     refs: AtomicU64,
-    /// What the scope hashed to when this walk was built.
+    /// What the scope and the order hashed to when this walk was built.
     ///
     /// The refs hash cannot stand in for it. Hiding a branch or soloing one moves no ref, so
     /// the freshness check above would find the repository exactly where it left it and keep
     /// serving the walk of everything — the eye and the solo banner would light up and the
-    /// graph would not change at all.
-    scope: AtomicU64,
+    /// graph would not change at all. Choosing the other order moves nothing either.
+    shape: AtomicU64,
 }
 
 impl Slot {
@@ -70,12 +96,32 @@ impl Slot {
 }
 
 struct Cached {
-    /// True when this store came from a commit-time walk and is not topologically sound.
+    /// True when this store came from a commit-time walk and is not yet in its final order.
     provisional: bool,
     store: Arc<RowStore>,
 }
 
 impl GraphCache {
+    /// Chooses the order every walk from now on is in. A walk held in the other order is
+    /// walked again when it is next asked for.
+    pub fn set_order(&self, order: GraphOrder) {
+        self.topological
+            .store(order == GraphOrder::Topological, Ordering::Relaxed);
+    }
+
+    fn order(&self) -> GraphOrder {
+        if self.topological.load(Ordering::Relaxed) {
+            GraphOrder::Topological
+        } else {
+            GraphOrder::Date
+        }
+    }
+
+    /// What a walk of `scope` in the chosen order hashes to.
+    fn shape(&self, scope: &RepoScope) -> u64 {
+        shape_hash(scope, self.order())
+    }
+
     /// The slot for `path`, making one if this repository has not been walked yet.
     fn slot(&self, path: &str) -> Arc<Slot> {
         let now = self.tick.fetch_add(1, Ordering::Relaxed);
@@ -99,7 +145,7 @@ impl GraphCache {
             quick: std::sync::Mutex::new(None),
             used: AtomicU64::new(now),
             refs: AtomicU64::new(0),
-            scope: AtomicU64::new(scope_hash(&RepoScope::default())),
+            shape: AtomicU64::new(shape_hash(&RepoScope::default(), GraphOrder::default())),
         });
         slots.insert(path.to_owned(), Arc::clone(&slot));
         slot
@@ -134,7 +180,7 @@ impl GraphCache {
         scope: &RepoScope,
     ) -> Result<Arc<RowStore>, CoralError> {
         let slot = self.slot(path);
-        if slot.scope.load(Ordering::Relaxed) == scope_hash(scope)
+        if slot.shape.load(Ordering::Relaxed) == self.shape(scope)
             && let Ok(held) = slot.held.try_lock()
             && let Some(cached) = held.as_ref().filter(|c| !c.provisional)
         {
@@ -152,12 +198,13 @@ impl GraphCache {
         scope: &RepoScope,
     ) -> Result<Arc<RowStore>, CoralError> {
         let slot = self.slot(path);
-        let wanted = scope_hash(scope);
-        // Answered without the lock, which the topological walk holds for as long as it runs.
-        // Only when it is a walk of the same shape: a quick store built before a branch was
-        // soloed holds a different set of commits under the same row numbers.
+        let order = Order::from(self.order());
+        let wanted = shape_hash(scope, self.order());
+        // Answered without the lock, which the full walk holds for as long as it runs. Only
+        // when it is a walk of the same shape: a quick store built before a branch was soloed
+        // holds a different set of commits under the same row numbers.
         if first_paint
-            && slot.scope.load(Ordering::Relaxed) == wanted
+            && slot.shape.load(Ordering::Relaxed) == wanted
             && let Some(quick) = slot.quick_store()
         {
             return Ok(quick);
@@ -166,12 +213,12 @@ impl GraphCache {
         let mut held = slot.held.lock().await;
         // Under the lock, so two requests asking for different scopes cannot each decide the
         // other's walk is theirs.
-        if slot.scope.swap(wanted, Ordering::Relaxed) != wanted {
+        if slot.shape.swap(wanted, Ordering::Relaxed) != wanted {
             *held = None;
             slot.set_quick(None);
         }
-        // Serving a provisional store to the request that wants topological rows would mean the
-        // real walk never ran and the user stayed on commit-time order for good.
+        // Serving a provisional store to the request that wants the full walk would mean it
+        // never ran and the user stayed on commit-time order for good.
         if let Some(cached) = held.as_ref()
             && (cached.provisional == first_paint || !cached.provisional)
         {
@@ -187,12 +234,13 @@ impl GraphCache {
                     tips,
                     ..StreamOpts::first_paint(
                         StreamOpts::FIRST_PAINT_ROWS,
-                        stream.first_paint_order(),
+                        stream.first_paint_order(order),
                     )
                 }
             } else {
                 StreamOpts {
                     tips,
+                    order,
                     ..StreamOpts::default()
                 }
             };
@@ -201,7 +249,7 @@ impl GraphCache {
             // the scroll range and the commit count do not jump when the full walk lands: that
             // jump was the last thing still moving on the kernel's first screen.
             if first_paint
-                && opts.order == Order::Topological
+                && opts.order.is_final()
                 && let Some(total) = stream.count(&opts)?
             {
                 store.claim_total(u32::try_from(total).unwrap_or(u32::MAX));
@@ -215,8 +263,8 @@ impl GraphCache {
         })??;
 
         let store = Arc::new(store);
-        // The commit-time walk stays readable beside the lock; the topological one replaces it,
-        // because from then on it is the walk the window is showing.
+        // The first walk stays readable beside the lock; the full one replaces it, because from
+        // then on it is the walk the window is showing.
         slot.set_quick(first_paint.then(|| Arc::clone(&store)));
         *held = Some(Cached {
             provisional: first_paint,
@@ -226,16 +274,17 @@ impl GraphCache {
     }
 }
 
-/// What a scope hashes to, for telling one walk from another.
+/// What a scope and an order hash to, for telling one walk from another.
 ///
-/// A hash rather than the scope itself, so the slot can hold it in an atomic and be compared
+/// A hash rather than the two themselves, so the slot can hold it in an atomic and be compared
 /// without a lock on the read path that answers a frame.
-fn scope_hash(scope: &RepoScope) -> u64 {
+fn shape_hash(scope: &RepoScope, order: GraphOrder) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     scope.solo.hash(&mut hasher);
     scope.hidden.hash(&mut hasher);
+    (order == GraphOrder::Topological).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -424,6 +473,18 @@ pub async fn repo_refs(
             PlacedRef { git_ref, row }
         })
         .collect())
+}
+
+/// Chooses the order the graph's rows are in, for every repository.
+///
+/// The window sends it before it asks for a walk, so a walk is never built in the order the
+/// person has just moved away from.
+// Tauri requires `State` by value in a command signature; it is a handle, not the data.
+#[allow(clippy::needless_pass_by_value)]
+#[tauri::command]
+pub fn set_graph_order(cache: tauri::State<'_, GraphCache>, order: GraphOrder) {
+    tracing::info!(?order, "set_graph_order");
+    cache.set_order(order);
 }
 
 /// Walks `path` again if it has moved, so the next frame shows what is there now.
@@ -1056,7 +1117,7 @@ pub async fn worktree_diff(
 
 #[cfg(test)]
 mod tests {
-    use super::{GraphCache, KEEP};
+    use super::{GraphCache, GraphOrder, KEEP};
     use crate::scope::RepoScope;
     use coral_core::testutil::TestRepo;
     use std::sync::Arc;
@@ -1093,6 +1154,54 @@ mod tests {
             Arc::ptr_eq(&first, &again),
             "the first walk was thrown away"
         );
+    }
+
+    /// Choosing the other order walks a held repository again in it, and choosing back does
+    /// too: a walk kept in the order the person just left would go on showing it.
+    #[tokio::test]
+    async fn choosing_the_other_order_walks_the_repository_again_in_it() {
+        // Two branches worked on in turn, an hour apart.
+        let repo = TestRepo::new();
+        let commit = |hours: u32, message: &str| {
+            repo.git_at(hours, ["commit", "--quiet", "--allow-empty", "-m", message]);
+        };
+        commit(0, "base");
+        repo.git(["checkout", "--quiet", "-b", "side"]);
+        commit(1, "side 1");
+        repo.git(["checkout", "--quiet", "main"]);
+        commit(2, "main 1");
+        repo.git(["checkout", "--quiet", "side"]);
+        commit(3, "side 2");
+        repo.git(["checkout", "--quiet", "main"]);
+        commit(4, "main 2");
+        let id = |rev: &str| {
+            gix::ObjectId::from_hex(repo.git(["rev-parse", rev]).trim().as_bytes()).unwrap()
+        };
+        let (side, side_before) = (id("side"), id("side~1"));
+        let path = repo.path().to_string_lossy().into_owned();
+        let cache = GraphCache::default();
+        let together = |store: &coral_core::graph::RowStore| {
+            store.row_of(&side).map(|row| row + 1) == store.row_of(&side_before)
+        };
+
+        let by_date = cache
+            .store(&path, false, &RepoScope::default())
+            .await
+            .unwrap();
+        assert!(!together(&by_date), "main 1 comes between side's commits");
+        cache.set_order(GraphOrder::Topological);
+        let topological = cache
+            .store(&path, false, &RepoScope::default())
+            .await
+            .unwrap();
+        assert!(together(&topological), "side's commits run together");
+        cache.set_order(GraphOrder::Date);
+        let again = cache
+            .store(&path, false, &RepoScope::default())
+            .await
+            .unwrap();
+        assert!(!Arc::ptr_eq(&topological, &again));
+        assert!(!together(&again));
     }
 
     /// A held walk is eighty megabytes on a large repository, so they cannot all be kept.

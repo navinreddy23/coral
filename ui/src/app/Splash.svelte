@@ -14,7 +14,7 @@
   const steps = [
     { id: 'opening', label: 'Reading', says: 'Reading the repository' },
     { id: 'walking', label: 'Walking', says: 'Walking the commit graph' },
-    { id: 'ordering', label: 'Ordering', says: 'Putting the commits in topological order' },
+    { id: 'ordering', label: 'Ordering', says: 'Putting the commits in order' },
   ] as const;
 
   const reached = $derived(steps.findIndex((s) => s.id === stage));

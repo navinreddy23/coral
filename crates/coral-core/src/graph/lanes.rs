@@ -31,6 +31,52 @@ const LINE_LIMIT: u64 = 500;
 /// than with none.
 const FAR_TAIL: u64 = 8;
 
+/// How many lines the column holds before any is given up for its length.
+///
+/// A line past [`LINE_LIMIT`], or a far branch's past its [`FAR_TAIL`], is due to be given up,
+/// but stops only while more lines than this are open, the most overdue first. In date order a
+/// branch worked on now and then runs thousands of rows between its commits, past everything
+/// else committed in between, and `GitKraken` draws that line to its commit; with a few
+/// branches on screen there is room to. Where a hundred are open at once, as in the kernel's,
+/// the limits keep the column to the branches in view.
+const ROOM: usize = 8;
+
+/// How near its commit a line must be to count as almost there: never given up for its length
+/// in a crowd, and the last a full column takes back.
+///
+/// Held for thousands of rows through a quiet stretch, a line was given up as the most overdue
+/// where a crowd began, eighty rows short of its commit; on rpi-linux a branch's line ended in
+/// nothing just above the commit it was drawn for. No further than the rows a first paint lays
+/// out past its last, so a first paint and the full walk judge every line alike.
+pub(crate) const SIGHT: u64 = 100;
+
+/// A key that can say which row its commit will be drawn on, when that is known.
+///
+/// The row store's keys are rows, and a test's are indices into a list of rows, so all can.
+pub trait Placed {
+    /// The row, or `None` for a commit the walk does not reach.
+    fn row(&self) -> Option<u64>;
+}
+
+impl Placed for usize {
+    fn row(&self) -> Option<u64> {
+        u64::try_from(*self).ok()
+    }
+}
+
+impl Placed for u32 {
+    fn row(&self) -> Option<u64> {
+        Some(u64::from(*self))
+    }
+}
+
+/// Rows are 32-bit; the row store keys a commit outside the walk above every row.
+impl Placed for u64 {
+    fn row(&self) -> Option<u64> {
+        u32::try_from(*self).ok().map(u64::from)
+    }
+}
+
 /// The lane a commit is drawn in when every other one is taken.
 ///
 /// Never carries a reservation, and that is the whole point of setting it aside: a run in a
@@ -85,8 +131,8 @@ pub struct RowTopology {
 /// the commit is drawn in the leftmost of them, so the trunk keeps its lane and every branch
 /// joins it from the right.
 ///
-/// Requires that children are emitted before their parents, which is what
-/// [`super::Order::Topological`] guarantees.
+/// Requires that children are emitted before their parents, which both final orders,
+/// [`super::Order::Date`] and [`super::Order::Topological`], guarantee.
 /// Keyed by whatever identifies a commit to the caller: an object id in the engine, a plain
 /// index in the tests. A parent's row number is not known when its child is emitted, so the
 /// key cannot be the row.
@@ -139,13 +185,13 @@ pub struct LaneAssigner<K> {
     max_width: u16,
 }
 
-impl<K: Eq + std::hash::Hash + Clone> Default for LaneAssigner<K> {
+impl<K: Eq + std::hash::Hash + Clone + Placed> Default for LaneAssigner<K> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<K: Eq + std::hash::Hash + Clone> LaneAssigner<K> {
+impl<K: Eq + std::hash::Hash + Clone + Placed> LaneAssigner<K> {
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -412,7 +458,8 @@ impl<K: Eq + std::hash::Hash + Clone> LaneAssigner<K> {
         if may_evict { self.evict() } else { None }
     }
 
-    /// Gives back every lane held past its line's last row.
+    /// Gives back lanes held past their line's last row while more than [`ROOM`] are open,
+    /// the most overdue first, but none within [`SIGHT`] of its commit.
     ///
     /// The lane is closed in this row's `open` mask and not handed out again until the next
     /// row, so the line stops with a gap under it rather than appearing to run on into
@@ -422,21 +469,32 @@ impl<K: Eq + std::hash::Hash + Clone> LaneAssigner<K> {
             return;
         }
         let mut soonest = u64::MAX;
-        for i in 0..self.lanes.len() {
-            let due = self.lanes[i]
-                .as_ref()
-                .is_some_and(|(_, until)| *until < self.clock)
-                .then(|| self.lanes[i].as_ref().map(|(key, _)| key.clone()))
-                .flatten();
-            if let (Some(key), Ok(lane)) = (due, u16::try_from(i)) {
-                self.release(&key, lane);
-                self.lanes[i] = None;
-                self.freed_this_row.push(lane);
-            } else if let Some((_, until)) = &self.lanes[i] {
+        let mut live = 0_usize;
+        let mut due: SmallVec<[(u64, usize); 8]> = SmallVec::new();
+        for (i, slot) in self.lanes.iter().enumerate() {
+            let Some((_, until)) = slot else { continue };
+            live += 1;
+            if *until >= self.clock {
                 soonest = soonest.min(*until);
+            } else if !self.almost_there(i) {
+                due.push((*until, i));
             }
         }
-        self.next_sweep = soonest.saturating_add(1);
+        due.sort_unstable();
+        let excess = live.saturating_sub(ROOM);
+        for &(_, i) in due.iter().take(excess) {
+            let key = self.lanes[i].take().map(|(key, _)| key);
+            if let (Some(key), Ok(lane)) = (key, u16::try_from(i)) {
+                self.release(&key, lane);
+                self.freed_this_row.push(lane);
+            }
+        }
+        // A line kept past its last row for want of a crowd is due again on every row.
+        self.next_sweep = if due.len() > excess {
+            self.clock.saturating_add(1)
+        } else {
+            soonest.saturating_add(1)
+        };
         self.trim();
     }
 
@@ -452,6 +510,8 @@ impl<K: Eq + std::hash::Hash + Clone> LaneAssigner<K> {
     /// `open` mask closes it at this row, so it stops rather than joining the wrong commit.
     /// Closing it takes [`Self::evicted_this_row`]: the mask was read before the lane was
     /// taken, and the lane is handed straight to this row.
+    ///
+    /// A line within [`SIGHT`] of its commit is taken only when every other is.
     fn evict(&mut self) -> Option<u16> {
         let oldest = self
             .lanes
@@ -464,7 +524,7 @@ impl<K: Eq + std::hash::Hash + Clone> LaneAssigner<K> {
                     !self.freed_this_row.contains(&l) && self.used_this_row & (1 << l) == 0
                 })
             })
-            .min_by_key(|(_, _, until)| *until)
+            .min_by_key(|(i, _, until)| (self.almost_there(*i), *until))
             .map(|(i, key, _)| (i, key.clone()));
 
         let (index, key) = oldest?;
@@ -473,6 +533,17 @@ impl<K: Eq + std::hash::Hash + Clone> LaneAssigner<K> {
         self.lanes[index] = None;
         self.evicted_this_row |= 1 << lane;
         Some(lane)
+    }
+
+    /// Whether the line in lane `index` is within [`SIGHT`] rows of its commit.
+    fn almost_there(&self, index: usize) -> bool {
+        // The clock counts the row being placed.
+        let now = self.clock.saturating_sub(1);
+        self.lanes
+            .get(index)
+            .and_then(Option::as_ref)
+            .and_then(|(key, _)| key.row())
+            .is_some_and(|row| row.saturating_sub(now) <= SIGHT)
     }
 
     /// Drops trailing free lanes so `width` reflects the live graph.

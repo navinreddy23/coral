@@ -134,15 +134,41 @@ scenario_graph() {
     else
         bad "first paint took ${elapsed}ms, over budget ${limit}ms"
     fi
-    # With a commit-graph the first paint is the start of the topological walk itself, so
+    # With a commit-graph the first paint is the start of the date-order walk itself, so
     # nothing it draws is reordered when the full walk lands.
     local full_start
     full_start="$("$CORAL" --repo "$REPO" --json graph --limit 4096)"
     if [ "$(jq -r .result.provisional <<<"$out")" = "false" ] \
         && [ "$(jq -c '[.result.rows[].oid]' <<<"$out")" = "$(jq -c '[.result.rows[].oid]' <<<"$full_start")" ]; then
-        ok "first paint is the start of the topological walk, in its final order"
+        ok "first paint is the start of the date-order walk, in its final order"
     else
-        bad "first paint is not the start of the topological walk"
+        bad "first paint is not the start of the date-order walk"
+    fi
+    # The same commits git lists first by date. Not compared row by row: where two commits
+    # share a second git takes the one it met first and Coral the one it met last, which keeps
+    # a series applied in one second together.
+    if [ "$(jq -r '.result.rows[].oid' <<<"$full_start" | sort)" \
+        = "$(git -C "$REPO" rev-list --all --date-order -n 4096 | sort)" ]; then
+        ok "the first 4096 rows are the commits git log --date-order lists first"
+    else
+        bad "the first 4096 rows are not the commits git log --date-order lists first"
+    fi
+
+    # Branch by branch, the other order a person can choose, under the same budget.
+    start=$(date +%s%N)
+    out="$("$CORAL" --repo "$REPO" --json graph --limit 4096 --first-paint --topo-order)"
+    elapsed=$(( ($(date +%s%N) - start) / 1000000 ))
+    limit=$(budget 300)
+    if [ "$elapsed" -le "$limit" ]; then
+        ok "first paint in topological order took ${elapsed}ms (budget ${limit}ms)"
+    else
+        bad "first paint in topological order took ${elapsed}ms, over budget ${limit}ms"
+    fi
+    if [ "$(jq -r '.result.rows[].oid' <<<"$out")" \
+        = "$(git -C "$REPO" rev-list --all --topo-order -n 4096)" ]; then
+        ok "the first 4096 rows in topological order are git log --topo-order's"
+    else
+        bad "the first 4096 rows in topological order are not git log --topo-order's"
     fi
 
     start=$(date +%s%N)
@@ -160,6 +186,15 @@ scenario_graph() {
         ok "full graph took ${elapsed}ms (budget ${limit}ms)"
     else
         bad "full graph took ${elapsed}ms, over budget ${limit}ms"
+    fi
+
+    start=$(date +%s%N)
+    out="$("$CORAL" --repo "$REPO" --json graph --from 4294967295 --topo-order)"
+    elapsed=$(( ($(date +%s%N) - start) / 1000000 ))
+    if [ "$(jq -r .result.total <<<"$out")" = "$expected" ] && [ "$elapsed" -le "$limit" ]; then
+        ok "full graph in topological order: $expected rows in ${elapsed}ms (budget ${limit}ms)"
+    else
+        bad "full graph in topological order: $(jq -r .result.total <<<"$out") rows in ${elapsed}ms"
     fi
 }
 
