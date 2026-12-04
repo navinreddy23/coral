@@ -248,3 +248,48 @@ describe('what the picker calls the target', () => {
     expect(container.querySelector('.fold')).toBeNull();
   });
 });
+
+describe('reading the range', () => {
+  /** An answer to `rebase_todo` that arrives when it is told to. */
+  function slow() {
+    const waiting: { onto: string; release: (items: TodoItem[]) => void }[] = [];
+    invoke.mockImplementation(
+      (_cmd: string, args: { onto: string }) =>
+        new Promise((resolve) => {
+          waiting.push({ onto: args.onto, release: (items) => resolve({ items }) });
+        }),
+    );
+    return waiting;
+  }
+
+  it('keeps the list of the range asked for last, whichever answer arrives last', async () => {
+    const waiting = slow();
+    const rebase = new RebaseState();
+    const first = rebase.load('/repo', 'old~1');
+    rebase.close();
+    const second = rebase.load('/repo', 'new~1');
+
+    waiting[1]?.release([item('nnn', 'new commit')]);
+    await second;
+    waiting[0]?.release([item('ooo', 'old commit'), item('ppp', 'older still')]);
+    await first;
+
+    // Started, this would have rebased onto new~1 with the commits of another range.
+    expect(rebase.onto).toBe('new~1');
+    expect(rebase.items.map((i) => i.summary)).toEqual(['new commit']);
+    expect(rebase.loading).toBe(false);
+  });
+
+  it('fills nothing in once the picker is closed', async () => {
+    const waiting = slow();
+    const rebase = new RebaseState();
+    const read = rebase.load('/repo', 'old~1');
+    rebase.close();
+
+    waiting[0]?.release([item('ooo', 'old commit')]);
+    await read;
+
+    expect(rebase.onto).toBeNull();
+    expect(rebase.items).toEqual([]);
+  });
+});

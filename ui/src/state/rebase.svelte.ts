@@ -25,6 +25,12 @@ export class RebaseState {
   foldable = $state(false);
 
   #path = '';
+  /**
+   * Which read of the range is the current one. An older answer arriving after a newer one,
+   * or after the picker closed, filled the list with another range's commits under the new
+   * `onto`, and Start rebased with them.
+   */
+  #asked = 0;
 
   /** The repository the list was read from, which a stop it ends in belongs to. */
   get path(): string {
@@ -59,6 +65,7 @@ export class RebaseState {
   remaining = $derived(this.items.filter((i) => i.step !== 'drop').length);
 
   async load(path: string, onto: string): Promise<void> {
+    const asked = ++this.#asked;
     this.#path = path;
     this.onto = onto;
     this.items = [];
@@ -66,13 +73,14 @@ export class RebaseState {
     this.loading = true;
     try {
       const todo = await rebaseTodo(path, onto, this.folded);
+      if (asked !== this.#asked) return;
       this.items = todo.items;
       this.foldable = todo.items.some((i) => /^(?:fixup|squash)! /u.test(i.summary));
       if (todo.items.length === 0) this.error = `Nothing to rebase onto ${onto}.`;
     } catch (e) {
-      this.error = messageOf(e);
+      if (asked === this.#asked) this.error = messageOf(e);
     } finally {
-      this.loading = false;
+      if (asked === this.#asked) this.loading = false;
     }
   }
 
@@ -88,6 +96,8 @@ export class RebaseState {
   }
 
   close(): void {
+    this.#asked += 1;
+    this.loading = false;
     this.onto = null;
     this.folded = true;
     this.foldable = false;
