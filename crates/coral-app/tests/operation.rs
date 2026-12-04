@@ -238,3 +238,55 @@ async fn a_cleanup_that_stops_partway_can_still_be_undone() {
         assert!(back.lines().any(|l| l == b), "{b} is back: {back}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn undoing_a_working_tree_leaves_its_branch_while_the_tree_has_it_checked_out() {
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let elsewhere = tempfile::tempdir().unwrap();
+    let tree = elsewhere.path().join("spike").display().to_string();
+    let path = repo.path().display().to_string();
+    let branch = [
+        "for-each-ref",
+        "--format=%(refname:short)",
+        "refs/heads/spike",
+    ];
+
+    app::actions::run_action(
+        &path,
+        app::actions::Action::WorktreeAdd {
+            path: tree.clone(),
+            rev: "HEAD".to_owned(),
+            branch: Some("spike".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+
+    let refused = app::actions::run_action(&path, app::actions::Action::Undo)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message.contains("checked out"),
+        "says why: {}",
+        refused.message
+    );
+    assert_eq!(repo.git(branch), "spike", "the branch stays");
+
+    app::actions::run_action(
+        &path,
+        app::actions::Action::WorktreeRemove {
+            path: tree,
+            force: false,
+        },
+    )
+    .await
+    .unwrap();
+    app::actions::run_action(&path, app::actions::Action::Undo)
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.git(branch),
+        "",
+        "with the tree gone, undo takes the branch"
+    );
+}

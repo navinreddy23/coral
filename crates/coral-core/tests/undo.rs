@@ -849,6 +849,111 @@ async fn an_undone_branch_deletion_brings_back_what_the_branch_followed() {
     );
 }
 
+/// What a branch followed is not all a branch carries. Where it pushes, whether it pulls by
+/// rebasing and what it is for live in the same section, and an undone deletion dropped them.
+#[tokio::test]
+async fn an_undone_branch_deletion_brings_back_every_setting_of_the_branch() {
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    repo.git(["branch", "feature"]);
+    repo.git(["config", "branch.feature.remote", "origin"]);
+    repo.git(["config", "branch.feature.merge", "refs/heads/feature"]);
+    repo.git(["config", "branch.feature.pushRemote", "fork"]);
+    repo.git(["config", "branch.feature.rebase", "true"]);
+    repo.git(["config", "branch.feature.description", "the lanes, again"]);
+    let (runner, loc) = open(&repo).await;
+
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    loc.branch_delete(&runner, "feature", true).await.unwrap();
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("delete feature", before, after, Restore::Worktree)
+        .unwrap();
+    let gone = repo
+        .command(["config", "--get-regexp", "^branch\\.feature\\."])
+        .output()
+        .unwrap();
+    assert!(
+        gone.stdout.is_empty(),
+        "deleting the branch took its settings"
+    );
+
+    loc.undo_step(&runner, true).await.unwrap();
+    assert_eq!(
+        repo.git(["config", "--get-regexp", "^branch\\.feature\\."]),
+        "branch.feature.remote origin\n\
+         branch.feature.merge refs/heads/feature\n\
+         branch.feature.pushremote fork\n\
+         branch.feature.rebase true\n\
+         branch.feature.description the lanes, again"
+    );
+}
+
+/// Adding a working tree on a new branch is journalled as that branch appearing, so undoing it
+/// deleted the branch with `update-ref -d`, which, unlike `git branch -d`, does not ask whether
+/// a working tree has it checked out. The other tree was left on a branch that no longer was.
+#[tokio::test]
+async fn undo_refuses_to_take_away_a_branch_checked_out_in_another_working_tree() {
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let (runner, loc) = open(&repo).await;
+    let holder = tempfile::tempdir().unwrap();
+    let tree = holder.path().join("spike");
+
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    loc.worktree_add(&runner, &tree, "HEAD", Some("spike"))
+        .await
+        .unwrap();
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("add a working tree", before, after, Restore::Worktree)
+        .unwrap();
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err().to_string();
+    assert!(
+        refused.contains("spike") && refused.contains("checked out"),
+        "says which branch and why: {refused}"
+    );
+    let branch = [
+        "for-each-ref",
+        "--format=%(refname:short)",
+        "refs/heads/spike",
+    ];
+    assert_eq!(repo.git(branch), "spike");
+
+    loc.worktree_remove(&runner, &tree, false).await.unwrap();
+    loc.undo_step(&runner, true).await.unwrap();
+    assert_eq!(repo.git(branch), "", "once the tree is gone, it goes");
+}
+
+/// Moving a branch another working tree has checked out moves that tree's HEAD under its
+/// index and files, which then describe a commit that is no longer checked out.
+#[tokio::test]
+async fn undo_refuses_to_move_a_branch_checked_out_in_another_working_tree() {
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    repo.git(["branch", "spike"]);
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    let repo = repo.write("a.txt", "2\n").commit("on main");
+    repo.git(["branch", "--force", "spike", "HEAD"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("move spike", before, after, Restore::Worktree)
+        .unwrap();
+    let holder = tempfile::tempdir().unwrap();
+    let tree = holder.path().join("spike");
+    repo.git([
+        "worktree",
+        "add",
+        "--quiet",
+        tree.to_str().unwrap(),
+        "spike",
+    ]);
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err().to_string();
+    assert!(refused.contains("spike"), "{refused}");
+    assert_eq!(
+        repo.git(["rev-parse", "spike"]),
+        repo.git(["rev-parse", "HEAD"]),
+        "spike stays where the other tree has it"
+    );
+}
+
 /// A mixed reset over a commit that added a file leaves that file untracked, with the very
 /// content the commit has. Undoing it was refused for a dirty worktree, though putting the
 /// commit back loses nothing.

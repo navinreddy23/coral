@@ -19,6 +19,11 @@ pub struct RefSnapshot {
     /// so it is what an undo has to put back beside the ref. Absent from older journals.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub upstreams: BTreeMap<String, Upstream>,
+    /// Every `branch.<name>.*` setting, by the branch's full name, as `(key, value)` in the
+    /// order git lists them: where it pushes, whether it pulls by rebasing, its description.
+    /// Absent from journals written before it, which carry only `upstreams`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub branch_settings: BTreeMap<String, Vec<(String, Option<String>)>>,
 }
 
 /// A branch's `branch.<name>.remote` and `branch.<name>.merge`.
@@ -43,6 +48,16 @@ impl RefSnapshot {
                 (a != b).then(|| (n.clone(), a.cloned(), b.cloned()))
             })
             .collect()
+    }
+
+    /// True when the two differ in nothing a step can put back. A branch's settings ride
+    /// along with its ref; changed on their own they are configuration, which the journal
+    /// does not keep.
+    fn moves_nothing(&self, other: &Self) -> bool {
+        self.refs == other.refs
+            && self.head_branch == other.head_branch
+            && self.head_oid == other.head_oid
+            && self.upstreams == other.upstreams
     }
 
     fn without(mut self, names: &[String]) -> Self {
@@ -310,7 +325,7 @@ impl Journal {
         self.entries.truncate(start);
         let before = opened.before.without_remote_tracking();
         let after = entry.after.clone().without_remote_tracking();
-        (before != after).then_some(JournalEntry {
+        (!before.moves_nothing(&after)).then_some(JournalEntry {
             label: opened.label,
             before,
             after,
@@ -336,6 +351,30 @@ impl Journal {
             .flatten()
             .and_then(|i| self.entries.get(i))
     }
+}
+
+/// Reads `git config --null --get-regexp ^branch\.`: records end in NUL, the key is split from
+/// its value by a newline, and a key with no value at all (a bare `rebase`) has no newline.
+/// A branch name may hold dots, so the setting is what follows the last one.
+fn parse_branch_settings(stdout: &[u8]) -> BTreeMap<String, Vec<(String, Option<String>)>> {
+    let mut out: BTreeMap<String, Vec<(String, Option<String>)>> = BTreeMap::new();
+    for record in stdout.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let text = String::from_utf8_lossy(record);
+        let (key, value) = match text.split_once('\n') {
+            Some((key, value)) => (key, Some(value.to_owned())),
+            None => (text.as_ref(), None),
+        };
+        let Some((branch, setting)) = key
+            .strip_prefix("branch.")
+            .and_then(|rest| rest.rsplit_once('.'))
+        else {
+            continue;
+        };
+        out.entry(format!("refs/heads/{branch}"))
+            .or_default()
+            .push((setting.to_owned(), value));
+    }
+    out
 }
 
 impl RepoLocation {
@@ -390,7 +429,25 @@ impl RepoLocation {
             head_branch,
             head_oid,
             upstreams,
+            branch_settings: self.branch_settings(runner).await?,
         })
+    }
+
+    /// Every `branch.<name>.*` in the repository's own config, by the branch's full name.
+    async fn branch_settings(
+        &self,
+        runner: &GitRunner,
+    ) -> Result<BTreeMap<String, Vec<(String, Option<String>)>>, CoralError> {
+        let cmd = GitCommand::read("config", self.display_path()).args([
+            "config",
+            "--local",
+            "--null",
+            "--get-regexp",
+            r"^branch\.",
+        ]);
+        // 1 is "no such key": a repository whose branches carry no settings.
+        let out = runner.output_allowing(cmd, &[1]).await?;
+        Ok(parse_branch_settings(&out.stdout))
     }
 
     /// Moves one ref to where `target` had it, or deletes it when `target` had none.
@@ -431,18 +488,30 @@ impl RepoLocation {
     /// Best effort: the ref is what an undo is for, and a branch that comes back following
     /// nothing is where every undo of a deletion left it before this.
     async fn follow_again(&self, runner: &GitRunner, name: &str, target: &RefSnapshot) {
-        let (Some(branch), Some(up)) =
-            (name.strip_prefix("refs/heads/"), target.upstreams.get(name))
-        else {
+        let Some(branch) = name.strip_prefix("refs/heads/") else {
             return;
         };
-        for (key, value) in [("remote", &up.remote), ("merge", &up.merge)] {
+        let settings: Vec<(String, Option<String>)> = match target.branch_settings.get(name) {
+            Some(settings) => settings.clone(),
+            None => target
+                .upstreams
+                .get(name)
+                .map(|up| {
+                    vec![
+                        ("remote".to_owned(), Some(up.remote.clone())),
+                        ("merge".to_owned(), Some(up.merge.clone())),
+                    ]
+                })
+                .unwrap_or_default(),
+        };
+        for (key, value) in settings {
+            // `--add`, because a key may hold several values (a merge of two branches does).
             let cmd = GitCommand::write("config", self.display_path())
-                .arg("config")
+                .args(["config", "--local", "--add"])
                 .arg(format!("branch.{branch}.{key}"))
-                .arg(value);
+                .arg(value.unwrap_or_else(|| "true".to_owned()));
             if let Err(e) = runner.output(cmd).await {
-                tracing::warn!(error = %e, branch, "could not put back what the branch followed");
+                tracing::warn!(error = %e, branch, "could not put back a setting of the branch");
             }
         }
     }
@@ -458,6 +527,36 @@ impl RepoLocation {
             .arg(format!("branch.{branch}"));
         // Exits 128 when there is no such section, which is the usual case.
         let _ = runner.output_allowing(cmd, &[128]).await;
+    }
+
+    /// A branch the step would move or delete that another working tree has checked out, and
+    /// that tree's path.
+    ///
+    /// `update-ref` moves a branch wherever it is checked out, unlike `git branch`, so without
+    /// this an undo in one tree pulled the branch out from under another.
+    async fn checked_out_elsewhere(
+        &self,
+        runner: &GitRunner,
+        from: &RefSnapshot,
+        target: &RefSnapshot,
+    ) -> Result<Option<(String, String)>, CoralError> {
+        let moving: Vec<String> = from
+            .diff(target)
+            .into_iter()
+            .filter_map(|(name, _, _)| name.strip_prefix("refs/heads/").map(str::to_owned))
+            .collect();
+        if moving.is_empty() {
+            return Ok(None);
+        }
+        let here = match self.head(runner).await? {
+            Head::Branch { name } | Head::Unborn { name } => Some(name),
+            Head::Detached { .. } => None,
+        };
+        Ok(self.worktrees(runner).await?.into_iter().find_map(|tree| {
+            let branch = tree.branch?;
+            (moving.contains(&branch) && here.as_deref() != Some(branch.as_str()))
+                .then_some((branch, tree.path))
+        }))
     }
 
     /// Restores refs to a snapshot.
@@ -754,7 +853,7 @@ impl RepoLocation {
         restore: Restore,
         redo: Restore,
     ) -> Result<(), CoralError> {
-        if before == after {
+        if before.moves_nothing(&after) {
             return Ok(());
         }
         let mut journal = Journal::load(self);
@@ -818,6 +917,15 @@ impl RepoLocation {
                 detail: format!(
                     "{name} has moved since {}; there is nothing safe to {verb} here",
                     entry.label
+                ),
+            });
+        }
+        if let Some((branch, path)) = self.checked_out_elsewhere(runner, &from, &target).await? {
+            return Err(CoralError::Refused {
+                label: verb,
+                detail: format!(
+                    "{branch} is checked out in the working tree at {path}; remove that \
+                     working tree first"
                 ),
             });
         }
