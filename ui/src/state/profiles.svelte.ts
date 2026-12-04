@@ -30,7 +30,7 @@ const NOBODY: Profile = {
   colour: 'lane1',
   settings: {
     user: { name: null, email: null },
-    ssh: { privateKey: null, useAgent: false, publicKey: null, credentialHelper: null },
+    ssh: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
     signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
   },
 };

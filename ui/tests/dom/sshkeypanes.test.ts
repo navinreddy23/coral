@@ -46,14 +46,14 @@ const PINNED = {
 const SCOPES = {
   effective: AGENT,
   global: AGENT,
-  local: { privateKey: null, useAgent: false, publicKey: null, credentialHelper: null },
+  local: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null } as Record<string, unknown>,
   inherited: null as unknown,
   remotes: ['origin'],
 };
 
 const BLANK = {
   user: { name: 'Dev', email: 'dev@example.com' },
-  ssh: { privateKey: null, useAgent: false, publicKey: null, credentialHelper: 'store' },
+  ssh: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: 'store' },
   signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
 };
 
@@ -132,7 +132,7 @@ describe('the ssh settings pane', () => {
       if (!calls.some((c) => c.cmd === 'ssh_set_repo')) throw new Error('not saved');
     });
     expect(calls.find((c) => c.cmd === 'ssh_set_repo')?.args).toMatchObject({
-      overrides: { privateKey: FAR.path, useAgent: false, publicKey: FAR.publicPath },
+      overrides: { signsIn: { kind: 'key', path: FAR.path }, publicKey: FAR.publicPath },
     });
   });
 
@@ -172,7 +172,7 @@ describe('the repository level’s three choices', () => {
       if (!calls.some((c) => c.cmd === 'ssh_set_repo')) throw new Error('not saved');
     });
     expect(calls.find((c) => c.cmd === 'ssh_set_repo')?.args).toMatchObject({
-      overrides: { privateKey: null, useAgent: true },
+      overrides: { signsIn: { kind: 'agent' } },
     });
   });
 
@@ -180,7 +180,7 @@ describe('the repository level’s three choices', () => {
     scopes = {
       ...SCOPES,
       global: PINNED,
-      local: { ...SCOPES.local, useAgent: true },
+      local: { ...SCOPES.local, signsIn: { kind: 'agent' } },
     };
     const { view } = await sshPane();
     expect(view.getByLabelText(/The local ssh agent, whatever/)).toHaveProperty('checked', true);
@@ -250,16 +250,20 @@ describe('another repository opened while something is under way', () => {
 
   it('does not show a save of the other repository here, nor save it into this one', async () => {
     // Shown here, the other repository's key reseeded this form, and the next Save wrote it.
-    const theirs = { ...SCOPES, local: { ...SCOPES.local, privateKey: '/keys/theirs' } };
+    const theirs = { ...SCOPES, local: { ...SCOPES.local, signsIn: { kind: 'key', path: '/keys/theirs' } } };
     let finish: (v: unknown) => void = () => undefined;
     const ssh = new SshState();
     await ssh.load('/work/a');
     invoke.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
-    const saving = ssh.saveRepo({ ...SCOPES.local, privateKey: '/keys/theirs' });
+    const saving = ssh.saveRepo({
+      signsIn: { kind: 'key', path: '/keys/theirs' },
+      publicKey: null,
+      credentialHelper: null,
+    });
     await ssh.load('/work/b');
     finish(theirs);
     await saving;
-    expect(ssh.scopes?.local.privateKey).toBeNull();
+    expect(ssh.scopes?.local.signsIn).toEqual({ kind: 'inherit' });
     expect(ssh.done).toBeNull();
     expect(ssh.busy).toBe(false);
   });
@@ -441,8 +445,7 @@ describe('a profile’s ssh key', () => {
         ...BLANK,
         // Both halves change together; the credential helper is about the host and stays.
         ssh: {
-          privateKey: FAR.path,
-          useAgent: false,
+          signsIn: { kind: 'key', path: FAR.path },
           publicKey: FAR.publicPath,
           credentialHelper: 'store',
         },

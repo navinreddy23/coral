@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { choiceOf, everyRepository, keyInForm, sameKey } from '../src/app/sshchoice';
-import type { SshConfig } from '../src/ipc/types';
+import {
+  appLevelNamed,
+  choiceOf,
+  everyRepository,
+  keyInForm,
+  keyOf,
+  sameKey,
+  signsInFrom,
+} from '../src/app/sshchoice';
+import type { SignsIn, SshConfig, SshOverrides } from '../src/ipc/types';
 
 const PINNED: SshConfig = {
   useAgent: false,
@@ -10,23 +18,30 @@ const PINNED: SshConfig = {
   credentialHelper: '',
 };
 const AGENT: SshConfig = { ...PINNED, useAgent: true, privateKey: '', command: '' };
+const OWN_APP: SshConfig = { ...PINNED, useAgent: false, privateKey: '', command: 'ssh -p 2222' };
 
-const local = (over: Partial<{ privateKey: string | null; useAgent: boolean }> = {}) => ({
-  privateKey: null,
-  useAgent: false,
+const local = (signsIn: SignsIn = { kind: 'inherit' }): SshOverrides => ({
+  signsIn,
   publicKey: null,
   credentialHelper: null,
-  ...over,
 });
+const OWN: SignsIn = { kind: 'command', command: 'ssh -o ServerAliveInterval=30' };
 
-describe('the repository level’s three choices', () => {
+describe('the repository level’s choices', () => {
   it('reads back what was saved', () => {
     expect(choiceOf(local())).toBe('inherit');
-    expect(choiceOf(local({ useAgent: true }))).toBe('agent');
-    expect(choiceOf(local({ privateKey: '/keys/here' }))).toBe('key');
-    // The agent wins over a key named beside it, as it does when it is written.
-    expect(choiceOf(local({ useAgent: true, privateKey: '/keys/here' }))).toBe('agent');
-    expect(choiceOf(local({ privateKey: '' }))).toBe('inherit');
+    expect(choiceOf(local({ kind: 'agent' }))).toBe('agent');
+    expect(choiceOf(local({ kind: 'key', path: '/keys/here' }))).toBe('key');
+    expect(choiceOf(local(OWN))).toBe('command');
+    expect(keyOf(local({ kind: 'key', path: '/keys/here' }))).toBe('/keys/here');
+    expect(keyOf(local(OWN))).toBeNull();
+  });
+
+  it('saves a command of the user’s own as it was read, and the others as chosen', () => {
+    expect(signsInFrom('command', '', OWN)).toEqual(OWN);
+    expect(signsInFrom('agent', '/keys/typed', OWN)).toEqual({ kind: 'agent' });
+    expect(signsInFrom('key', ' /keys/typed ', OWN)).toEqual({ kind: 'key', path: '/keys/typed' });
+    expect(signsInFrom('inherit', '', OWN)).toEqual({ kind: 'inherit' });
   });
 });
 
@@ -38,38 +53,59 @@ describe('the key a test tries', () => {
     privateKey: '',
     ...over,
   });
+  const none: SignsIn = { kind: 'inherit' };
 
   it('is what the form holds, saved or not', () => {
-    expect(keyInForm(form({ choice: 'key', privateKey: ' /keys/typed ' }), PINNED)).toEqual({
+    expect(keyInForm(form({ choice: 'key', privateKey: ' /keys/typed ' }), PINNED, none)).toEqual({
       kind: 'key',
       path: '/keys/typed',
     });
-    expect(keyInForm(form({ choice: 'agent', privateKey: '/keys/typed' }), PINNED)).toEqual({
+    expect(keyInForm(form({ choice: 'agent', privateKey: '/keys/typed' }), PINNED, none)).toEqual({
       kind: 'agent',
     });
+  });
+
+  it('is the repository’s own command, not the agent, when that is what it runs', () => {
+    expect(keyInForm(form({ choice: 'command' }), PINNED, OWN)).toEqual(OWN);
   });
 
   it('is every repository’s when this one inherits', () => {
-    expect(keyInForm(form({ choice: 'inherit' }), PINNED)).toEqual({
+    expect(keyInForm(form({ choice: 'inherit' }), PINNED, none)).toEqual({
       kind: 'key',
       path: '/keys/app',
     });
-    expect(keyInForm(form({ choice: 'inherit' }), AGENT)).toEqual({ kind: 'agent' });
+    expect(keyInForm(form({ choice: 'inherit' }), AGENT, none)).toEqual({ kind: 'agent' });
+    expect(keyInForm(form({ choice: 'inherit' }), OWN_APP, none)).toEqual({
+      kind: 'command',
+      command: 'ssh -p 2222',
+    });
   });
 
   it('follows the tick box at the app level', () => {
-    expect(keyInForm(form({ level: 'app', useAgent: true, privateKey: '/k' }), PINNED)).toEqual({
+    expect(keyInForm(form({ level: 'app', useAgent: true, privateKey: '/k' }), PINNED, none)).toEqual({
       kind: 'agent',
     });
-    expect(keyInForm(form({ level: 'app', useAgent: false, privateKey: '/k' }), AGENT)).toEqual({
+    expect(keyInForm(form({ level: 'app', useAgent: false, privateKey: '/k' }), AGENT, none)).toEqual({
       kind: 'key',
       path: '/k',
+    });
+    expect(keyInForm(form({ level: 'app', useAgent: false }), OWN_APP, none)).toEqual({
+      kind: 'command',
+      command: 'ssh -p 2222',
     });
   });
 
   it('is nothing when a key is asked for and none is named', () => {
-    expect(keyInForm(form({ choice: 'key', privateKey: '  ' }), PINNED)).toBeNull();
-    expect(keyInForm(form({ level: 'app', useAgent: false }), PINNED)).toBeNull();
+    expect(keyInForm(form({ choice: 'key', privateKey: '  ' }), PINNED, none)).toBeNull();
+    expect(keyInForm(form({ level: 'app', useAgent: false }), PINNED, none)).toBeNull();
+  });
+});
+
+describe('what every repository uses, by name', () => {
+  it('names a command of the user’s own rather than calling it the agent', () => {
+    expect(appLevelNamed(OWN_APP)).toBe('ssh -p 2222');
+    expect(appLevelNamed(AGENT)).toBe('the ssh agent');
+    expect(appLevelNamed(PINNED)).toBe('app');
   });
 });
 

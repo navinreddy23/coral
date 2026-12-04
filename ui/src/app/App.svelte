@@ -187,7 +187,7 @@
   import Shortcuts from './Shortcuts.svelte';
   import TabBar from './TabBar.svelte';
   import Toolbar from './Toolbar.svelte';
-  import { everyRepository } from './sshchoice';
+  import { everyRepository, keyOf } from './sshchoice';
   import type {
     CommitMeta,
     RepoInfo,
@@ -6531,7 +6531,7 @@
       requests={tabs.session.tabs.length === 0 ? null : openRequests}
       onOpenRequest={(url) => void openInBrowser(url)}
       sshKeys={ssh.keys}
-      defaultSshKey={profiles.current.settings.ssh.privateKey ?? ''}
+      defaultSshKey={keyOf(profiles.current.settings.ssh) ?? ''}
       unsetSshKey={everyRepository(ssh.app)}
       onChooseSshKey={() => ssh.chooseFile()}
       onOpen={(path, notes) => void openFromStart(path, notes)}

@@ -161,6 +161,7 @@ pub async fn ssh_test(
         KeyToTry::AsConfigured => "Test the configured ssh key".to_owned(),
         KeyToTry::Agent => "Test the ssh agent's keys".to_owned(),
         KeyToTry::Key { path } => format!("Test ssh key {path}"),
+        KeyToTry::Command { command } => format!("Test the ssh command {command}"),
     };
     let entry = crate::activity::started(&path, &label);
     let mut tested = Vec::new();

@@ -6,7 +6,7 @@
   import type { SshState } from '../state/ssh.svelte';
   import { laneColour } from './lane';
   import SshKeyField from './SshKeyField.svelte';
-  import { everyRepository } from './sshchoice';
+  import { everyRepository, keyOf } from './sshchoice';
 
   const { profiles, ssh, repository, identity, onSwitch, onDelete, onApplyHere }: {
     profiles: ProfilesState;
@@ -47,7 +47,7 @@
     editedId = profile.id;
     name = profile.settings.user.name ?? '';
     email = profile.settings.user.email ?? '';
-    sshKey = profile.settings.ssh.privateKey ?? '';
+    sshKey = keyOf(profile.settings.ssh) ?? '';
   });
 
   // The pane can be the first thing opened, before anything else has asked for the keys.
@@ -58,7 +58,7 @@
   const dirty = $derived(
     name !== (profiles.current.settings.user.name ?? '') ||
       email !== (profiles.current.settings.user.email ?? '') ||
-      sshKey !== (profiles.current.settings.ssh.privateKey ?? ''),
+      sshKey !== (keyOf(profiles.current.settings.ssh) ?? ''),
   );
 
   /** What the repository would commit as, against what this profile says it should. */
@@ -90,12 +90,11 @@
    * credential helper is about the host rather than the key, so it stays.
    */
   function sshFor(was: SshOverrides): SshOverrides {
-    if (sshKey === (was.privateKey ?? '')) return was;
+    if (sshKey === (keyOf(was) ?? '')) return was;
     const key = ssh.keys.find((k) => k.path === sshKey);
     return {
-      privateKey: sshKey === '' ? null : sshKey,
       // A key chosen here is the profile's; none chosen goes back to inheriting.
-      useAgent: false,
+      signsIn: sshKey === '' ? { kind: 'inherit' } : { kind: 'key', path: sshKey },
       publicKey: key?.publicPath ?? null,
       credentialHelper: was.credentialHelper,
     };

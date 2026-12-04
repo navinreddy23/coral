@@ -245,10 +245,7 @@ async fn a_clone_given_a_key_keeps_using_it_afterwards() {
         .ssh_scopes(&runner, coral_core::config::AppConfig::default())
         .await
         .unwrap();
-    assert_eq!(
-        scopes.local.private_key.as_deref(),
-        Some("/home/someone/.ssh/id_work")
-    );
+    assert_eq!(scopes.local.key(), Some("/home/someone/.ssh/id_work"));
     // And by the one builder, so `IdentitiesOnly=yes` cannot be lost to a second spelling.
     assert_eq!(
         scopes.effective.command,

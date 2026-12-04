@@ -230,7 +230,9 @@ fn chosen_key(what: &Cloned) -> Option<&str> {
 async fn pin_key(runner: &GitRunner, into: &Path, key: &str) -> Result<(), CoralError> {
     let loc = crate::repo::RepoLocation::discover(runner, into).await?;
     let overrides = crate::ssh::SshOverrides {
-        private_key: Some(key.to_owned()),
+        signs_in: crate::ssh::SignsIn::Key {
+            path: key.to_owned(),
+        },
         ..crate::ssh::SshOverrides::default()
     };
     if let Err(e) = loc.set_ssh_local(runner, &overrides).await {

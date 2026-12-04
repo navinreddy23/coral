@@ -4,8 +4,8 @@ use coral_core::config::AppConfig;
 use coral_core::process::GitRunner;
 use coral_core::repo::RepoLocation;
 use coral_core::ssh::{
-    InheritedSsh, KeyToTry, SshConfig, SshOverrides, SshVerdict, command_for, default_directory,
-    expanded, inherited, key_at, key_in_command, keys_in,
+    InheritedSsh, KeyToTry, SignsIn, SshConfig, SshOverrides, SshVerdict, command_for,
+    default_directory, expanded, inherited, key_at, key_in_command, keys_in,
 };
 #[cfg(unix)]
 use coral_core::sshlog::SshOutcome;
@@ -393,10 +393,11 @@ fn a_repository_overrides_the_app_level_and_can_be_cleared_back_to_it() {
         loc.set_ssh_local(
             &runner,
             &SshOverrides {
-                private_key: Some("/keys/this-repo".to_owned()),
+                signs_in: SignsIn::Key {
+                    path: "/keys/this-repo".to_owned(),
+                },
                 public_key: Some("/keys/this-repo.pub".to_owned()),
                 credential_helper: None,
-                ..SshOverrides::default()
             },
         )
         .await
@@ -408,7 +409,7 @@ fn a_repository_overrides_the_app_level_and_can_be_cleared_back_to_it() {
             scopes.global.private_key, "/keys/app",
             "the app level is unchanged by a repository overriding it"
         );
-        assert_eq!(scopes.local.private_key.as_deref(), Some("/keys/this-repo"));
+        assert_eq!(scopes.local.key(), Some("/keys/this-repo"));
 
         // Clearing every override goes back to inheriting, which is a different state from
         // pinning whatever happened to be inherited.
@@ -474,7 +475,7 @@ fn one_repository_can_use_the_agent_where_every_other_is_pinned() {
         loc.set_ssh_local(
             &runner,
             &SshOverrides {
-                use_agent: true,
+                signs_in: SignsIn::Agent,
                 ..SshOverrides::default()
             },
         )
@@ -483,8 +484,11 @@ fn one_repository_can_use_the_agent_where_every_other_is_pinned() {
         let scopes = loc.ssh_scopes(&runner, at).await.unwrap();
         assert!(scopes.effective.use_agent, "{:?}", scopes.effective);
         assert_eq!(scopes.effective.private_key, "");
-        assert!(scopes.local.use_agent, "read back as the agent, here");
-        assert_eq!(scopes.local.private_key, None);
+        assert_eq!(
+            scopes.local.signs_in,
+            SignsIn::Agent,
+            "read back as the agent, here"
+        );
         assert!(!scopes.local.is_empty(), "an override, not inheriting");
         assert_eq!(
             scopes.global.private_key, "/keys/app",
@@ -508,23 +512,26 @@ fn one_repository_can_use_the_agent_where_every_other_is_pinned() {
 }
 
 #[test]
-fn the_agent_wins_over_a_key_named_beside_it() {
-    let repo = fixture();
-    run(async {
-        let (runner, loc) = located(&repo).await;
-        loc.set_ssh_local(
-            &runner,
-            &SshOverrides {
-                use_agent: true,
-                private_key: Some("/keys/ignored".to_owned()),
-                ..SshOverrides::default()
-            },
-        )
-        .await
-        .unwrap();
-    });
-    let configured = repo.git(["config", "--local", "--get", "core.sshCommand"]);
-    assert_eq!(configured.trim(), "ssh");
+fn a_profile_that_named_a_key_beside_the_agent_reads_as_the_agent() {
+    // 1.9.5 could save both; the agent won.
+    let both: SshOverrides = serde_json::from_str(
+        r#"{"privateKey":"/keys/ignored","useAgent":true,"publicKey":null,"credentialHelper":null}"#,
+    )
+    .unwrap();
+    assert_eq!(both.signs_in, SignsIn::Agent);
+}
+
+#[test]
+fn a_profile_saved_now_reads_back_as_it_was() {
+    let saved = SshOverrides {
+        signs_in: SignsIn::Command {
+            command: "ssh -p 2222".to_owned(),
+        },
+        public_key: None,
+        credential_helper: Some("store".to_owned()),
+    };
+    let text = serde_json::to_string(&saved).unwrap();
+    assert_eq!(serde_json::from_str::<SshOverrides>(&text).unwrap(), saved);
 }
 
 #[test]
@@ -534,8 +541,7 @@ fn a_profile_saved_before_the_agent_choice_still_reads() {
         r#"{"privateKey":"/keys/work","publicKey":null,"credentialHelper":null}"#,
     )
     .unwrap();
-    assert_eq!(old.private_key.as_deref(), Some("/keys/work"));
-    assert!(!old.use_agent);
+    assert_eq!(old.key(), Some("/keys/work"));
 }
 
 #[test]
@@ -607,10 +613,11 @@ fn the_settings_are_written_where_git_itself_reads_them() {
         loc.set_ssh_local(
             &runner,
             &SshOverrides {
-                private_key: Some("/keys/only-here".to_owned()),
+                signs_in: SignsIn::Key {
+                    path: "/keys/only-here".to_owned(),
+                },
                 public_key: None,
                 credential_helper: None,
-                ..SshOverrides::default()
             },
         )
         .await
@@ -962,4 +969,146 @@ async fn a_key_tried_against_a_host_that_does_not_answer_never_gets_to_offer_it(
         test.command
     );
     assert_eq!(test.connections.len(), 1);
+}
+
+#[test]
+fn what_a_command_amounts_to() {
+    use coral_core::ssh::signs_in;
+    let key = |path: &str| SignsIn::Key {
+        path: path.to_owned(),
+    };
+    let own = |command: &str| SignsIn::Command {
+        command: command.to_owned(),
+    };
+    assert_eq!(signs_in(None), SignsIn::Inherit);
+    assert_eq!(signs_in(Some("  ")), SignsIn::Inherit);
+    assert_eq!(signs_in(Some("ssh")), SignsIn::Agent);
+    assert_eq!(signs_in(Some(&command_for("/keys/a b"))), key("/keys/a b"));
+    assert_eq!(
+        signs_in(Some("ssh -i /keys/old -o IdentitiesOnly=yes")),
+        key("/keys/old"),
+        "a pin from before -F none"
+    );
+    assert_eq!(signs_in(Some("ssh -i/keys/run-on")), key("/keys/run-on"));
+    for written in [
+        "ssh -o ServerAliveInterval=30",
+        "ssh -F none",
+        "ssh -i /keys/a -p 2222",
+        "ssh -i /keys/a -i /keys/b",
+        "ssh -F ~/.ssh/work_config -i /keys/a",
+        "plink -batch",
+        "/usr/bin/ssh",
+    ] {
+        assert_eq!(signs_in(Some(written)), own(written), "{written}");
+    }
+}
+
+#[test]
+fn a_command_written_by_hand_that_names_no_key_is_its_own_not_the_agent() {
+    let repo = fixture();
+    repo.git(["config", "core.sshCommand", "ssh -o ServerAliveInterval=30"]);
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let scopes = loc.ssh_scopes(&runner, AppConfig::default()).await.unwrap();
+        assert_eq!(
+            scopes.local.signs_in,
+            SignsIn::Command {
+                command: "ssh -o ServerAliveInterval=30".to_owned()
+            }
+        );
+        assert!(!scopes.effective.use_agent, "{:?}", scopes.effective);
+        assert_eq!(scopes.effective.private_key, "");
+        assert_eq!(scopes.runs(), "ssh -o ServerAliveInterval=30");
+    });
+}
+
+#[test]
+fn saving_another_setting_keeps_a_command_written_by_hand() {
+    // The form sends back what it read; written out again in Coral's words, a hand-written
+    // command became a plain `ssh` and an older pin became a newer one.
+    for written in [
+        "ssh -o ServerAliveInterval=30",
+        "ssh -i /keys/old -o IdentitiesOnly=yes",
+    ] {
+        let repo = fixture();
+        repo.git(["config", "core.sshCommand", written]);
+        run(async {
+            let (runner, loc) = located(&repo).await;
+            let read = loc.ssh_scopes(&runner, AppConfig::default()).await.unwrap();
+            loc.set_ssh_local(
+                &runner,
+                &SshOverrides {
+                    credential_helper: Some("store".to_owned()),
+                    ..read.local
+                },
+            )
+            .await
+            .unwrap();
+        });
+        assert_eq!(
+            repo.git(["config", "--local", "--get", "core.sshCommand"]),
+            written
+        );
+        assert_eq!(
+            repo.git(["config", "--local", "--get", "credential.helper"]),
+            "store"
+        );
+    }
+}
+
+#[test]
+fn choosing_the_agent_over_a_command_written_by_hand_replaces_it() {
+    let repo = fixture();
+    repo.git(["config", "core.sshCommand", "ssh -o ServerAliveInterval=30"]);
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.set_ssh_local(
+            &runner,
+            &SshOverrides {
+                signs_in: SignsIn::Agent,
+                ..SshOverrides::default()
+            },
+        )
+        .await
+        .unwrap();
+    });
+    assert_eq!(
+        repo.git(["config", "--local", "--get", "core.sshCommand"]),
+        "ssh"
+    );
+}
+
+#[test]
+fn the_app_level_keeps_a_command_of_the_users_own() {
+    let repo = fixture();
+    let app = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        app.path(),
+        "[core]\n\tsshCommand = ssh -o ServerAliveInterval=30\n",
+    )
+    .unwrap();
+    let at = AppConfig(Some(app.path()));
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let scopes = loc.ssh_scopes(&runner, at).await.unwrap();
+        assert!(
+            !scopes.global.use_agent,
+            "not the agent: {:?}",
+            scopes.global
+        );
+        assert_eq!(scopes.global.private_key, "");
+        loc.set_ssh_global(
+            &runner,
+            at,
+            &SshConfig {
+                credential_helper: "store".to_owned(),
+                ..scopes.global
+            },
+        )
+        .await
+        .unwrap();
+        let scopes = loc.ssh_scopes(&runner, at).await.unwrap();
+        assert_eq!(scopes.global.command, "ssh -o ServerAliveInterval=30");
+        assert_eq!(scopes.global.credential_helper, "store");
+    });
 }

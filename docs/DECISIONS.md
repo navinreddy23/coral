@@ -406,6 +406,21 @@ Somebody who has already built host aliases for this — one `Host` per account,
 own key — should keep using them and leave Coral on the agent. Their alias in the URL does the
 same job with the config intact, and it travels with the remote rather than with one client.
 
+## A `core.sshCommand` Coral did not write is kept as it is
+
+What a level's `core.sshCommand` says is one of four things: nothing, plain `ssh` (the agent),
+Coral's own pin of one key (`ssh -F none -i <key> -o IdentitiesOnly=yes`, or the older pin
+without `-F none`), or anything else. Until 2.0.1 there were only the first three: a command
+written by hand that named no key, `ssh -o ServerAliveInterval=30` or `ssh -F work_config`,
+read as the agent. The pane said so, its key test ran a bare `ssh`, and saving the pane for
+any reason, the credential helper say, wrote plain `ssh` over it and lost what it said. A
+command with a key and something more lost the something more the same way.
+
+So anything that is not exactly one of Coral's own shapes is the user's own command. The pane
+names it and offers it as a choice of its own while it is there; a test runs it as written;
+and a save leaves `core.sshCommand` alone unless the choice was changed, comparing what the
+value there amounts to rather than its spelling, so an older pin is not rewritten either.
+
 ## Which key was offered is read from ssh, through a relay on PATH
 
 What decides which key reaches a host is ssh, and only ssh says what it did: git prints nothing

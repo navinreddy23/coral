@@ -17,9 +17,10 @@ use crate::repo::RepoLocation;
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
 #[serde(rename_all = "camelCase")]
 pub struct SshConfig {
-    /// True when nothing overrides `ssh`, so the running agent decides which key to offer.
+    /// True when git runs a plain `ssh`, so the running agent decides which key to offer.
+    /// False with no `private_key` is a command of the user's own, in `command`.
     pub use_agent: bool,
-    /// The private key git is pointed at, when it is pointed at one.
+    /// The private key Coral pinned git to, when it pinned one.
     pub private_key: String,
     /// Its public half. git never needs this; it is what gets uploaded to the host.
     pub public_key: String,
@@ -29,30 +30,84 @@ pub struct SshConfig {
     pub credential_helper: String,
 }
 
+/// What a repository's own `core.sshCommand` says.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SignsIn {
+    /// Nothing of its own, so what every repository uses.
+    #[default]
+    Inherit,
+    /// A plain `ssh` written over whatever every repository uses: the agent and
+    /// `~/.ssh/config` choose.
+    Agent,
+    /// This key and no other, as [`command_for`] pins it.
+    Key { path: String },
+    /// A command Coral did not write. Run as it is, and never rewritten.
+    Command { command: String },
+}
+
 /// What this repository sets for itself. `None` means it inherits.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "OverridesOnDisk")]
 pub struct SshOverrides {
-    /// The private key to use here. Setting it writes `core.sshCommand`.
-    pub private_key: Option<String>,
-    /// The agent chooses here, even where every other repository is pinned to a key: a plain
-    /// `ssh` written over the pin. Wins over a key named beside it. Absent from profiles saved
-    /// before it existed, which meant no.
-    #[serde(default)]
-    pub use_agent: bool,
+    pub signs_in: SignsIn,
     pub public_key: Option<String>,
     pub credential_helper: Option<String>,
 }
 
 impl SshOverrides {
+    /// The key this repository is pinned to, if that is its choice.
+    #[must_use]
+    pub fn key(&self) -> Option<&str> {
+        match &self.signs_in {
+            SignsIn::Key { path } => Some(path),
+            _ => None,
+        }
+    }
+
     /// True when this repository overrides nothing and simply inherits.
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.private_key.is_none()
-            && !self.use_agent
+    pub fn is_empty(&self) -> bool {
+        self.signs_in == SignsIn::Inherit
             && self.public_key.is_none()
             && self.credential_helper.is_none()
+    }
+}
+
+/// The overrides as `profiles.json` may hold them: 1.9.4 wrote a `privateKey` alone, 1.9.5
+/// added `useAgent` beside it, and both are still read.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OverridesOnDisk {
+    #[serde(default)]
+    signs_in: Option<SignsIn>,
+    #[serde(default)]
+    private_key: Option<String>,
+    #[serde(default)]
+    use_agent: bool,
+    #[serde(default)]
+    public_key: Option<String>,
+    #[serde(default)]
+    credential_helper: Option<String>,
+}
+
+impl From<OverridesOnDisk> for SshOverrides {
+    fn from(disk: OverridesOnDisk) -> Self {
+        let signs_in = disk.signs_in.unwrap_or_else(|| {
+            match disk.private_key.filter(|k| !k.is_empty()) {
+                // The agent won over a key named beside it.
+                _ if disk.use_agent => SignsIn::Agent,
+                Some(path) => SignsIn::Key { path },
+                None => SignsIn::Inherit,
+            }
+        });
+        Self {
+            signs_in,
+            public_key: disk.public_key,
+            credential_helper: disk.credential_helper,
+        }
     }
 }
 
@@ -122,6 +177,8 @@ pub enum KeyToTry {
     Agent,
     /// This key alone, saved anywhere or not.
     Key { path: String },
+    /// A command of the user's own from either level, run as it is.
+    Command { command: String },
 }
 
 /// How trying a key against one remote ended.
@@ -243,6 +300,59 @@ pub fn key_in_command(command: &str) -> Option<String> {
         return (!key.is_empty()).then(|| key.to_owned());
     }
     None
+}
+
+/// What a `core.sshCommand` amounts to.
+///
+/// A key only when the command is nothing but Coral's own pin of it, or an older shape of
+/// that pin; anything more is somebody's own command, which saving a form must not turn
+/// into Coral's and lose what else it said.
+#[must_use]
+pub fn signs_in(command: Option<&str>) -> SignsIn {
+    let Some(command) = command.filter(|c| !c.trim().is_empty()) else {
+        return SignsIn::Inherit;
+    };
+    let own = || SignsIn::Command {
+        command: command.to_owned(),
+    };
+    let words = words(command);
+    let Some((program, options)) = words.split_first() else {
+        return SignsIn::Inherit;
+    };
+    if program != "ssh" {
+        return own();
+    }
+    if options.is_empty() {
+        return SignsIn::Agent;
+    }
+    let mut key = None;
+    let mut options = options.iter();
+    while let Some(word) = options.next() {
+        let value = match word.as_str() {
+            "-i" | "-F" | "-o" => options.next().map(String::as_str),
+            attached => attached.strip_prefix("-i").filter(|k| !k.is_empty()),
+        };
+        match (word.as_str(), value) {
+            ("-F", Some("none")) => {}
+            ("-o", Some(o)) if o.eq_ignore_ascii_case("IdentitiesOnly=yes") => {}
+            (_, Some(path)) if key.is_none() && word.starts_with("-i") => {
+                key = Some(path.to_owned());
+            }
+            _ => return own(),
+        }
+    }
+    key.map_or_else(own, |path| SignsIn::Key { path })
+}
+
+/// The `core.sshCommand` that says `choice`; `None` unsets it.
+fn command_saying(choice: &SignsIn) -> Option<String> {
+    match choice {
+        SignsIn::Inherit => None,
+        SignsIn::Agent => Some("ssh".to_owned()),
+        SignsIn::Key { path } if path.trim().is_empty() => None,
+        SignsIn::Key { path } => Some(command_for(path)),
+        SignsIn::Command { command } => Some(command.clone()),
+    }
 }
 
 /// A command line split into words, with the quoting a shell would take off taken off.
@@ -505,11 +615,8 @@ impl RepoLocation {
 
         let at = Scope::Repository;
         let local_command = self.config_get(runner, at, "core.sshCommand").await?;
-        let private_key = local_command.as_deref().and_then(key_in_command);
         let local = SshOverrides {
-            // A command of its own that names no key leaves the choice to the agent.
-            use_agent: local_command.is_some() && private_key.is_none(),
-            private_key,
+            signs_in: signs_in(local_command.as_deref()),
             public_key: self.config_get(runner, at, "coral.sshPublicKey").await?,
             credential_helper: self.config_get(runner, at, "credential.helper").await?,
         };
@@ -545,13 +652,16 @@ impl RepoLocation {
         // Using the agent means saying nothing, not saying something else: an empty
         // `core.sshCommand` would still shadow whatever the user set by hand.
         let at = Scope::App(app);
-        let command = if config.use_agent || config.private_key.is_empty() {
-            None
+        let choice = if config.use_agent {
+            SignsIn::Inherit
+        } else if config.private_key.is_empty() {
+            signs_in(Some(&config.command))
         } else {
-            Some(command_for(&config.private_key))
+            SignsIn::Key {
+                path: config.private_key.clone(),
+            }
         };
-        self.config_put(runner, at, "core.sshCommand", command.as_deref())
-            .await?;
+        self.keep_or_write_command(runner, at, &choice).await?;
         self.config_put(
             runner,
             at,
@@ -577,19 +687,10 @@ impl RepoLocation {
         runner: &GitRunner,
         overrides: &SshOverrides,
     ) -> Result<(), CoralError> {
-        let at = Scope::Repository;
         // Unlike the app level, the agent here has to be said: saying nothing would inherit
         // the app's key.
-        let command = if overrides.use_agent {
-            Some("ssh".to_owned())
-        } else {
-            overrides
-                .private_key
-                .as_deref()
-                .filter(|k| !k.is_empty())
-                .map(command_for)
-        };
-        self.config_put(runner, at, "core.sshCommand", command.as_deref())
+        let at = Scope::Repository;
+        self.keep_or_write_command(runner, at, &overrides.signs_in)
             .await?;
         self.config_put(
             runner,
@@ -605,6 +706,26 @@ impl RepoLocation {
             overrides.credential_helper.as_deref(),
         )
         .await
+    }
+
+    /// Writes the `core.sshCommand` that says `choice`, unless the one there says it already.
+    ///
+    /// Saving the form for another setting sends back what it read, and writing that out
+    /// again in Coral's words turned a command written by hand, or a pin in an older shape,
+    /// into a different one.
+    async fn keep_or_write_command(
+        &self,
+        runner: &GitRunner,
+        at: Scope<'_>,
+        choice: &SignsIn,
+    ) -> Result<(), CoralError> {
+        let now = self.config_get(runner, at, "core.sshCommand").await?;
+        if signs_in(now.as_deref()) == *choice {
+            return Ok(());
+        }
+        let command = command_saying(choice);
+        self.config_put(runner, at, "core.sshCommand", command.as_deref())
+            .await
     }
 
     /// Tries `key` against `remote`: signs in and lists its HEAD, the least that proves the
@@ -629,6 +750,7 @@ impl RepoLocation {
             KeyToTry::AsConfigured => self.ssh_scopes(runner, AppConfig::default()).await?.runs(),
             KeyToTry::Agent => "ssh".to_owned(),
             KeyToTry::Key { path } => command_for(path),
+            KeyToTry::Command { command } => command.clone(),
         };
         let mut test = SshTest {
             remote: remote.name.clone(),
@@ -692,9 +814,13 @@ pub async fn app_level(
 async fn read_in(runner: &GitRunner, dir: &Path, at: Scope<'_>) -> Result<SshConfig, CoralError> {
     let get = |key| crate::config::get_in(runner, dir, at, key);
     let command = get("core.sshCommand").await?.unwrap_or_default();
-    let private_key = key_in_command(&command).unwrap_or_default();
+    let (use_agent, private_key) = match signs_in(Some(&command)) {
+        SignsIn::Inherit | SignsIn::Agent => (true, String::new()),
+        SignsIn::Key { path } => (false, path),
+        SignsIn::Command { .. } => (false, String::new()),
+    };
     Ok(SshConfig {
-        use_agent: private_key.is_empty(),
+        use_agent,
         private_key,
         public_key: get("coral.sshPublicKey").await?.unwrap_or_default(),
         command,

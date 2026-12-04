@@ -247,7 +247,8 @@ work. Choosing *which* key is configuration, and is layered per repository exact
 is — an app-level default in the user's own git config, overridden per repository. Using the
 agent means writing *nothing*, since an empty `core.sshCommand` still shadows whatever the user
 set by hand — except for one repository that wants the agent where every other is pinned, which
-writes a local command of plain `ssh`, read before the global pin.
+writes a local command of plain `ssh`, read before the global pin. A command Coral did not
+write is read as the user's own, run as it is by a key test, and never rewritten by a save.
 
 Pinning a key writes `core.sshCommand` with **both** `IdentitiesOnly=yes` and `-F none`, and
 neither is optional. The first stops the agent offering everything it holds. The second stops

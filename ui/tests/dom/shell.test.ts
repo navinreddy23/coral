@@ -126,7 +126,8 @@ function answers(over: Record<string, unknown> = {}): Record<string, unknown> {
 /** Enough of an ssh answer for the pane to render. */
 function sshScopes() {
   const blank = { useAgent: true, privateKey: '', publicKey: '', command: '', credentialHelper: '' };
-  return { effective: blank, global: blank, local: {} };
+  const local = { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null };
+  return { effective: blank, global: blank, local };
 }
 
 /** The same for signing. */
@@ -1661,7 +1662,7 @@ describe('changing profile', () => {
 
   const BLANK = {
     user: { name: null, email: null },
-    ssh: { privateKey: null, publicKey: null, credentialHelper: null },
+    ssh: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
     signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
   };
 
@@ -1759,7 +1760,7 @@ describe('another repository being left while it is still read', () => {
 
   const BLANK = {
     user: { name: null, email: null },
-    ssh: { privateKey: null, publicKey: null, credentialHelper: null },
+    ssh: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
     signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
   };
   const WORK = '/srv/work-big';

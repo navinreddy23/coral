@@ -256,7 +256,7 @@ async fn a_repository_made_under_a_profile_carries_its_ssh_key() {
     let key = repo.path().join("keys/work").display().to_string();
     let settings = ProfileSettings {
         ssh: SshOverrides {
-            private_key: Some(key.clone()),
+            signs_in: coral_core::ssh::SignsIn::Key { path: key.clone() },
             public_key: Some(format!("{key}.pub")),
             ..SshOverrides::default()
         },
@@ -318,7 +318,9 @@ async fn a_key_chosen_for_one_clone_is_not_overwritten_by_the_profile_default() 
 
     let settings = ProfileSettings {
         ssh: SshOverrides {
-            private_key: Some(chosen.clone()),
+            signs_in: coral_core::ssh::SignsIn::Key {
+                path: chosen.clone(),
+            },
             ..SshOverrides::default()
         },
         ..ProfileSettings::default()

@@ -47,7 +47,7 @@ const LEFT: Record<string, unknown> = {
   repo_config: { rerere: true },
   tools_read: { settings: { editor: '' }, external: { diff: 'meld', merge: 'meld' } },
   signing_read: { effective: null, global: null, local: null },
-  ssh_read: { effective: { useAgent: true }, global: {}, local: {} },
+  ssh_read: { effective: { useAgent: true }, global: {}, local: { signsIn: { kind: 'inherit' } } },
   ssh_keys: [],
   repo_operation: { state: 'merging' },
   repo_conflicts: [{ path: 'a.txt' }],

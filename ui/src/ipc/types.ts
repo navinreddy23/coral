@@ -356,7 +356,7 @@ export type Judged = { oid: string, verdict: Verdict, };
 /**
  * The key to try against a repository's ssh remotes.
  */
-export type KeyToTry = { "kind": "asConfigured" } | { "kind": "agent" } | { "kind": "key", path: string, };
+export type KeyToTry = { "kind": "asConfigured" } | { "kind": "agent" } | { "kind": "key", path: string, } | { "kind": "command", command: string, };
 
 /**
  * A file locked on the LFS server.
@@ -703,6 +703,11 @@ global: SigningConfig,
 local: SigningOverrides, };
 
 /**
+ * What a repository's own `core.sshCommand` says.
+ */
+export type SignsIn = { "kind": "inherit" } | { "kind": "agent" } | { "kind": "key", path: string, } | { "kind": "command", command: string, };
+
+/**
  * Which commits a blame looked past, and why.
  *
  * <https://git-scm.com/docs/git-blame#Documentation/git-blame.txt---ignore-revs-fileltfilegt>
@@ -727,11 +732,12 @@ folders: Array<string>, };
  */
 export type SshConfig = { 
 /**
- * True when nothing overrides `ssh`, so the running agent decides which key to offer.
+ * True when git runs a plain `ssh`, so the running agent decides which key to offer.
+ * False with no `private_key` is a command of the user's own, in `command`.
  */
 useAgent: boolean, 
 /**
- * The private key git is pointed at, when it is pointed at one.
+ * The private key Coral pinned git to, when it pinned one.
  */
 privateKey: string, 
 /**
@@ -801,17 +807,7 @@ export type SshOutcome = { "kind": "signedIn", key: OfferedKey, } | { "kind": "s
 /**
  * What this repository sets for itself. `None` means it inherits.
  */
-export type SshOverrides = { 
-/**
- * The private key to use here. Setting it writes `core.sshCommand`.
- */
-privateKey: string | null, 
-/**
- * The agent chooses here, even where every other repository is pinned to a key: a plain
- * `ssh` written over the pin. Wins over a key named beside it. Absent from profiles saved
- * before it existed, which meant no.
- */
-useAgent: boolean, publicKey: string | null, credentialHelper: string | null, };
+export type SshOverrides = { signsIn: SignsIn, publicKey: string | null, credentialHelper: string | null, };
 
 /**
  * Ssh as it stands for one repository: what will happen, what it inherits, what it sets.

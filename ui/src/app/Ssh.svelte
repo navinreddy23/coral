@@ -3,7 +3,16 @@
   import { copyText } from './clipboard';
   import type { SshState } from '../state/ssh.svelte';
   import { baseName } from './path';
-  import { appLevelNamed, choiceOf, keyInForm, sameKey, type RepoChoice } from './sshchoice';
+  import {
+    appLevelNamed,
+    choiceOf,
+    keyInForm,
+    keyOf,
+    ownCommand,
+    sameKey,
+    signsInFrom,
+    type RepoChoice,
+  } from './sshchoice';
   import { offers, passed, verdictText } from './sshtest';
 
   const { ssh, onCopied }: {
@@ -52,7 +61,7 @@
     } else {
       const local = scopes.local;
       choice = choiceOf(local);
-      privateKey = local.privateKey ?? '';
+      privateKey = keyOf(local) ?? '';
       publicKey = local.publicKey ?? '';
       helper = local.credentialHelper ?? '';
     }
@@ -102,7 +111,8 @@
         useAgent,
         privateKey: useAgent ? '' : privateKey.trim(),
         publicKey: publicKey.trim(),
-        command: '',
+        // Sent back as read, so a command of the user's own that the form left alone stays.
+        command: ssh.scopes?.global.command ?? '',
         credentialHelper: helper.trim(),
       });
       return;
@@ -110,8 +120,7 @@
     // An empty field at the repository level means "inherit", which is a different state from
     // an empty value; that difference is what lets an override be cleared.
     await ssh.saveRepo({
-      privateKey: choice === 'key' ? privateKey.trim() : null,
-      useAgent: choice === 'agent',
+      signsIn: signsInFrom(choice, privateKey, ssh.scopes?.local.signsIn ?? { kind: 'inherit' }),
       publicKey: publicKey.trim() || null,
       credentialHelper: helper.trim() || null,
     });
@@ -157,8 +166,17 @@
   /** What every repository uses, for the repository level's first choice to name. */
   const inheritedSays = $derived(appLevelNamed(ssh.scopes?.global ?? null));
   const toTry = $derived(
-    ssh.scopes ? keyInForm({ level: ssh.level, useAgent, choice, privateKey }, ssh.scopes.global) : null,
+    ssh.scopes
+      ? keyInForm({ level: ssh.level, useAgent, choice, privateKey }, ssh.scopes.global, ssh.scopes.local.signsIn)
+      : null,
   );
+  /** A command of the user's own, at the level being edited: kept, and not editable here. */
+  const ownHere = $derived.by(() => {
+    const scopes = ssh.scopes;
+    if (!scopes) return null;
+    if (ssh.level === 'app') return ownCommand(scopes.global);
+    return scopes.local.signsIn.kind === 'command' ? scopes.local.signsIn.command : null;
+  });
   const sshRemotes = $derived(ssh.scopes?.remotes ?? []);
   /** The last test's result, while the form still holds the key it tried. */
   const results = $derived.by(() => {
@@ -191,6 +209,8 @@
     <p class="effective">
       {#if effective.useAgent}
         This repository uses the <strong>local ssh agent</strong>, which chooses the key.
+      {:else if effective.privateKey === ''}
+        This repository runs its own ssh command, <code>{effective.command}</code>.
       {:else}
         This repository signs in with <strong class="mono">{effective.privateKey}</strong>.
       {/if}
@@ -223,6 +243,12 @@
       <input type="checkbox" bind:checked={useAgent} />
       Use the local ssh agent
     </label>
+    {#if ownHere !== null && !useAgent && privateKey.trim() === ''}
+      <p class="hint">
+        Every repository runs <code>{ownHere}</code>, a command set outside Coral. It stays as it
+        is until the agent or a key is chosen here.
+      </p>
+    {/if}
   {:else}
     <fieldset class="choice">
       <legend>This repository signs in with</legend>
@@ -238,6 +264,13 @@
         <input type="radio" name="ssh-choice" value="key" bind:group={choice} />
         The key below
       </label>
+      {#if ownHere !== null}
+        <!-- Only while it is there: Coral keeps a command it did not write, and cannot make one. -->
+        <label class="check">
+          <input type="radio" name="ssh-choice" value="command" bind:group={choice} />
+          <span>Its own command, set outside Coral: <code>{ownHere}</code></span>
+        </label>
+      {/if}
     </fieldset>
   {/if}
   <p class="hint">
@@ -287,7 +320,9 @@
       {:else}
         Signs in to {sshRemotes.join(', ')} with {toTry.kind === 'key'
           ? baseName(toTry.path)
-          : 'the agent’s keys'} and reads it, as the form stands, without saving anything.
+          : toTry.kind === 'command'
+            ? 'that command'
+            : 'the agent’s keys'} and reads it, as the form stands, without saving anything.
       {/if}
     </p>
   </div>

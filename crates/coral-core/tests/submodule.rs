@@ -2,7 +2,7 @@
 
 use coral_core::process::GitRunner;
 use coral_core::repo::RepoLocation;
-use coral_core::ssh::{SshOverrides, command_for};
+use coral_core::ssh::{SignsIn, SshOverrides, command_for};
 use coral_core::submodule::{SuperprojectSsh, parse_gitlinks, parse_gitmodules};
 use coral_core::testutil::TestRepo;
 
@@ -457,7 +457,9 @@ fn pin(repo: &TestRepo, key: Option<&str>) {
         loc.set_ssh_local(
             &runner,
             &SshOverrides {
-                private_key: key.map(str::to_owned),
+                signs_in: key.map_or(SignsIn::Inherit, |path| SignsIn::Key {
+                    path: path.to_owned(),
+                }),
                 ..SshOverrides::default()
             },
         )
@@ -546,7 +548,7 @@ fn a_repository_that_chose_the_agent_hands_its_submodules_the_agent() {
         loc.set_ssh_local(
             &runner,
             &SshOverrides {
-                use_agent: true,
+                signs_in: SignsIn::Agent,
                 ..SshOverrides::default()
             },
         )
