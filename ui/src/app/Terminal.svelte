@@ -45,6 +45,11 @@
   /** What sends the keys typed here to the shell, taken away when that shell is. */
   let typing: { dispose(): void } | null = null;
   let ended = false;
+  /**
+   * Which start is the latest. A restart while the first start was still waiting got the same
+   * shell back, and both wired the pane to it: every line it printed came out twice.
+   */
+  let starts = 0;
 
   /**
    * The palette, read from the page's own tokens.
@@ -193,7 +198,9 @@
    * pane stays mounted for as long as its tab does.
    */
   async function begin() {
+    const mine = ++starts;
     const opened = await session.start(path, term?.cols ?? 80, term?.rows ?? 24);
+    if (mine !== starts) return;
     // A start that failed is tried again at the next showing, as an exit is.
     if (opened === null) ended = true;
     if (opened === null || !term) return;
@@ -213,10 +220,11 @@
     // closes underneath it. Checked again here rather than only above: without it the next
     // line reads `onData` off a disposed terminal and throws, and the listener stays
     // subscribed, writing into a pane nobody can see.
-    if (!term) {
+    if (!term || mine !== starts) {
       listening();
       return;
     }
+    stop?.();
     stop = listening;
     typing?.dispose();
     typing = term.onData((data) => void terminalWrite(opened.id, data));

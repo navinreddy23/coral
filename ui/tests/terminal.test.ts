@@ -4,8 +4,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 vi.mock('../src/ipc/invoke', () => ({ invoke, isPreview: () => false }));
-vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => undefined }));
+/** Every subscription and command, in the order they were made. */
+const order = vi.hoisted(() => [] as string[]);
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: async (name: string) => {
+    order.push(`listen ${name}`);
+    return () => undefined;
+  },
+}));
 
+import { terminalListen } from '../src/ipc/terminal';
 import { TerminalState } from '../src/state/terminal.svelte';
 import { ViewsState } from '../src/state/views.svelte';
 
@@ -27,6 +35,26 @@ describe('the terminal', () => {
       }
       return undefined;
     });
+  });
+
+  it('lets the shell speak only once both its channels are listened to', async () => {
+    // Its first prompt, sent before the window listened, went nowhere.
+    order.length = 0;
+    invoke.mockImplementation(async (cmd: string) => {
+      order.push(cmd);
+    });
+
+    await terminalListen(7, () => undefined, () => undefined);
+
+    expect(order).toEqual(['listen terminal://7', 'listen terminal://7/closed', 'terminal_listening']);
+    expect(sent('terminal_listening')).toEqual([{ id: 7 }]);
+  });
+
+  it('listens all the same to a shell closed meanwhile', async () => {
+    invoke.mockImplementation(async () => {
+      throw { code: 'refused', message: 'that terminal has already closed' };
+    });
+    await expect(terminalListen(7, () => undefined, () => undefined)).resolves.toBeTypeOf('function');
   });
 
   it('starts one shell for two starts at once in the same repository', async () => {

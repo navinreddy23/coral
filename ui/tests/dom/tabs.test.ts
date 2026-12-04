@@ -38,10 +38,16 @@ vi.mock('../../src/ipc/invoke', () => ({ invoke, isPreview: () => false }));
 // exists without the Tauri shell, and the real `listen` throws rather than returning. The
 // handlers are kept so a test can say a shell exited.
 const listeners = vi.hoisted(() => new Map<string, (event: { payload: unknown }) => void>());
+/** How many subscriptions to each channel are live. */
+const live = vi.hoisted(() => new Map<string, number>());
 vi.mock('@tauri-apps/api/event', () => ({
   listen: async (name: string, handler: (event: { payload: unknown }) => void) => {
     listeners.set(name, handler);
-    return () => listeners.delete(name);
+    live.set(name, (live.get(name) ?? 0) + 1);
+    return () => {
+      listeners.delete(name);
+      live.set(name, (live.get(name) ?? 1) - 1);
+    };
   },
 }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
@@ -136,6 +142,7 @@ function wire() {
       case 'terminal_open':
         return { id: path === A ? 11 : 22, shell: '/bin/sh' };
       case 'terminal_write':
+      case 'terminal_listening':
       case 'terminal_resize':
       case 'terminal_close':
         return null;
@@ -490,6 +497,33 @@ describe('two repositories in two tabs', () => {
     });
     expect(container.querySelectorAll('.term .pane')).toHaveLength(1);
   });
+  it('listens to the shell once when it is started again while it is still starting', async () => {
+    // Each start wired the pane once its shell answered, and both answers were the same
+    // shell: every line it printed came out twice.
+    live.clear();
+    let release: () => void = () => undefined;
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    const { container } = await shell(async (cmd) => {
+      if (cmd !== 'terminal_open') return undefined;
+      await slow;
+      return { id: 11, shell: '/bin/sh' };
+    });
+    const again = await waitFor(() => {
+      const found = container.querySelector<HTMLButtonElement>('[aria-label="Start the shell again"]');
+      if (!found) throw new Error('no pane yet');
+      return found;
+    });
+
+    await fireEvent.click(again);
+    release();
+
+    await waitFor(() => {
+      if (!listeners.has('terminal://11')) throw new Error('not listening yet');
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(live.get('terminal://11')).toBe(1);
+  });
+
   it('types into the new shell alone after one has exited and another started', async () => {
     // Each start added a keystroke handler and none was taken away: every key went to the
     // shell that had exited as well, and each was refused there.

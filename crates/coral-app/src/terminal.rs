@@ -13,8 +13,9 @@
 #![allow(clippy::unused_async)]
 
 use std::collections::HashMap;
-use std::io::{Read as _, Write};
+use std::io::{Read, Write};
 use std::sync::Mutex;
+use std::sync::mpsc::Receiver;
 
 use portable_pty::{CommandBuilder, NativePtySystem, PtySize, PtySystem as _};
 use tauri::Emitter as _;
@@ -27,6 +28,9 @@ struct Session {
     master: Box<dyn portable_pty::MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
+    /// Lets the reader start once the window listens. Dropped with the session, which lets
+    /// it go too, to read the closed shell to its end.
+    listening: Option<std::sync::mpsc::Sender<()>>,
 }
 
 impl Drop for Session {
@@ -234,24 +238,14 @@ pub async fn terminal_open(
     let id = next_id();
     let event = output_event(id);
     let handle = app.clone();
+    let (listening, heard) = std::sync::mpsc::channel();
     // A blocking thread rather than a task: this read blocks until the shell writes, which on
     // an idle terminal is most of the time, and holding an async worker for that starves
     // everything else the runtime has to do.
     std::thread::spawn(move || {
-        let mut buffer = [0_u8; 8192];
-        loop {
-            match reader.read(&mut buffer) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    // Lossy, because a read can land in the middle of a multi-byte character
-                    // and the alternative is holding bytes back until the next one arrives.
-                    let text = String::from_utf8_lossy(&buffer[..n]).into_owned();
-                    if handle.emit(&event, text).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
+        pump(&mut reader, &heard, |text| {
+            handle.emit(&event, text).is_ok()
+        });
         let _ = handle.emit(&format!("{event}/closed"), ());
     });
 
@@ -261,9 +255,49 @@ pub async fn terminal_open(
             master,
             writer,
             child,
+            listening: Some(listening),
         },
     );
     Ok(Opened { id, shell })
+}
+
+/// Sends a terminal's output on, from when the window listens until the shell's end.
+///
+/// The window can listen only once it has the terminal's id, after the shell has started,
+/// and an event sent before then is lost: most often the first prompt, which left the pane
+/// blank until a key was pressed. The pseudo-terminal holds the output meanwhile.
+pub fn pump(reader: &mut dyn Read, heard: &Receiver<()>, mut emit: impl FnMut(String) -> bool) {
+    let _ = heard.recv();
+    let mut buffer = [0_u8; 8192];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                // Lossy, because a read can land in the middle of a multi-byte character and
+                // the alternative is holding bytes back until the next one arrives.
+                if !emit(String::from_utf8_lossy(&buffer[..n]).into_owned()) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Tells a terminal the window is listening, so its output can start.
+///
+/// # Errors
+/// [`coral_core::CoralError::Refused`] when the terminal has already gone.
+#[tauri::command]
+pub async fn terminal_listening(
+    terminals: tauri::State<'_, Terminals>,
+    id: u32,
+) -> Result<(), IpcError> {
+    let mut open = terminals.0.lock().map_err(poisoned)?;
+    let session = open.get_mut(&id).ok_or_else(gone)?;
+    if let Some(listening) = session.listening.take() {
+        let _ = listening.send(());
+    }
+    Ok(())
 }
 
 /// Sends keystrokes to a terminal.

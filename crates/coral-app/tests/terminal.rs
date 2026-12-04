@@ -11,7 +11,7 @@ use std::io::{Read as _, Write};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
-use coral_app_lib::terminal::{output_event, spawn_shell};
+use coral_app_lib::terminal::{output_event, pump, spawn_shell};
 
 /// A shell, with its output arriving on a channel.
 ///
@@ -224,6 +224,56 @@ fn a_shell_does_not_outlive_the_session_that_started_it() {
         std::thread::sleep(Duration::from_millis(20));
     }
     panic!("the shell was still running after it was killed");
+}
+
+/// Runs `pump` over `bytes` on a thread, sending what it emits back.
+fn pumping(
+    bytes: &'static [u8],
+) -> (
+    std::sync::mpsc::Sender<()>,
+    std::sync::mpsc::Receiver<String>,
+    std::thread::JoinHandle<()>,
+) {
+    let (listening, heard) = std::sync::mpsc::channel();
+    let (emitted, out) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        pump(&mut std::io::Cursor::new(bytes), &heard, |text| {
+            emitted.send(text).is_ok()
+        });
+    });
+    (listening, out, thread)
+}
+
+#[test]
+fn nothing_is_sent_before_the_window_listens() {
+    // The window listens once it has the id, after the shell has started: the first prompt,
+    // sent before that, went nowhere and the pane sat blank until a key was pressed.
+    let (listening, out, thread) = pumping(b"$ ");
+    assert!(
+        out.recv_timeout(std::time::Duration::from_millis(150))
+            .is_err(),
+        "sent before anyone listened"
+    );
+
+    listening.send(()).unwrap();
+
+    assert_eq!(
+        out.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+        "$ "
+    );
+    thread.join().unwrap();
+}
+
+#[test]
+fn a_terminal_closed_before_anyone_listened_is_still_read_to_its_end() {
+    // Its reader would otherwise wait for ever, holding the pseudo-terminal open.
+    let (listening, out, thread) = pumping(b"bye");
+    drop(listening);
+    assert_eq!(
+        out.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+        "bye"
+    );
+    thread.join().unwrap();
 }
 
 #[test]
