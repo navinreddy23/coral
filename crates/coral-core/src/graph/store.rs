@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use gix::ObjectId;
 
-use super::lanes::LaneAssigner;
+use super::lanes::{LaneAssigner, NO_LANE};
 use super::stream::{CommitNode, CommitStream, StreamOpts, Trunk, WalkControl};
 use crate::error::CoralError;
 
@@ -66,6 +66,48 @@ impl RowStore {
     #[must_use]
     pub const fn total(&self) -> u32 {
         self.total
+    }
+
+    /// Drops every row from `rows` on. A parent among them becomes one outside the loaded
+    /// rows, as it would have been had the walk stopped there, but every lane stays where it
+    /// was laid out knowing where that parent is.
+    fn keep_first(&mut self, rows: u32) {
+        if rows >= self.len() {
+            return;
+        }
+        let n = rows as usize;
+        let edges = self.parent_start[n] as usize;
+        self.oids.truncate(n * self.hash_len);
+        self.lane.truncate(n);
+        self.open.truncate(n);
+        self.join.truncate(n);
+        self.flags.truncate(n);
+        self.time.truncate(n);
+        self.parent_start.truncate(n + 1);
+        self.parent_row.truncate(edges);
+        self.parent_lane.truncate(edges);
+        for row in 0..n {
+            let (start, end) = (
+                self.parent_start[row] as usize,
+                self.parent_start[row + 1] as usize,
+            );
+            for parent in &mut self.parent_row[start..end] {
+                if *parent != NO_ROW && *parent >= rows {
+                    *parent = NO_ROW;
+                    self.flags[row] |= flags::BOUNDARY;
+                }
+            }
+        }
+        self.by_oid.retain(|&row| row < rows);
+        self.max_lane = self
+            .lane
+            .iter()
+            .chain(&self.parent_lane)
+            .copied()
+            .filter(|&lane| lane != NO_LANE)
+            .max()
+            .unwrap_or(0);
+        self.total = rows;
     }
 
     /// Records how many rows the full walk has, for a store that holds only its start.
@@ -506,17 +548,33 @@ impl Edges<'_> {
 
 /// Walks `stream` into a [`RowStore`].
 ///
+/// A walk cut short at `max_count` rows walks [`HOLD_ROWS`] more and lays them out too, then
+/// keeps the rows asked for: whether a branch keeps its lane down to its fork depends on how
+/// far below the fork is, and a row near the cut has its fork just past it. Laid out without
+/// them, a first paint differed from the full walk a screen above its last row, where date
+/// order puts many forks, and those lines moved when the full walk landed.
+///
 /// # Errors
 /// Propagates walk failures.
 pub fn build(stream: &dyn CommitStream, opts: &StreamOpts) -> Result<RowStore, CoralError> {
     let mut builder = RowStoreBuilder::new(!opts.order.is_final());
     builder.keep_left(stream.trunk());
-    if let Some(n) = opts.max_count {
+    let further = StreamOpts {
+        max_count: opts
+            .max_count
+            .map(|n| n.saturating_add(u64::from(HOLD_ROWS))),
+        ..opts.clone()
+    };
+    if let Some(n) = further.max_count {
         builder.reserve(usize::try_from(n).unwrap_or(0));
     }
-    stream.walk(opts, &mut |node| {
+    stream.walk(&further, &mut |node| {
         builder.push(&node);
         WalkControl::Continue
     })?;
-    Ok(builder.finish())
+    let mut store = builder.finish();
+    if let Some(n) = opts.max_count {
+        store.keep_first(u32::try_from(n).unwrap_or(u32::MAX));
+    }
+    Ok(store)
 }

@@ -1,6 +1,7 @@
+use coral_core::error::CoralError;
 use coral_core::graph::{
     CommitNode, CommitStream, GixCommitStream, NO_ROW, Order, RowStoreBuilder, StreamOpts,
-    SubprocessCommitStream, Trunk, build, flags,
+    SubprocessCommitStream, Trunk, WalkControl, WalkStats, build, flags,
 };
 use coral_core::process::GitRunner;
 use coral_core::testutil::TestRepo;
@@ -243,6 +244,88 @@ fn a_first_screen_lays_out_its_rows_as_the_full_walk_does() {
             kept,
             "HEAD on row {head_row} is kept in lane 0 only when the first screen reaches it"
         );
+    }
+}
+
+/// A history written out by hand, walked in the order it is written.
+struct Listed(Vec<CommitNode>);
+
+impl CommitStream for Listed {
+    fn name(&self) -> &'static str {
+        "listed"
+    }
+
+    fn walk(
+        &self,
+        opts: &StreamOpts,
+        sink: &mut dyn FnMut(CommitNode) -> WalkControl,
+    ) -> Result<WalkStats, CoralError> {
+        let rows = opts
+            .max_count
+            .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+        for node in self.0.iter().take(rows) {
+            if sink(node.clone()) == WalkControl::Stop {
+                break;
+            }
+        }
+        Ok(WalkStats::default())
+    }
+
+    fn trunk(&self) -> Option<Trunk> {
+        None
+    }
+}
+
+/// A walk cut short lays its rows out as the whole walk does, even in a crowd of branches
+/// whose next commits are just past the cut. Cut off there, a branch's line looked as if it
+/// left for a fork far below, was given up as the crowd's most overdue, and moved when the
+/// full walk landed: on git.git, a screen above the first paint's last row.
+#[test]
+fn a_walk_cut_short_in_a_crowd_lays_its_rows_out_as_the_whole_walk_does() {
+    // Forty branches worked on in turn, a commit each per round, as date order shows them;
+    // each ends in a root of its own.
+    let (branches, rounds) = (40_u32, 20_u32);
+    let rows = branches * rounds;
+    let stream = Listed(
+        (0..rows)
+            .map(|n| {
+                let below = n + branches;
+                let parents: &[u32] = if below < rows { &[below] } else { &[] };
+                node(n, parents)
+            })
+            .collect(),
+    );
+    let full = build(&stream, &StreamOpts::default()).unwrap();
+    for cut in [rows / 2, rows / 2 + 7] {
+        let opts = StreamOpts {
+            max_count: Some(u64::from(cut)),
+            ..StreamOpts::default()
+        };
+        let first = build(&stream, &opts).unwrap();
+        assert_eq!(first.len(), cut);
+        for row in 0..cut {
+            assert_eq!(
+                (first.lane(row), first.open(row), first.joins(row)),
+                (full.lane(row), full.open(row), full.joins(row)),
+                "cut at {cut}: row {row} is laid out differently"
+            );
+            assert_eq!(first.parent_lanes(row), full.parent_lanes(row));
+        }
+        let past = first.parents(cut - 1);
+        assert_eq!(
+            past,
+            &[NO_ROW],
+            "a parent past the cut is outside the rows kept"
+        );
+        let widest = (0..cut)
+            .flat_map(|row| {
+                first
+                    .lane(row)
+                    .into_iter()
+                    .chain(first.parent_lanes(row).to_vec())
+            })
+            .max();
+        assert_eq!(Some(first.max_lane()), widest, "as wide as the rows kept");
     }
 }
 
