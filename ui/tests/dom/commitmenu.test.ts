@@ -903,6 +903,24 @@ describe('the branch and tag menu', () => {
     });
   });
 
+  it('closes the chooser on the palette key, rather than opening the palette under it', async () => {
+    const { container } = await shell({ repo_refs: [on('topic', { kind: 'local_branch' })] }, true);
+    expect(await refMenu(container, 'topic')).toContain('Compare topic with…');
+    await fireEvent.click(itemNamed(container, 'Compare topic with…'));
+    const box = await waitFor(() => {
+      const found = container.querySelector('input[aria-label="Command palette"]');
+      if (!found) throw new Error('no palette');
+      return found as HTMLInputElement;
+    });
+
+    await fireEvent.keyDown(box, { key: 'p', ctrlKey: true });
+
+    await waitFor(() => {
+      const open = container.querySelectorAll('input[aria-label="Command palette"]');
+      if (open.length !== 0) throw new Error(`${open.length} open`);
+    });
+  });
+
   it('compares a branch with another chosen in the palette, from where they parted', async () => {
     const base = 'b'.repeat(40);
     const { container } = await shell(

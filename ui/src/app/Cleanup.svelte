@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { modal } from './modal';
+  import { closesOnEscape, modal } from './modal';
   import { handBackFocus } from './handback.svelte';
   /**
    * Choosing which old branches to delete, all at once.
@@ -34,22 +34,13 @@
   const chosenGone = $derived(gone.filter((b) => !keep[b]));
   const count = $derived(chosenMerged.length + chosenGone.length);
 
-  function key(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
-      onClose();
-      event.preventDefault();
-    }
-  }
-
   handBackFocus();
 </script>
-
-<svelte:window onkeydown={key} />
 
 <div class="scrim" role="presentation" onclick={onClose}>
   <div
     class="sheet"
-    role="dialog" {@attach modal}
+    role="dialog" {@attach modal} {@attach closesOnEscape(() => onClose())}
     aria-modal="true"
     aria-labelledby="cleanup-title"
     tabindex="-1"

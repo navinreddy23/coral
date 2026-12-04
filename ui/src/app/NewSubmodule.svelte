@@ -9,7 +9,7 @@
 </script>
 
 <script lang="ts">
-  import { modal } from './modal';
+  import { closesOnEscape, modal } from './modal';
   import { handBackFocus } from './handback.svelte';
   import Close from './Close.svelte';
   import { baseName, submodulePath } from './path';
@@ -66,16 +66,10 @@
     add();
   }
 
-  function onKey(event: KeyboardEvent) {
-    if (event.key === 'Escape') onClose();
-  }
-
   handBackFocus();
 </script>
 
-<svelte:window onkeydown={onKey} />
-
-<div class="sheet" role="dialog" {@attach modal} aria-modal="true" aria-label="Add a submodule">
+<div class="sheet" role="dialog" {@attach modal} {@attach closesOnEscape(() => onClose())} aria-modal="true" aria-label="Add a submodule">
   <header>
     <span class="glyph" aria-hidden="true">◱</span>
     <h2>Add a submodule</h2>

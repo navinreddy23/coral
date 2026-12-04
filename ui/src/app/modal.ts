@@ -74,3 +74,21 @@ export function modal(dialog: HTMLElement): () => void {
     if (open.length === 0) document.removeEventListener('keydown', onKey, true);
   };
 }
+
+/**
+ * An attachment that closes the dialog on Escape, while it is the dialog holding the keys.
+ *
+ * Each dialog listened on the window for itself, so Escape in the palette or in a question
+ * open over Preferences closed Preferences beneath it too.
+ */
+export function closesOnEscape(onClose: () => void): (dialog: HTMLElement) => () => void {
+  return (dialog) => {
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || topModal() !== dialog) return;
+      onClose();
+      event.preventDefault();
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  };
+}

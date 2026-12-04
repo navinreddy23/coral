@@ -360,6 +360,60 @@ describe('the shell', () => {
     expect(invoke.mock.calls.some((c) => c[0] === 'lfs_locks')).toBe(false);
   });
 
+  async function preferencesOpen(container: HTMLElement) {
+    await fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+    await waitFor(() => {
+      if (container.querySelector('.prefs') === null) throw new Error('not open');
+    });
+  }
+
+  it('opens no shortcuts sheet beneath Preferences', async () => {
+    // Drawn beneath the sheet, it took the keys from where nobody could see them.
+    const { container } = await shell();
+    await preferencesOpen(container);
+
+    await fireEvent.keyDown(document.activeElement ?? window, { key: '/', ctrlKey: true });
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    expect(document.querySelector('.prefs')?.contains(document.activeElement)).toBe(true);
+  });
+
+  it('closes the shortcuts sheet on the key that opened it', async () => {
+    await shell();
+    await fireEvent.keyDown(window, { key: '/', ctrlKey: true });
+    const sheet = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[aria-label="Keyboard shortcuts"]');
+      if (!found) throw new Error('no sheet');
+      return found;
+    });
+
+    await fireEvent.keyDown(document.activeElement ?? sheet, { key: '/', ctrlKey: true });
+
+    await waitFor(() => {
+      if (document.querySelector('[aria-label="Keyboard shortcuts"]')) throw new Error('still up');
+    });
+  });
+
+  it('closes only the palette on Escape over Preferences', async () => {
+    const { container } = await shell();
+    await preferencesOpen(container);
+    await fireEvent.keyDown(document.activeElement ?? window, { key: 'p', ctrlKey: true });
+    const palette = await waitFor(() => {
+      const found = container.querySelector('input[aria-label="Command palette"]');
+      if (!found) throw new Error('no palette');
+      return found as HTMLElement;
+    });
+
+    await fireEvent.keyDown(palette, { key: 'Escape' });
+
+    await waitFor(() => {
+      if (container.querySelector('input[aria-label="Command palette"]')) throw new Error('still open');
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(container.querySelector('.prefs'), 'Preferences stays').not.toBeNull();
+  });
+
   it('opens Preferences on Ctrl+comma, as every desktop application does', async () => {
     const { container } = await shell();
     expect(container.querySelector('.prefs')).toBeNull();
@@ -3191,6 +3245,53 @@ describe('moving down the list with the keyboard', () => {
     });
     expect(item.disabled).toBe(true);
     expect(item.textContent).toContain('cannot stash a deletion');
+  });
+
+  it('stops tracking a file only on its button, since teammates who pull lose their copies', async () => {
+    const { container } = await shell({
+      repo_status: {
+        entries: [{ path: 'build.log', index: 'unmodified', worktree: 'modified' }],
+        conflicted: [],
+      },
+      stop_tracking: null,
+    });
+    const wip = await waitFor(() => {
+      const found = container.querySelector('button.row.wip');
+      if (!found) throw new Error('no WIP row yet');
+      return found as HTMLButtonElement;
+    });
+    await fireEvent.click(wip);
+    const row = await waitFor(() => {
+      const found = [...container.querySelectorAll('aside li')].find(
+        (li) => li.querySelector('div.row') !== null && li.textContent?.includes('build.log'),
+      );
+      if (!found) throw new Error('no staging row yet');
+      return found as HTMLElement;
+    });
+    await fireEvent.contextMenu(row.querySelector('div.row') as HTMLElement);
+    const item = await waitFor(() => {
+      const found = [...document.querySelectorAll('.menu .label')].find(
+        (e) => e.textContent?.trim() === 'Stop tracking and ignore it',
+      );
+      if (!found) throw new Error('no menu yet');
+      return found.closest('button') as HTMLButtonElement;
+    });
+    await fireEvent.click(item);
+    const asked = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="dialog"]');
+      if (!found?.textContent?.includes('Stop tracking build.log?')) throw new Error('not asked');
+      return found;
+    });
+
+    await fireEvent.keyDown(asked, { key: 'Enter' });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'stop_tracking'), 'Enter').toBe(false);
+
+    const stop = [...asked.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Stop tracking');
+    await fireEvent.click(stop as HTMLButtonElement);
+    await waitFor(() => {
+      if (!invoke.mock.calls.some(([cmd]) => cmd === 'stop_tracking')) throw new Error('not stopped');
+    });
   });
 
   it('does not offer to take an untracked file back to a commit it was never in', async () => {

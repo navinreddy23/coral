@@ -82,7 +82,7 @@
     problem = null;
     const typed = privateKey.trim();
     if (ssh.level === 'repo' && choice === 'key' && typed === '') {
-      problem = 'Choose the key this repository signs in with, or one of the other two.';
+      problem = 'Choose the key this repository signs in with, or another of the choices above.';
       return false;
     }
     if (!keyNamed || typed === '') return true;

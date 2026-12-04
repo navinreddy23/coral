@@ -334,12 +334,12 @@
   /** Changing tab puts a question away rather than answering it, so it works over any. */
   const TAB_KEYS = new Set(['tab.next', 'tab.previous']);
   /**
-   * The keys that open a sheet of their own. Over a dialog drawn beneath the palette's layer,
-   * one marked `data-layer="sheet"`, what they open shows above it; over any other it opened
-   * beneath the scrim and took the focus there, and a command chosen from the palette ran
-   * behind the question. Over the palette itself only its own key works, to close it.
+   * The palette opens over a dialog drawn beneath its layer, one marked `data-layer="sheet"`,
+   * and its key closes it over itself. Over any other dialog it opened beneath the scrim and
+   * took the focus there, and a command chosen from it ran behind the question. The shortcuts
+   * sheet and Preferences are drawn beneath every sheet, so their keys open nothing over one;
+   * the shortcuts key closes its own sheet.
    */
-  const OPENERS = new Set(['palette', 'preferences', 'help']);
 
   /** Whether a key may reach the window with `top` open over it. */
   function passesOver(top: HTMLElement, e: ReturnType<typeof keyEventOf>, target: EventTarget | null): boolean {
@@ -349,8 +349,8 @@
     const layer = top.dataset.layer;
     return (
       TAB_KEYS.has(binding.id) ||
-      (OPENERS.has(binding.id) && layer === 'sheet') ||
-      (binding.id === 'palette' && layer === 'palette')
+      (binding.id === 'palette' && (layer === 'sheet' || layer === 'palette')) ||
+      (binding.id === 'help' && layer === 'help')
     );
   }
 
@@ -414,7 +414,11 @@
       case 'panel.detail': views.set('details', !views.current.details); break;
       case 'help': showHelp = !showHelp; break;
       case 'preferences': openPreferences(); break;
-      case 'palette': showPalette = !showPalette; break;
+      // Over the chooser, the palette opened for one choice, the key closes the chooser.
+      case 'palette':
+        if (choosing !== null) choosing = null;
+        else showPalette = !showPalette;
+        break;
       case 'search.commits': openFind(); break;
       case 'search.code': searchCode('HEAD', headName ?? 'HEAD'); break;
       // The same two the toolbar runs. They were listed and rebindable but did nothing, which
@@ -4151,7 +4155,8 @@
       asksText: false,
       placeholder: '',
       initial: '',
-      choices: [{ id: 'stop', label: 'Stop tracking', primary: true }],
+      // No Enter answer: what it deletes is in other people's copies.
+      choices: [{ id: 'stop', label: 'Stop tracking', danger: true }],
     });
     if (choice !== 'stop') return;
     try {
@@ -5608,6 +5613,7 @@
    */
   function leaveTheRepository() {
     question?.answer(null, '');
+    choosing = null;
     filterWanted = false;
     revealSection = null;
     commitDraft.caretTaken();

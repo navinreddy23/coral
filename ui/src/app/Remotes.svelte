@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { modal } from './modal';
+  import { closesOnEscape, modal } from './modal';
   import { handBackFocus } from './handback.svelte';
   import { untrack } from 'svelte';
   import Close from './Close.svelte';
@@ -118,16 +118,10 @@
     if (await remotes.edit({ kind: 'prune', name: remote })) onChanged();
   }
 
-  function onKey(event: KeyboardEvent) {
-    if (event.key === 'Escape') onClose();
-  }
-
   handBackFocus();
 </script>
 
-<svelte:window onkeydown={onKey} />
-
-<div class="sheet" role="dialog" {@attach modal} aria-modal="true" aria-label="Remotes">
+<div class="sheet" role="dialog" {@attach modal} {@attach closesOnEscape(() => onClose())} aria-modal="true" aria-label="Remotes">
   <header>
     <h2>Remotes</h2>
     <Close label="Close (Esc)" onclick={onClose} />

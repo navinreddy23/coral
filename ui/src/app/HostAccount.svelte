@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { modal } from './modal';
+  import { closesOnEscape, modal } from './modal';
   import { handBackFocus } from './handback.svelte';
   /**
    * Signing in to the host behind the repository's remote, as the profile at the window.
@@ -67,23 +67,15 @@
     onSignIn(value);
   }
 
-  function key(event: KeyboardEvent) {
-    if (event.key !== 'Escape') return;
-    onClose();
-    event.preventDefault();
-  }
-
   handBackFocus();
 </script>
-
-<svelte:window onkeydown={key} />
 
 <div class="scrim" role="presentation" onclick={onClose}>
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_interactive_supports_focus -->
   <div
     class="panel"
-    role="dialog" {@attach modal}
+    role="dialog" {@attach modal} {@attach closesOnEscape(() => onClose())}
     aria-modal="true"
     aria-label="{label} account"
     onclick={(e) => e.stopPropagation()}

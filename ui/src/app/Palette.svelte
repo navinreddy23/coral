@@ -55,8 +55,11 @@
   }
 
   function onKey(event: KeyboardEvent) {
-    if (event.key === 'Escape') onClose();
-    else if (event.key === 'Enter') choose(matches[cursor]);
+    if (event.key === 'Escape') {
+      // Taken, so a dialog beneath does not close on the same key.
+      event.preventDefault();
+      onClose();
+    } else if (event.key === 'Enter') choose(matches[cursor]);
     else if (event.key === 'ArrowDown') cursor = Math.min(matches.length - 1, cursor + 1);
     else if (event.key === 'ArrowUp') cursor = Math.max(0, cursor - 1);
     else return;

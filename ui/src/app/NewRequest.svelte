@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { modal } from './modal';
+  import { closesOnEscape, modal } from './modal';
   import { handBackFocus } from './handback.svelte';
   import { hostingCreate, type PullRequest } from '../ipc/commands';
   import { messageOf } from '../ipc/error';
@@ -64,19 +64,10 @@
     }
   }
 
-  function key(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
-      onClose();
-      event.preventDefault();
-    }
-  }
-
   handBackFocus();
 </script>
 
-<svelte:window onkeydown={key} />
-
-<div class="panel" role="dialog" {@attach modal} aria-modal="true" data-layer="sheet" aria-label="New {label.toLowerCase()}">
+<div class="panel" role="dialog" {@attach modal} {@attach closesOnEscape(() => onClose())} aria-modal="true" data-layer="sheet" aria-label="New {label.toLowerCase()}">
   <header>
     <button class="back" onclick={onClose}>← Close</button>
     <p class="heading">New {label.toLowerCase()}</p>
