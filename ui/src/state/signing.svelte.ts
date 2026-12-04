@@ -143,8 +143,10 @@ export class SigningState {
     try {
       const key = await signingGenerate(path, program, passphrase);
       await this.refreshKeys();
-      if (level === 'app' && scopes.effective) {
-        await signingSetApp(path, { ...scopes.effective, key: key.id });
+      // The app level as it is, with the new key: this repository's own overrides are not
+      // what every other one inherits.
+      if (level === 'app') {
+        await signingSetApp(path, { ...scopes.global, key: key.id });
       } else {
         await signingSetRepo(path, { ...(scopes.local ?? emptyOverrides()), key: key.id });
       }

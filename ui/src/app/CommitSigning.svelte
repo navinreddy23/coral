@@ -185,7 +185,7 @@
             />
             <button
               class="generate"
-              disabled={signing.busy}
+              disabled={signing.busy || signing.scopes === null}
               onclick={() => {
                 void signing.generate(draft?.program ?? '', passphrase);
                 passphrase = '';

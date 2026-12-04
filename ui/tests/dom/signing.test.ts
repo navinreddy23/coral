@@ -269,6 +269,43 @@ describe('the commit signing pane', () => {
     });
   });
 
+  it('sets a key generated for every repository on the app level as it is, not this one', async () => {
+    // Started from what this repository does, it copied this repository's own overrides into
+    // the settings every other repository inherits.
+    const here = { format: 'openpgp' as const, program: '', key: WORK, signCommits: true, signTags: false };
+    invoke.mockImplementation(async (command: string) => {
+      if (command === 'signing_keys') return KEYS;
+      if (command === 'signing_generate') return { id: OLD, label: 'New', expires: null, expired: false };
+      return scopes({ effective: here, local: { format: null, program: null, key: WORK, signCommits: true, signTags: null } });
+    });
+    const { container, signing } = pane({
+      effective: here,
+      local: { format: null, program: null, key: WORK, signCommits: true, signTags: null },
+    });
+    signing.level = 'app';
+    await waitFor(() => field(container, '#pass'));
+
+    await fireEvent.click(field(container, 'button.generate'));
+
+    await waitFor(() => {
+      if (!invoke.mock.calls.some(([cmd]) => cmd === 'signing_set_app')) throw new Error('not set');
+    });
+    const set = invoke.mock.calls.find(([cmd]) => cmd === 'signing_set_app')?.[1] as { config: unknown };
+    expect(set.config).toEqual({ ...scopes().global, key: OLD });
+  });
+
+  it('offers no key generation before the settings are read', async () => {
+    const { container, signing } = pane();
+    await waitFor(() => field(container, '#pass'));
+
+    signing.scopes = null;
+
+    await waitFor(() => {
+      const button = container.querySelector<HTMLButtonElement>('button.generate');
+      if (button !== null && !button.disabled) throw new Error('Generate is still offered');
+    });
+  });
+
   it('offers key generation only where it makes sense', async () => {
     const { container } = pane();
     await waitFor(() => field(container, '#pass'));
