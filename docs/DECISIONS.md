@@ -66,7 +66,10 @@ failure downstream.
 
 **One filesystem watcher process-wide, not one per repository.** This machine's
 `fs.inotify.max_user_instances` is 128, which a per-tab watcher would exhaust with enough open
-repositories. `max_user_watches` is 524288, which is ample for the kernel tree.
+repositories. `max_user_watches` is 524288, which is ample for the kernel tree. A watch that
+is replaced ends then, not at its repository's next event: until 2.0.1 each tab switch left the
+old one alive while its repository stayed quiet, instance and watches with it, and a few
+switches over a tree with a build directory took the whole budget from every other program.
 
 ## Interface
 
