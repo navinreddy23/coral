@@ -521,12 +521,16 @@ impl Action {
     /// False for the bisect steps, whose state is git's own log rather than refs alone:
     /// undoing one by putting the refs back would leave `BISECT_LOG` saying otherwise, and the
     /// way back from a bisection is ending it. False for a background fetch too, which nobody
-    /// asked for and so nobody would think to undo.
+    /// asked for and so nobody would think to undo. False for a push: what it changed is on
+    /// the remote, and putting back the remote-tracking ref said "undid push" while the remote
+    /// kept every commit.
     const fn journaled(&self) -> bool {
         !matches!(
             self,
             Self::BisectMark { .. }
                 | Self::BisectReset
+                | Self::Push { .. }
+                | Self::ForcePush { .. }
                 | Self::Fetch {
                     background: true,
                     ..

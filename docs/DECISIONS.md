@@ -603,6 +603,16 @@ index; everything else still refuses.
 The field defaults to the old behaviour, so a journal written before this loads and behaves
 exactly as it did.
 
+## A push is not something undo offers
+
+A push was journalled like any other action, and the only ref it moves here is the
+remote-tracking one. Undo put that back and said "undid push" — or "undid force push main" —
+while the remote kept every commit, and the graph showed them unpushed until the next fetch
+said otherwise. Undo moves refs on this machine; what a push changed is on somebody else's.
+So neither a push nor a forced one is journalled, as the command line never journalled one,
+and Undo after one names the step before it, which it can take back. A fetch the user asked for stays journalled: undoing it puts back what
+this machine knew, which is all the fetch changed.
+
 ## A network operation is stopped by dropping it, not by asking it to stop
 
 git's protocol has no polite way out, and there is nothing to poll while a connection hangs —
