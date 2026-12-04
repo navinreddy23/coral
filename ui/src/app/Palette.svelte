@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { modal } from './modal';
+  import { closesOnEscape, modal } from './modal';
   import { handBackFocus } from './handback.svelte';
   import { rankCommand } from './palette';
 
@@ -73,7 +73,7 @@
   <!-- Stops a click inside the panel reaching the scrim and closing it. -->
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_interactive_supports_focus -->
-  <div class="panel" role="dialog" {@attach modal} aria-modal="true" data-layer="palette" aria-label="Command palette" onclick={(e) => e.stopPropagation()}>
+  <div class="panel" role="dialog" {@attach modal} {@attach closesOnEscape(onClose)} aria-modal="true" data-layer="palette" aria-label="Command palette" onclick={(e) => e.stopPropagation()}>
     <input
       bind:this={input}
       bind:value={query}

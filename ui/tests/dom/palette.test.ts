@@ -83,6 +83,18 @@ describe('the command palette', () => {
     row.remove();
   });
 
+  it('closes on Escape from a row, without running anything', async () => {
+    const ran: string[] = [];
+    const onClose = vi.fn();
+    const { container } = render(Palette, { props: { commands: commands(ran), onClose } });
+    const row = container.querySelector('li button, .row') as HTMLElement;
+    row.focus();
+
+    await fireEvent.keyDown(row, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(ran).toEqual([]);
+  });
+
   it('closes on Escape without running anything', async () => {
     const ran: string[] = [];
     let closed = false;

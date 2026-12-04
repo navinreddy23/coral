@@ -433,8 +433,9 @@ desktop has already read them for the session Coral was started in.
 `Ctrl/Cmd+P` opens the palette with every action, fuzzy search and recent items. The shortcuts
 follow the GitKraken cheat sheet and live in one table, `ui/src/state/shortcuts.ts`, which the
 help sheet (`Ctrl+/`) and the toolbar's tooltips both read; the help sheet is the list.
-Escape closes whatever is on top, and only that: a menu or sheet first, then a file open over
-the graph, then a new tab's start page. The palette opens over a sheet such as Preferences; the
+Escape closes whatever is on top, and only that, wherever the focus is in it: a menu, a picker
+or a name being edited before the sheet it is in, a sheet first, then a file open over the
+graph, then a new tab's start page. The palette opens over a sheet such as Preferences; the
 help sheet and Preferences open over no other dialog, and `Ctrl+/` closes the help sheet again.
 Whatever closes hands the focus back to where it was.
 

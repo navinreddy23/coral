@@ -33,6 +33,17 @@ function picker(items: TodoItem[]) {
 const three = () => [item('aaa', 'commit a'), item('bbb', 'commit b'), item('ccc', 'commit c')];
 
 describe('the interactive rebase picker', () => {
+  it('closes on Escape, with nothing started', async () => {
+    const { rebase } = picker(three());
+    const close = vi.spyOn(rebase, 'close');
+    const start = vi.spyOn(rebase, 'start');
+
+    await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+
+    expect(close).toHaveBeenCalledOnce();
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it('lists the range oldest first, one row per commit', () => {
     const { container } = picker(three());
     const rows = [...container.querySelectorAll('li')];

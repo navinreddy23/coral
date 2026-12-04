@@ -201,7 +201,9 @@
   }
 </script>
 
-<svelte:window onkeydown={onKey} />
+<!-- Ahead of everything else on the page: a menu is not on the dialog stack, and a sheet it
+     opened over heard Escape first and closed with it. -->
+<svelte:window onkeydowncapture={onKey} />
 
 <!--
   The backdrop takes every pointer event, so one click anywhere dismisses the menu and cannot

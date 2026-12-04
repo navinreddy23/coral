@@ -108,6 +108,8 @@
   }
 
   function commitRename(id: string, to: string) {
+    // Once: the field's blur as it goes, after Enter or Escape, is not another answer.
+    if (editing !== id) return;
     editing = null;
     if (to.trim() !== '') void profiles.rename(id, to);
   }
@@ -141,7 +143,11 @@
             onblur={(e) => commitRename(profile.id, e.currentTarget.value)}
             onkeydown={(e) => {
               if (e.key === 'Enter') commitRename(profile.id, e.currentTarget.value);
-              if (e.key === 'Escape') editing = null;
+              if (e.key === 'Escape') {
+                // Taken, so Preferences around it does not close on the same key.
+                e.preventDefault();
+                editing = null;
+              }
             }}
           />
         {:else}
