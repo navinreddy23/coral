@@ -44,7 +44,12 @@ fn amend(repo: &TestRepo, contents: &str) {
 }
 
 async fn plan(repo: &TestRepo) -> ForcePlan {
-    let (runner, loc) = open(repo).await;
+    plan_at(repo.path()).await
+}
+
+async fn plan_at(path: &Path) -> ForcePlan {
+    let runner = GitRunner::discover().await.unwrap();
+    let loc = RepoLocation::discover(&runner, path).await.unwrap();
     loc.force_plan(&runner, None, None)
         .await
         .unwrap()
@@ -86,6 +91,46 @@ async fn a_branch_rebased_onto_a_moved_main_replaces_only_its_own_commits() {
     repo.git(["rebase", "--quiet", "main"]);
 
     assert_eq!(plan(&repo).await.replaces, Replaces::OwnOnly { commits: 2 });
+}
+
+/// A clone of `origin` by this person, with one commit of its own pushed on `main`.
+fn a_clone_that_pushed_on_main(origin: &Path) -> Teammate {
+    let clone = same_person_elsewhere(origin);
+    clone.write("c.txt", "c\n");
+    clone.git(&["add", "c.txt"]);
+    clone.git(&["commit", "--quiet", "-m", "c"]);
+    clone.git(&["push", "--quiet", "origin", "main"]);
+    clone
+}
+
+#[tokio::test]
+async fn an_amend_on_a_branch_that_came_with_the_clone_replaces_only_its_own_commit() {
+    let (_repo, _home, origin) = with_origin();
+    // A clone writes its remote-tracking refs with no reflog, so the oldest entry, the push,
+    // starts from the cloned commit rather than from nothing.
+    let clone = a_clone_that_pushed_on_main(&origin);
+    clone.write("c.txt", "c, as reviewed\n");
+    clone.git(&["commit", "--quiet", "--all", "--amend", "--no-edit"]);
+
+    assert_eq!(
+        plan_at(&clone.path()).await.replaces,
+        Replaces::OwnOnly { commits: 1 }
+    );
+}
+
+#[tokio::test]
+async fn a_commit_that_came_with_the_clone_is_not_judged_own() {
+    let (repo, _home, origin) = with_origin();
+    let repo = repo.write("f.txt", "two\n").commit("second");
+    repo.git(["push", "--quiet", "origin", "main"]);
+    // Under this clone's own email, so only what the ref held before its first entry can tell.
+    let clone = a_clone_that_pushed_on_main(&origin);
+    clone.git(&["reset", "--quiet", "--hard", "HEAD~2"]);
+    clone.write("d.txt", "afresh\n");
+    clone.git(&["add", "d.txt"]);
+    clone.git(&["commit", "--quiet", "-m", "afresh"]);
+
+    assert_eq!(plan_at(&clone.path()).await.replaces, Replaces::Unproven);
 }
 
 #[tokio::test]

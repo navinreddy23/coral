@@ -449,8 +449,10 @@ pins one fails without it:
 1. The history is not shallow and the count is between 1 and 1000.
 2. The tracking ref's reflog last took `X`, every replaced commit is reachable from a value it
    took by `update by push`, and none from a value it took any other way (a fetch, the clone).
-3. The reflog reaches the ref's creation: `<ref>@{N}` does not resolve. An expired or deleted
-   oldest entry would otherwise hide the fetch that brought a commit in.
+3. What the ref held before its oldest entry, `<ref>@{N}`, counts as taken some other way. A
+   clone writes its remote-tracking refs with no reflog, and an expired or deleted oldest
+   entry would otherwise hide the fetch that brought a commit in. Requiring the reflog to
+   reach the ref's creation instead never let Force lead on a branch that came with the clone.
 4. Every replaced commit's author and committer email is `user.email`. A remote-tracking ref
    pruned and pushed again has a reflog that knows only the push.
 

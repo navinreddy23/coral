@@ -62,6 +62,14 @@ struct Logged {
     by_push: bool,
 }
 
+// A remote-tracking ref's reflog, newest first, and what the ref held before its oldest entry.
+struct Reflog {
+    entries: Vec<Logged>,
+    // `None` when the oldest entry made the ref. A clone writes its remote-tracking refs with
+    // no entry at all, and an expiry takes the oldest entries first.
+    before: Option<String>,
+}
+
 impl RepoLocation {
     /// Reads a forced push of `branch` to `remote` and judges what it would replace.
     ///
@@ -195,11 +203,13 @@ impl RepoLocation {
         if count == 0 || count > JUDGED {
             return Ok(Replaces::Unproven);
         }
+        let Some(log) = self.tracking_reflog(runner, tracking).await? else {
+            return Ok(Replaces::Unproven);
+        };
         let proven = self.all_by_this_identity(runner, expect, tip).await?
             && self
-                .pushed_from_here_only(runner, tracking, expect, &removed, count)
-                .await?
-            && self.reflog_whole(runner, tracking).await?;
+                .pushed_from_here_only(runner, &log, expect, &removed, count)
+                .await?;
         Ok(if proven {
             Replaces::OwnOnly { commits: count }
         } else {
@@ -237,27 +247,30 @@ impl RepoLocation {
 
     /// The remote-tracking ref last took `expect`, and every commit replaced was reachable
     /// from a value it took by being pushed from here, and from no value it took any other
-    /// way: a fetch, a pull, the clone, a rename.
+    /// way: a fetch, a pull, the clone, a rename, or one older than its reflog.
     async fn pushed_from_here_only(
         &self,
         runner: &GitRunner,
-        tracking: &str,
+        log: &Reflog,
         expect: &str,
         removed: &[String],
         count: u32,
     ) -> Result<bool, CoralError> {
-        let log = self.reflog_of(runner, tracking).await?;
-        if log.first().map(|l| l.oid.as_str()) != Some(expect) {
+        if log.entries.first().map(|l| l.oid.as_str()) != Some(expect) {
             return Ok(false);
         }
         let not = |by_push: bool| {
-            log.iter()
+            log.entries
+                .iter()
                 .filter(|l| l.by_push == by_push)
                 .map(|l| format!("^{}", l.oid))
                 .collect::<Vec<_>>()
         };
         let pushed = not(true);
-        let fetched = not(false);
+        let mut fetched = not(false);
+        // What the ref held before its oldest entry came some way the reflog no longer says:
+        // the clone, or a fetch since expired.
+        fetched.extend(log.before.iter().map(|b| format!("^{b}")));
         let beyond_pushes = self.counted(runner, &[removed, &pushed].concat()).await?;
         if beyond_pushes != 0 {
             return Ok(false);
@@ -266,27 +279,34 @@ impl RepoLocation {
             || self.counted(runner, &[removed, &fetched].concat()).await? == count)
     }
 
-    /// The reflog reaches back to the ref's creation, so no fetch that brought a commit in
-    /// has expired out of it. `<ref>@{N}` is the value before the oldest of N entries, which
-    /// git refuses to name when there was none.
-    async fn reflog_whole(&self, runner: &GitRunner, tracking: &str) -> Result<bool, CoralError> {
-        let log = self.reflog_of(runner, tracking).await?;
-        let Some(oldest) = log.last() else {
-            return Ok(false);
+    // `None` when there is no reflog or it cannot be read whole. `<ref>@{N}` is the value
+    // before the oldest of N entries, which git refuses to name when the oldest entry made the
+    // ref.
+    async fn tracking_reflog(
+        &self,
+        runner: &GitRunner,
+        tracking: &str,
+    ) -> Result<Option<Reflog>, CoralError> {
+        let entries = self.reflog_entries(runner, tracking).await?;
+        let Some(oldest) = entries.last() else {
+            return Ok(None);
         };
-        let n = log.len();
-        // Both, because `log -g` skips an entry whose commit is gone and a background gc can
-        // expire entries between the two reads: the count has to be the reflog's own.
+        let n = entries.len();
+        // `log -g` skips an entry whose commit is gone and a background gc can expire entries
+        // between the reads, so the count is checked against the reflog's own.
         let at_oldest = self
             .resolved(runner, &format!("{tracking}@{{{}}}", n - 1))
             .await?;
+        if at_oldest.as_deref() != Some(oldest.oid.as_str()) {
+            return Ok(None);
+        }
         let before = self
             .resolved(runner, &format!("{tracking}@{{{n}}}"))
             .await?;
-        Ok(at_oldest.as_deref() == Some(oldest.oid.as_str()) && before.is_none())
+        Ok(Some(Reflog { entries, before }))
     }
 
-    async fn reflog_of(
+    async fn reflog_entries(
         &self,
         runner: &GitRunner,
         tracking: &str,
