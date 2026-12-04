@@ -610,8 +610,18 @@ remote-tracking one. Undo put that back and said "undid push" — or "undid forc
 while the remote kept every commit, and the graph showed them unpushed until the next fetch
 said otherwise. Undo moves refs on this machine; what a push changed is on somebody else's.
 So neither a push nor a forced one is journalled, as the command line never journalled one,
-and Undo after one names the step before it, which it can take back. A fetch the user asked for stays journalled: undoing it puts back what
-this machine knew, which is all the fetch changed.
+and Undo after one names the step before it, which it can take back. A fetch the user asked
+for stays journalled: undoing it puts back what this machine knew, which is all the fetch
+changed.
+
+## Undo never moves the stash
+
+The stash list is the reflog of `refs/stash`. Undo put that ref back where a stash had found
+it — nowhere — and `update-ref -d` deleted the reflog, so undoing a stash, or a pull whose
+autostash git had left behind on a conflict, lost every stashed change at once. Snapshots
+therefore leave `refs/stash` out, as they leave out symbolic refs, and a step read from an
+older journal is read without it. A stash on its own records nothing: it is taken back by
+popping it, and Undo after one names the step before it.
 
 ## A network operation is stopped by dropping it, not by asking it to stop
 

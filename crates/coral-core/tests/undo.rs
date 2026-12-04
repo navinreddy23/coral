@@ -1887,3 +1887,29 @@ async fn the_first_commit_can_be_undone_and_its_files_stay_staged() {
     assert_eq!(repo.git(["log", "--format=%s"]), "first");
     assert_eq!(repo.git(["status", "--porcelain"]), "");
 }
+
+/// A journal written before the stash was left out of snapshots still names `refs/stash` in
+/// a pull's entry, where git's autostash left it. Undoing the pull takes the branch back and
+/// leaves the stash, which holds work that is nowhere else.
+#[tokio::test]
+async fn an_older_entry_that_names_the_stash_leaves_the_stash_alone() {
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let base = repo.git(["rev-parse", "HEAD"]);
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    let repo = repo.write("a.txt", "2\n").commit("pulled");
+    std::fs::write(repo.path().join("b.txt"), "kept aside\n").unwrap();
+    repo.git(["stash", "push", "--include-untracked"]);
+    let mut after = loc.snapshot_refs(&runner).await.unwrap();
+    after.refs.insert(
+        "refs/stash".to_owned(),
+        repo.git(["rev-parse", "refs/stash"]),
+    );
+    loc.journal_change("pull", before, after, Restore::Worktree)
+        .unwrap();
+
+    loc.undo_step(&runner, true).await.expect("undo applies");
+
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), base);
+    assert_eq!(repo.git(["stash", "list"]).lines().count(), 1);
+}

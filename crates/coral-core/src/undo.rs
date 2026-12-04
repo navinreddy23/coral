@@ -76,6 +76,8 @@ impl RefSnapshot {
     }
 }
 
+const STASH: &str = "refs/stash";
+
 /// The first ref the step would move that is no longer where the journal left it.
 ///
 /// A ref that moved outside Coral — a commit in a terminal, another client — makes the whole
@@ -417,7 +419,9 @@ impl RepoLocation {
             };
             // `refs/remotes/origin/HEAD` names `origin/main` and moves whenever it does. Kept,
             // it was put back too, through to `origin/main`, and the undo failed on the lock.
-            if !symref.is_empty() {
+            // The stash list is the reflog of `refs/stash`: putting that ref back deleted the
+            // whole list with it, so a stash is taken back by popping it, never by Undo.
+            if !symref.is_empty() || name == STASH {
                 continue;
             }
             refs.insert(name.to_owned(), oid.to_owned());
@@ -1046,10 +1050,11 @@ impl RepoLocation {
         // about the step being taken, and the user is looking at an Undo button, not at git.
         let now = self.snapshot_refs(runner).await?;
         let (from, target) = without_refetched(&now, from, target);
-        // A symbolic ref follows its target, and snapshots leave them out; journals written
-        // before that still carry them, read through, and they were taken for refs that moved.
-        let symbolic = self.symbolic_refs(runner).await?;
-        let (from, target) = (from.without(&symbolic), target.without(&symbolic));
+        // A symbolic ref follows its target, and snapshots leave them out, as they do the
+        // stash; journals written before that still carry them.
+        let mut left_out = self.symbolic_refs(runner).await?;
+        left_out.push(STASH.to_owned());
+        let (from, target) = (from.without(&left_out), target.without(&left_out));
         if let Some(name) = moved_since(&now, &from, &target) {
             return Err(CoralError::Refused {
                 label: verb,

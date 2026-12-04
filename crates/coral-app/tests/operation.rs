@@ -290,3 +290,35 @@ async fn undoing_a_working_tree_leaves_its_branch_while_the_tree_has_it_checked_
         "with the tree gone, undo takes the branch"
     );
 }
+
+/// The stash list is the reflog of `refs/stash`, and Undo put that ref back where it was
+/// before the stash: nowhere. `update-ref -d` took the whole list with it, and the work stashed
+/// a moment ago was left to `git fsck`.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_after_a_stash_keeps_the_stash() {
+    let repo = TestRepo::new().write("f.txt", "one\n").commit("base");
+    std::fs::write(repo.path().join("f.txt"), "being written\n").unwrap();
+    std::fs::write(repo.path().join("new.txt"), "not yet added\n").unwrap();
+    let path = repo.path().display().to_string();
+
+    app::actions::run_action(
+        &path,
+        app::actions::Action::StashPush {
+            message: None,
+            paths: None,
+            staged: false,
+        },
+    )
+    .await
+    .expect("the stash applies");
+    let runner = GitRunner::discover().await.unwrap();
+    let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+    assert!(
+        Journal::load(&loc).entries.is_empty(),
+        "a stash is popped to take it back, not offered to Undo"
+    );
+    let _ = app::actions::run_action(&path, app::actions::Action::Undo).await;
+
+    let list = repo.git(["stash", "list"]);
+    assert_eq!(list.lines().count(), 1, "{list}");
+}
