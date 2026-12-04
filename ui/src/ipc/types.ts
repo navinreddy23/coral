@@ -587,7 +587,7 @@ pushUrl: string, };
 /**
  * Whose commits a force would take off the remote.
  */
-export type Replaces = { "kind": "ownOnly", commits: number, } | { "kind": "unproven" };
+export type Replaces = { "kind": "ownOnly", commits: number, } | { "kind": "nothing" } | { "kind": "unproven" };
 
 /**
  * What changed since the last notification. Never "nothing": an empty set is not emitted.

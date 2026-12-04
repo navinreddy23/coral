@@ -35,6 +35,11 @@ describe('forceOffered', () => {
     ).toBe(false);
   });
 
+  it('is not offered when the remote, as last fetched, has nothing the branch lacks', () => {
+    // Refused all the same, so the remote has moved past what was read: the lease is stale.
+    expect(forceOffered(BEHIND, plan({ kind: 'nothing' }))).toBe(false);
+  });
+
   it('is not offered when the refused destination is not the branch the plan would force', () => {
     // push.default=upstream sent feature to main: forcing feature would answer another refusal.
     const elsewhere = 'refs/heads/feature -> refs/heads/main [rejected] (non-fast-forward)';
@@ -96,6 +101,12 @@ describe('forceQuestion', () => {
 
   it('warns that commits on the remote are lost when it cannot say whose they are', () => {
     expect(forceQuestion(UNPROVEN).detail).toContain('lost to anyone who has not already fetched');
+  });
+
+  it('loses nothing, when the remote has nothing the branch does not', () => {
+    const { detail } = forceQuestion(plan({ kind: 'nothing' }));
+    expect(detail).not.toContain('lost');
+    expect(detail).toContain('nothing this branch does not');
   });
 
   it('says a branch the remote does not have is created only while it still does not', () => {

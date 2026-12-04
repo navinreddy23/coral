@@ -452,13 +452,16 @@ named with forty hex digits. A fetch in between makes
 it "stale info", and the branch having moved here is refused before git is asked. Not
 `--force-if-includes`: with an explicit expectation git ignores it (git-push(1)). The cost is
 that an object id cannot carry `--set-upstream`, so a force leaves the upstream as it was.
+A mirror is refused outright: git pushes one whole.
 
 The same-name destination is only sure where git's own push would have gone there. After a
 refusal, git's rejected line `refs/heads/<b> -> refs/heads/<b>` says so. Force from the push
-menu has no such line, so it is planned only when `<b>@{push}` is `refs/remotes/<remote>/<b>`:
-a `remote.<name>.push` mapping to `me/*`, or a branch following another name, had it replace
-a teammate's branch of this one's name. Nothing is planned where git cannot resolve `@{push}`,
-which includes a branch never fetched from its remote.
+menu has no such line, so it is planned only when `<b>@{push}` is `refs/remotes/<remote>/<b>`
+and git's push remote for the branch (`%(push:remotename)`) is that remote: a
+`remote.<name>.push` mapping to `me/*`, or a branch following another name, had it replace a
+teammate's branch of this one's name, and a fork whose fetch writes under `origin/` makes
+`@{push}` name origin's ref for a push that goes to the fork. Nothing is planned where git
+cannot resolve `@{push}`, which includes a branch never fetched from its remote.
 
 Whether Force leads the refusal is a separate question, asked so that a branch rebased after
 it was pushed is not answered with a pull, which brings the old commits back beside their
@@ -467,7 +470,9 @@ replacements. It leads only when every commit it would replace (`X ^tip`, withou
 checks, each the only one that catches some case, and every test in `tests/lease.rs` that
 pins one fails without it:
 
-1. The history is not shallow and the count is between 1 and 1000.
+1. The history is not shallow and the count is between 1 and 1000. None at all is a plan of
+   its own, `Nothing`: the remote, as last fetched, has nothing this branch lacks, and a
+   refusal with that plan means the lease is already stale, so Force is not offered.
 2. The tracking ref's reflog last took `X`, every replaced commit is reachable from a value it
    took by `update by push`, and none from a value it took any other way (a fetch, the clone).
 3. What the ref held before its oldest entry, `<ref>@{N}`, counts as taken some other way. A
@@ -475,8 +480,11 @@ pins one fails without it:
    entry would otherwise hide the fetch that brought a commit in. Requiring the reflog to
    reach the ref's creation instead never let Force lead on a branch that came with the clone.
    Entries go from the middle too: `gc` expires those whose commits a forced update left
-   unreachable. git warns "has gap" when each entry does not start where the next newer one
-   ends, and a reflog with a gap is not trusted.
+   unreachable. git warns "has gap" when an entry does not start where the next newer one
+   ends, but only for the step into the entry it is asked for, so every entry is asked for
+   and must be the one `log -g` read; a gap anywhere, or a reflog over 2000 entries, is not
+   trusted. Logs are read with `--no-show-signature`: `log.showSignature` puts a line of its
+   own before each record, which no email matches.
 4. Every replaced commit's author and committer email is `user.email`. A remote-tracking ref
    pruned and pushed again has a reflog that knows only the push.
 

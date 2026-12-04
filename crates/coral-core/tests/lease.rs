@@ -516,3 +516,130 @@ async fn a_lease_that_names_something_other_than_an_object_is_refused() {
     assert!(matches!(refused, CoralError::Refused { .. }), "{refused:?}");
     assert_eq!(at(&origin, "refs/heads/feature"), pushed);
 }
+
+/// git names a gap only when asked for the entry just past it. With three entries left the
+/// oldest pair is whole, and the gap the expiry left is between the two newest.
+#[tokio::test]
+async fn a_reflog_with_a_gap_between_its_newest_entries_is_not_trusted() {
+    let (repo, _home, origin) = pushed_feature();
+    let repo = repo.write("q.txt", "q\n").commit("q");
+    repo.git(["push", "--quiet", "origin", "feature"]);
+    let other = same_person_elsewhere(&origin);
+    other.git(&["checkout", "--quiet", "feature"]);
+    other.write("c.txt", "from the laptop\n");
+    other.git(&["add", "c.txt"]);
+    other.git(&["commit", "--quiet", "-m", "from the laptop"]);
+    other.git(&["push", "--quiet", "origin", "feature"]);
+    repo.git(["fetch", "--quiet", "origin"]);
+    other.write("c.txt", "from the laptop, amended\n");
+    other.git(&["commit", "--quiet", "--all", "--amend", "--no-edit"]);
+    other.git(&["push", "--quiet", "--force", "origin", "feature"]);
+    repo.git(["fetch", "--quiet", "origin"]);
+    repo.git(["reset", "--quiet", "--hard", "origin/feature"]);
+    let repo = repo.write("u.txt", "u\n").commit("u");
+    repo.git(["push", "--quiet", "origin", "feature"]);
+    repo.git([
+        "reflog",
+        "expire",
+        "--expire-unreachable=now",
+        "--expire=never",
+        "refs/remotes/origin/feature",
+    ]);
+    let left = repo.git([
+        "reflog",
+        "show",
+        "--format=%gs",
+        "refs/remotes/origin/feature",
+    ]);
+    assert_eq!(left.lines().count(), 3, "{left}");
+    repo.git(["rebase", "--quiet", "--onto", "HEAD~2", "HEAD~1", "feature"]);
+    amend(&repo, "b, as reviewed\n");
+
+    assert_eq!(plan(&repo).await.replaces, Replaces::Unproven);
+}
+
+/// `log.showSignature` puts a line about each commit's signature into a `--format` log, which
+/// no email matches.
+#[tokio::test]
+async fn an_amend_of_signed_commits_is_judged_with_signatures_shown() {
+    let keys = tempfile::tempdir().unwrap();
+    let key = keys.path().join("key");
+    let made = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
+        .arg(&key)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let (repo, _home, _origin) = with_origin();
+    repo.git(["config", "gpg.format", "ssh"]);
+    repo.git(["config", "gpg.ssh.program", "ssh-keygen"]);
+    repo.git(["config", "user.signingkey", key.to_str().unwrap()]);
+    repo.git(["config", "commit.gpgSign", "true"]);
+    repo.git(["checkout", "--quiet", "-b", "feature"]);
+    let repo = repo.write("b.txt", "b\n").commit("b");
+    repo.git(["push", "--quiet", "--set-upstream", "origin", "feature"]);
+    amend(&repo, "b, as reviewed\n");
+    repo.git(["config", "log.showSignature", "true"]);
+
+    assert_eq!(plan(&repo).await.replaces, Replaces::OwnOnly { commits: 1 });
+}
+
+/// `remote.pushDefault` sends the branch to a fork whose fetch writes under `origin/`, so
+/// `@{push}` names `origin/feature` though git's push goes to the fork.
+#[tokio::test]
+async fn a_branch_git_pushes_to_another_remote_is_not_planned() {
+    let (repo, home, _origin) = pushed_feature();
+    let fork = home.path().join("fork.git");
+    repo.git(["init", "--quiet", "--bare", fork.to_str().unwrap()]);
+    repo.git(["remote", "add", "fork", fork.to_str().unwrap()]);
+    repo.git([
+        "config",
+        "remote.fork.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+    repo.git(["config", "remote.pushDefault", "fork"]);
+    amend(&repo, "b, as reviewed\n");
+    assert_eq!(
+        repo.git(["rev-parse", "--symbolic-full-name", "feature@{push}"]),
+        "refs/remotes/origin/feature"
+    );
+    let (runner, loc) = open(&repo).await;
+
+    assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_branch_only_ahead_of_the_remote_replaces_nothing() {
+    let (repo, _home, _origin) = pushed_feature();
+    let repo = repo.write("c.txt", "c\n").commit("c");
+
+    assert_eq!(plan(&repo).await.replaces, Replaces::Nothing);
+}
+
+/// The source is sent as `<id>^{commit}`, which is no name anybody reading the result knows.
+#[tokio::test]
+async fn a_forced_push_reports_the_branch_it_sent() {
+    let (repo, _home, _origin) = pushed_feature();
+    amend(&repo, "b, as reviewed\n");
+    let plan = plan(&repo).await;
+
+    let results = force(&repo, &plan).await.unwrap();
+
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0].local, "refs/heads/feature");
+}
+
+/// git will not push one ref to a mirror, and its own words for that are a fatal error.
+#[tokio::test]
+async fn a_mirror_is_not_forced_one_branch() {
+    let (repo, _home, origin) = pushed_feature();
+    let pushed = at(&origin, "refs/heads/feature");
+    amend(&repo, "b, as reviewed\n");
+    let plan = plan(&repo).await;
+    repo.git(["config", "remote.origin.mirror", "true"]);
+
+    let refused = force(&repo, &plan).await.unwrap_err();
+
+    assert!(matches!(refused, CoralError::Refused { .. }), "{refused:?}");
+    assert_eq!(at(&origin, "refs/heads/feature"), pushed);
+}

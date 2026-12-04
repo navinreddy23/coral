@@ -12,10 +12,13 @@ export const MERGE_KEPT =
  *
  * Only git's exact line for it. "fetch first" means the remote has commits this clone has
  * never seen, which a lease read here cannot meet; a refusal at another destination is a push
- * git sent somewhere the plan would not.
+ * git sent somewhere the plan would not. A remote that, as last fetched, had nothing the
+ * branch lacks has moved since, or the push would have gone through: that lease is stale too.
  */
 export function forceOffered(message: string, plan: ForcePlan | null): boolean {
-  if (plan === null || plan.lease.expect === null) return false;
+  if (plan === null || plan.lease.expect === null || plan.replaces.kind === 'nothing') {
+    return false;
+  }
   const ref = `refs/heads/${plan.lease.branch}`;
   const line = `${ref} -> ${ref} [rejected] (non-fast-forward)`;
   return message.split('\n').some((l) => l.trim() === line);
@@ -76,8 +79,11 @@ export function forceQuestion(plan: ForcePlan): { title: string; detail: string 
       : plan.replaces.kind === 'ownOnly'
         ? `The remote branch is replaced by this one. It loses ${commits(plan.replaces.commits)} ` +
           'there, all pushed from here, by you, and replaced since.'
-        : 'The remote branch is replaced by this one. Commits on it that are not here are lost ' +
-          'to anyone who has not already fetched them.';
+        : plan.replaces.kind === 'nothing'
+          ? `As Coral last fetched it, the remote's ${branch} has nothing this branch does not, so ` +
+            'a plain push would do as well.'
+          : 'The remote branch is replaced by this one. Commits on it that are not here are lost ' +
+            'to anyone who has not already fetched them.';
   return {
     title: `Force push ${branch} to ${remote}?`,
     detail:

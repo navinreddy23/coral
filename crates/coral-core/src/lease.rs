@@ -9,7 +9,7 @@
 //! See docs/DECISIONS.md, "A forced push stands on what was read".
 
 use crate::blame::is_whole_id;
-use crate::config::{AppConfig, Scope};
+use crate::config::{AppConfig, Scope, truthy};
 use crate::error::CoralError;
 use crate::process::{GitCommand, GitRunner};
 use crate::remote::{Progress, PushResult};
@@ -18,6 +18,10 @@ use crate::repo::RepoLocation;
 // The most commits a force may be judged to replace. Beyond this it is not judged at all,
 // so a branch reset onto something unrelated does not walk a whole history to say so.
 const JUDGED: u32 = 1000;
+
+// The longest reflog read whole, and how many of its entries are named to git at once.
+const LOGGED: usize = 2000;
+const NAMED_AT_ONCE: usize = 200;
 
 /// Where a forced push goes and what it stands on.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -43,6 +47,8 @@ pub enum Replaces {
     /// Only commits this clone pushed itself, under this identity, all since replaced here: a
     /// branch rebased, amended or reset after it was pushed.
     OwnOnly { commits: u32 },
+    /// The remote had nothing this branch does not, as it was last read here.
+    Nothing,
     /// Not shown to be only those. Says nothing either way.
     Unproven,
 }
@@ -133,7 +139,9 @@ impl RepoLocation {
             },
             (None, Some(_)) => None,
             (None, None) => match self.first_push_target(runner).await? {
-                Some((r, b)) if self.pushes_to(runner, &b).await? == Some(tracking(&r, &b)) => {
+                Some((r, b))
+                    if self.pushes_to(runner, &b).await? == Some((r.clone(), tracking(&r, &b))) =>
+                {
                     Some((r, b))
                 }
                 _ => None,
@@ -141,13 +149,15 @@ impl RepoLocation {
         })
     }
 
-    // The remote-tracking ref of where git's own push of `branch` goes, after `push.default`,
-    // `remote.<name>.push` and `pushRemote` have had their say. See gitrevisions(7), @{push}.
+    // Where git's own push of `branch` goes: the remote, after `pushRemote` and
+    // `remote.pushDefault`, and the remote-tracking ref of the branch there, after
+    // `push.default` and `remote.<name>.push`. Both, because a remote's fetch can write under
+    // another's name. See gitrevisions(7), @{push}.
     async fn pushes_to(
         &self,
         runner: &GitRunner,
         branch: &str,
-    ) -> Result<Option<String>, CoralError> {
+    ) -> Result<Option<(String, String)>, CoralError> {
         let out = runner
             .output_allowing(
                 GitCommand::read("rev-parse", self.display_path())
@@ -158,7 +168,26 @@ impl RepoLocation {
             )
             .await?;
         let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        Ok((!name.is_empty()).then_some(name))
+        if name.is_empty() {
+            return Ok(None);
+        }
+        // A pattern to for-each-ref, which also matches as a glob: the exact name is picked out.
+        let local = format!("refs/heads/{branch}");
+        let refs = runner
+            .output(
+                GitCommand::read("for-each-ref", self.display_path())
+                    .args(["for-each-ref", "--format=%(refname)%00%(push:remotename)"])
+                    .arg(&local),
+            )
+            .await?;
+        let remote = String::from_utf8_lossy(&refs.stdout)
+            .lines()
+            .find_map(|line| {
+                let (refname, remote) = line.split_once('\0')?;
+                (refname == local).then(|| remote.to_owned())
+            })
+            .filter(|remote| !remote.is_empty());
+        Ok(remote.map(|remote| (remote, name)))
     }
 
     /// Pushes `lease.tip` over `lease.branch` on `lease.remote`, only while the remote still
@@ -183,6 +212,9 @@ impl RepoLocation {
     {
         self.still_stands(runner, lease).await?;
         let local = format!("refs/heads/{}", lease.branch);
+        // `^{commit}`: git reads a source as a ref name first, and a branch can be named with
+        // forty hex digits.
+        let source = format!("{}^{{commit}}", lease.tip);
         let cmd = GitCommand::network("push", self.display_path())
             .args(["push", "--porcelain", "--progress"])
             .arg(format!(
@@ -190,10 +222,18 @@ impl RepoLocation {
                 lease.expect.as_deref().unwrap_or_default()
             ))
             .arg(&lease.remote)
-            // `^{commit}`: git reads a source as a ref name first, and a branch can be named
-            // with forty hex digits.
-            .arg(format!("{}^{{commit}}:{local}", lease.tip));
-        self.send_push(runner, cmd, on_progress).await
+            .arg(format!("{source}:{local}"));
+        let results = self.send_push(runner, cmd, on_progress).await?;
+        // git reports the source as it was given, which names no branch.
+        Ok(results
+            .into_iter()
+            .map(|mut result| {
+                if result.local == source {
+                    result.local.clone_from(&local);
+                }
+                result
+            })
+            .collect())
     }
 
     async fn still_stands(&self, runner: &GitRunner, lease: &Lease) -> Result<(), CoralError> {
@@ -218,6 +258,18 @@ impl RepoLocation {
         {
             return refused(format!(
                 "{} is no longer a remote of this repository, so there is nothing to force",
+                lease.remote
+            ));
+        }
+        // git pushes every ref to a mirror at once and stops on any one named.
+        let mirror = format!("remote.{}.mirror", lease.remote);
+        if self
+            .config_get(runner, Scope::Effective(AppConfig::default()), &mirror)
+            .await?
+            .is_some_and(|value| truthy(&value))
+        {
+            return refused(format!(
+                "{} is a mirror, which git pushes whole: one branch is not forced to it",
                 lease.remote
             ));
         }
@@ -253,7 +305,10 @@ impl RepoLocation {
         // would count as the same change as one made here and drop out of what is replaced.
         let removed = vec![expect.to_owned(), format!("^{tip}")];
         let count = self.counted(runner, &removed).await?;
-        if count == 0 || count > JUDGED {
+        if count == 0 {
+            return Ok(Replaces::Nothing);
+        }
+        if count > JUDGED {
             return Ok(Replaces::Unproven);
         }
         let Some(log) = self.tracking_reflog(runner, tracking).await? else {
@@ -288,7 +343,8 @@ impl RepoLocation {
         let out = runner
             .output(
                 GitCommand::read("log", self.display_path())
-                    .args(["log", "--format=%ae%x00%ce", expect])
+                    // A signature shown is a line of its own, which no email matches.
+                    .args(["log", "--no-show-signature", "--format=%ae%x00%ce", expect])
                     .arg(format!("^{tip}")),
             )
             .await?;
@@ -332,7 +388,7 @@ impl RepoLocation {
             || self.counted(runner, &[removed, &fetched].concat()).await? == count)
     }
 
-    // `None` when there is no reflog or it cannot be read whole. `<ref>@{N}` is the value
+    // `None` when there is no reflog, or it cannot be read whole. `<ref>@{N}` is the value
     // before the oldest of N entries, which git refuses to name when the oldest entry made the
     // ref.
     async fn tracking_reflog(
@@ -341,33 +397,54 @@ impl RepoLocation {
         tracking: &str,
     ) -> Result<Option<Reflog>, CoralError> {
         let entries = self.reflog_entries(runner, tracking).await?;
-        let Some(oldest) = entries.last() else {
-            return Ok(None);
-        };
-        let n = entries.len();
-        // `log -g` skips an entry whose commit is gone and a background gc can expire entries
-        // between the reads, so the count is checked against the reflog's own.
-        let out = runner
-            .output_allowing(
-                GitCommand::read("rev-parse", self.display_path())
-                    .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
-                    .arg(format!("{tracking}@{{{}}}", n - 1)),
-                &[1, 128],
-            )
-            .await?;
-        if String::from_utf8_lossy(&out.stdout).trim() != oldest.oid {
-            return Ok(None);
-        }
-        // Walking to the oldest entry, git checks that each one starts where the next newer
-        // one ends. An expiry of unreachable entries takes them from the middle after a forced
-        // update, and with them the fetch that brought a commit in.
-        if String::from_utf8_lossy(&out.stderr).contains("has gap after") {
+        if entries.is_empty()
+            || entries.len() > LOGGED
+            || !self.unbroken(runner, tracking, &entries).await?
+        {
             return Ok(None);
         }
         let before = self
-            .resolved(runner, &format!("{tracking}@{{{n}}}"))
+            .resolved(runner, &format!("{tracking}@{{{}}}", entries.len()))
             .await?;
         Ok(Some(Reflog { entries, before }))
+    }
+
+    // Every entry is where git itself puts it, and none starts anywhere but where the one
+    // before it ended. `log -g` skips an entry whose commit is gone, and a background gc can
+    // expire entries between the reads. An expiry of unreachable entries takes them from the
+    // middle after a forced update, and with them the fetch that brought a commit in; git
+    // checks only the step into the entry it is asked for, so every one is asked for.
+    async fn unbroken(
+        &self,
+        runner: &GitRunner,
+        tracking: &str,
+        entries: &[Logged],
+    ) -> Result<bool, CoralError> {
+        for (chunk, logged) in entries.chunks(NAMED_AT_ONCE).enumerate() {
+            let first = chunk * NAMED_AT_ONCE;
+            let out = runner
+                .output_allowing(
+                    // No `--end-of-options`: without `--verify` it is echoed as a line of the
+                    // output, and every name here starts with `refs/remotes/`.
+                    GitCommand::read("rev-parse", self.display_path())
+                        .arg("rev-parse")
+                        .args((first..first + logged.len()).map(|k| format!("{tracking}@{{{k}}}"))),
+                    &[128],
+                )
+                .await?;
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let read: Vec<&str> = stdout.lines().collect();
+            if String::from_utf8_lossy(&out.stderr).contains("has gap after")
+                || read.len() != logged.len()
+                || read
+                    .iter()
+                    .zip(logged)
+                    .any(|(oid, entry)| *oid != entry.oid)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     async fn reflog_entries(
@@ -378,7 +455,8 @@ impl RepoLocation {
         let out = runner
             .output_allowing(
                 GitCommand::read("log", self.display_path())
-                    .args(["log", "--walk-reflogs", "--format=%H%x00%gs"])
+                    .args(["log", "--no-show-signature", "--walk-reflogs"])
+                    .arg("--format=%H%x00%gs")
                     .arg(tracking)
                     .arg("--"),
                 &[128],
