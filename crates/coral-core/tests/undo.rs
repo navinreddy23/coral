@@ -2109,3 +2109,349 @@ async fn a_deleted_branch_comes_back_beside_a_stash_that_stopped_on_a_conflict()
     assert_eq!(repo.git(["rev-parse", "doomed"]), doomed);
     assert_eq!(repo.git(["status", "--porcelain"]), conflicted);
 }
+
+/// Commits `files` as the commit box does, journaled as it journals one.
+async fn journaled_commit(
+    repo: &TestRepo,
+    loc: &RepoLocation,
+    runner: &GitRunner,
+    files: &[(&str, &str)],
+) {
+    for (path, text) in files {
+        std::fs::write(repo.path().join(path), text).unwrap();
+        repo.git(["add", path]);
+    }
+    let before = loc.snapshot_refs(runner).await.unwrap();
+    loc.commit(
+        runner,
+        &CommitOpts {
+            message: "the commit".to_owned(),
+            ..CommitOpts::default()
+        },
+    )
+    .await
+    .unwrap();
+    let after = loc.snapshot_refs(runner).await.unwrap();
+    loc.journal_change("commit", before, after, Restore::KeepChanges)
+        .unwrap();
+}
+
+fn read(repo: &TestRepo, path: &str) -> String {
+    std::fs::read_to_string(repo.path().join(path)).unwrap_or_default()
+}
+
+/// Undoing a commit while a merge was stopped moved the branch, then failed to check it out
+/// over the conflicts: half done, and finishing the merge dropped the commit.
+#[tokio::test]
+async fn nothing_is_undone_while_a_merge_is_under_way() {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    repo.git(["checkout", "-q", "-b", "other"]);
+    let repo = repo.write("a.txt", "theirs\n").commit("theirs");
+    repo.git(["checkout", "-q", "main"]);
+    let repo = repo.write("a.txt", "mine\n").commit("mine");
+    let (runner, loc) = open(&repo).await;
+    journaled_commit(&repo, &loc, &runner, &[("b.txt", "b\n")]).await;
+    let tip = repo.git(["rev-parse", "HEAD"]);
+    let merged = repo.command(["merge", "other"]).output().unwrap();
+    assert!(!merged.status.success(), "the merge stops");
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert_eq!(refused.code(), "refused", "{refused}");
+    assert!(refused.to_string().contains("merge"), "{refused}");
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), tip);
+    assert_eq!(loc.op_state(), OpState::Merge);
+}
+
+/// Undone at an edit stop, the rebase's start put the branch back and left the rebase's
+/// state behind, so git went on with a rebase of a branch that had already been put back.
+#[tokio::test]
+async fn nothing_is_undone_at_a_rebase_stop() {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    repo.git(["checkout", "-q", "-b", "feature"]);
+    let repo = repo.write("f.txt", "feature\n").commit("the feature");
+    repo.git(["checkout", "-q", "main"]);
+    let repo = repo.write("t.txt", "trunk\n").commit("the trunk");
+    repo.git(["checkout", "-q", "feature"]);
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    let started = repo
+        .command(["rebase", "-i", "main"])
+        .env("GIT_SEQUENCE_EDITOR", "sed -i -e s/^pick/edit/")
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("rebase onto main", before, after, Restore::Worktree)
+        .unwrap();
+    let at = repo.git(["rev-parse", "HEAD"]);
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert_eq!(refused.code(), "refused", "{refused}");
+    assert!(refused.to_string().contains("rebase"), "{refused}");
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), at);
+    assert_eq!(loc.op_state(), OpState::Rebase);
+}
+
+/// A branch made here and then checked out in a terminal was deleted from under HEAD by the
+/// undo of its making, which left HEAD naming a branch that did not exist.
+#[tokio::test]
+async fn the_branch_checked_out_since_is_not_undone_from_under_it() {
+    let repo = TestRepo::new().write("a.txt", "one\n").commit("one");
+    let (runner, loc) = open(&repo).await;
+    step(&repo, &loc, &runner, "create branch x", &["branch", "x"]).await;
+    repo.git(["switch", "-q", "x"]);
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert_eq!(refused.code(), "refused", "{refused}");
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]), "refs/heads/x");
+    assert_eq!(
+        repo.git(["rev-parse", "x"]),
+        repo.git(["rev-parse", "main"])
+    );
+}
+
+/// Moving HEAD elsewhere in a terminal does not stand in the way of a step that moves neither
+/// HEAD nor the branch it is on.
+#[tokio::test]
+async fn a_tag_made_before_a_checkout_elsewhere_is_still_undone() {
+    let repo = TestRepo::new().write("a.txt", "one\n").commit("one");
+    repo.git(["branch", "side"]);
+    let (runner, loc) = open(&repo).await;
+    step(&repo, &loc, &runner, "tag v1", &["tag", "v1"]).await;
+    repo.git(["switch", "-q", "side"]);
+
+    loc.undo_step(&runner, true).await.expect("undo applies");
+
+    assert_eq!(repo.git(["tag", "--list", "v1"]), "");
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]), "refs/heads/side");
+}
+
+/// A commit undone with HEAD detached checked out its parent, which took the change out of
+/// the index and the files: the one thing undoing a commit is for is to give it back.
+#[tokio::test]
+async fn undoing_a_commit_on_a_detached_head_gives_the_work_back() {
+    let repo = TestRepo::new()
+        .write("a.txt", "a\n")
+        .write("other.txt", "o\n")
+        .commit("parent");
+    let parent = repo.git(["rev-parse", "HEAD"]);
+    repo.git(["switch", "-q", "--detach"]);
+    let (runner, loc) = open(&repo).await;
+    journaled_commit(&repo, &loc, &runner, &[("a.txt", "mine\n")]).await;
+    std::fs::write(repo.path().join("other.txt"), "o\nwip\n").unwrap();
+
+    loc.undo_step(&runner, true).await.expect("undo applies");
+
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), parent);
+    let symbolic = repo
+        .command(["symbolic-ref", "-q", "HEAD"])
+        .status()
+        .unwrap();
+    assert_eq!(symbolic.code(), Some(1), "HEAD stays detached");
+    assert_eq!(read(&repo, "a.txt"), "mine\n");
+    assert_eq!(repo.git(["diff", "--cached", "--name-only"]), "a.txt");
+    assert_eq!(read(&repo, "other.txt"), "o\nwip\n");
+}
+
+/// A commit redone where its files could not be carried fell back to a soft reset, which left
+/// the change discarded since staged in reverse, for the next commit to take back out.
+#[tokio::test]
+async fn a_commit_that_cannot_be_carried_back_is_not_redone_in_reverse() {
+    let repo = TestRepo::new()
+        .write("a.txt", "a\n")
+        .write("b.txt", "b\n")
+        .commit("parent");
+    let (runner, loc) = open(&repo).await;
+    journaled_commit(
+        &repo,
+        &loc,
+        &runner,
+        &[("a.txt", "A2\n"), ("b.txt", "B2\n")],
+    )
+    .await;
+    loc.undo_step(&runner, true).await.expect("undo applies");
+    repo.git(["restore", "--staged", "--worktree", "a.txt"]);
+    std::fs::write(repo.path().join("b.txt"), "B3\n").unwrap();
+    repo.git(["add", "b.txt"]);
+    let parent = repo.git(["rev-parse", "HEAD"]);
+
+    let refused = loc.undo_step(&runner, false).await.unwrap_err();
+
+    assert_eq!(refused.code(), "refused", "{refused}");
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), parent);
+    assert_eq!(read(&repo, "b.txt"), "B3\n");
+    assert_eq!(repo.git(["diff", "--cached", "--name-only"]), "b.txt");
+}
+
+/// Redoing the first commit had no commit to carry from and fell back to a soft reset: a file
+/// unstaged and deleted since came back staged as deleted.
+#[tokio::test]
+async fn the_first_commit_redone_brings_its_files_back() {
+    let repo = TestRepo::new();
+    let (runner, loc) = open(&repo).await;
+    journaled_commit(&repo, &loc, &runner, &[("a.txt", "a\n"), ("b.txt", "b\n")]).await;
+    let first = repo.git(["rev-parse", "HEAD"]);
+    loc.undo_step(&runner, true).await.expect("undo applies");
+    repo.git(["rm", "-q", "--cached", "b.txt"]);
+    std::fs::remove_file(repo.path().join("b.txt")).unwrap();
+
+    loc.undo_step(&runner, false).await.expect("redo applies");
+
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), first);
+    assert_eq!(read(&repo, "b.txt"), "b\n");
+    assert_eq!(repo.git(["status", "--porcelain"]), "");
+}
+
+/// `foo` renamed to `foo/bar` could not be undone: `foo` was made again while `foo/bar` still
+/// stood where its directory had to go.
+#[tokio::test]
+async fn a_branch_renamed_into_its_own_directory_is_renamed_back() {
+    let repo = TestRepo::new().write("a.txt", "one\n").commit("one");
+    repo.git(["branch", "foo"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "rename foo",
+        &["branch", "-m", "foo", "foo/bar"],
+    )
+    .await;
+
+    loc.undo_step(&runner, true).await.expect("undo applies");
+
+    assert_eq!(
+        repo.git([
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads/foo",
+            "refs/heads/foo/"
+        ]),
+        "refs/heads/foo"
+    );
+}
+
+/// A branch called `tags/v1` beside a tag `v1` is `heads/tags/v1` in git's short form, and
+/// HEAD was put back on that, which git reads as the commit: the undo left HEAD detached.
+#[tokio::test]
+async fn a_branch_whose_short_name_is_ambiguous_keeps_head_on_it() {
+    let repo = TestRepo::new().write("a.txt", "one\n").commit("one");
+    repo.git(["tag", "v1"]);
+    repo.git(["switch", "-q", "-c", "tags/v1"]);
+    let (runner, loc) = open(&repo).await;
+    journaled_commit(&repo, &loc, &runner, &[("a.txt", "two\n")]).await;
+
+    loc.undo_step(&runner, true).await.expect("undo applies");
+
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]), "refs/heads/tags/v1");
+}
+
+/// Redoing a mixed reset rewrites the index, and a staged version of a file that its working
+/// copy has moved on from was in the index alone.
+#[tokio::test]
+async fn a_mixed_reset_is_not_redone_over_a_staged_version_kept_nowhere_else() {
+    let repo = TestRepo::new().write("a.txt", "p\n").commit("p");
+    let parent = repo.git(["rev-parse", "HEAD"]);
+    let repo = repo.write("a.txt", "c\n").commit("c");
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["reset", "-q", "--mixed", &parent]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_reset("reset", before, after, ResetMode::Mixed)
+        .unwrap();
+    loc.undo_step(&runner, true).await.expect("undo applies");
+    std::fs::write(repo.path().join("a.txt"), "staged\n").unwrap();
+    repo.git(["add", "a.txt"]);
+    std::fs::write(repo.path().join("a.txt"), "edited since\n").unwrap();
+    let staged = repo.git(["rev-parse", ":a.txt"]);
+
+    let refused = loc.undo_step(&runner, false).await.unwrap_err();
+
+    assert_eq!(refused.code(), "refused", "{refused}");
+    assert_eq!(repo.git(["rev-parse", ":a.txt"]), staged);
+}
+
+/// A journal edited by hand, or written by a newer version, can say more were undone than it
+/// holds; recording the next step panicked on it.
+#[test]
+fn a_journal_that_claims_more_undone_than_it_holds_still_records() {
+    let mut journal = Journal {
+        entries: vec![entry("one", RefSnapshot::default(), RefSnapshot::default())],
+        undone: 5,
+    };
+    journal.record(entry("two", RefSnapshot::default(), RefSnapshot::default()));
+    assert_eq!(journal.undone, 0);
+    assert_eq!(
+        journal.entries.last().map(|e| e.label.as_str()),
+        Some("two")
+    );
+}
+
+/// A rebase with `--update-refs` stopped in another working tree moves the branches it
+/// lists as it ends, and git's own `branch -f` refuses them meanwhile; undo deleted one.
+#[tokio::test]
+async fn a_branch_another_tree_s_rebase_will_update_is_not_undone() {
+    let repo = TestRepo::new().write("f.txt", "base\n").commit("base");
+    repo.git(["switch", "-q", "-c", "stack"]);
+    let repo = repo.write("s1.txt", "1\n").commit("s1");
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "create branch part1",
+        &["branch", "part1"],
+    )
+    .await;
+    let part1 = repo.git(["rev-parse", "part1"]);
+    let repo = repo.write("s2.txt", "2\n").commit("s2");
+    repo.git(["switch", "-q", "main"]);
+    let repo = repo.write("f.txt", "m\n").commit("m");
+    repo.git(["switch", "-q", "--detach"]);
+    let trees = tempfile::tempdir().unwrap();
+    let other = trees.path().join("other");
+    let other = other.to_str().unwrap();
+    repo.git(["worktree", "add", "-q", other, "stack"]);
+    let stopped = repo
+        .command([
+            "-C",
+            other,
+            "-c",
+            "core.editor=true",
+            "rebase",
+            "--update-refs",
+            "-x",
+            "false",
+            "main",
+        ])
+        .output()
+        .unwrap();
+    assert!(!stopped.status.success(), "the rebase stops at its exec");
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert_eq!(refused.code(), "refused", "{refused}");
+    assert!(refused.to_string().contains("part1"), "{refused}");
+    assert_eq!(repo.git(["rev-parse", "part1"]), part1);
+}
+
+/// Undoing a commit puts HEAD back on its branch; after a switch in a terminal, that took the
+/// user off the branch they had gone to, with the commit's change staged over its files.
+#[tokio::test]
+async fn a_commit_is_not_undone_from_another_branch() {
+    let repo = TestRepo::new().write("a.txt", "one\n").commit("one");
+    repo.git(["branch", "side"]);
+    let (runner, loc) = open(&repo).await;
+    journaled_commit(&repo, &loc, &runner, &[("a.txt", "two\n")]).await;
+    let tip = repo.git(["rev-parse", "main"]);
+    repo.git(["switch", "-q", "side"]);
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert_eq!(refused.code(), "refused", "{refused}");
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]), "refs/heads/side");
+    assert_eq!(repo.git(["rev-parse", "main"]), tip);
+}

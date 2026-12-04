@@ -625,11 +625,15 @@ this means by it: the branch steps back and the change lands in the index, where
 moment earlier. The dirty-worktree guard is skipped for that case alone, because a soft reset
 overwrites nothing and refusing would refuse the one undo that is always safe.
 
-Redo of a commit is soft as well. It used to sync, so that the change would not be counted
-twice, and that refused the redo over any other work in the worktree: the work the undo had just
-left alone. Stepping the branch forward counts nothing twice when the index still holds what the
-undo put there. When the files already hold the commit, as after unstaging its change, the sync
-is hard: that writes no file and leaves the index matching. Every other operation's redo syncs.
+Redo of a commit brings its files with it, as `git checkout` would: the two-way `read-tree`
+below, from the commit the index describes, or from the empty tree for a first commit. A soft
+step forward stood in for it, and a change discarded after the undo came back staged against
+the commit, in reverse, for the next commit to take out again. Where the files cannot be
+carried, because they hold changes of their own, the redo is refused rather than done soft.
+When the files already hold the commit, as after unstaging its change, the sync is hard: that
+writes no file and leaves the index matching. Every other operation's redo syncs, and a mixed
+reset is not redone over a staged version of a file whose working copy has moved on from it,
+which the index alone held.
 
 The sync refused over any change anywhere in the worktree: a merge undone while another file was
 being edited said "commit or stash them first", though it writes none of that file. When other
@@ -642,6 +646,12 @@ index; everything else still refuses.
 
 The field defaults to the old behaviour, so a journal written before this loads and behaves
 exactly as it did.
+
+Nothing is stepped while a merge, rebase, cherry-pick, revert or bisect is under way: the
+operation holds HEAD and the index, and a step under it was half done, or put a branch back
+while git went on rebasing it. Nor once HEAD has moved since the step, in a terminal say, where
+the step would move HEAD or the branch it is on now. A detached HEAD moves as a branch does,
+by a reset that keeps the files the step says to keep.
 
 ## A push is not something undo offers
 

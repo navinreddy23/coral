@@ -199,17 +199,15 @@ impl RepoLocation {
     pub async fn head(&self, runner: &GitRunner) -> Result<Head, CoralError> {
         let dir = self.display_path();
         let symbolic = runner
-            .output(GitCommand::read("symbolic-ref", dir).args([
-                "symbolic-ref",
-                "--quiet",
-                "--short",
-                "HEAD",
-            ]))
+            .output(GitCommand::read("symbolic-ref", dir).args(["symbolic-ref", "--quiet", "HEAD"]))
             .await;
 
         match symbolic {
             Ok(out) => {
-                let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                // The full name, not `--short`: a branch `tags/v1` beside a tag `v1` is
+                // `heads/tags/v1` in git's short form, which checks out as the commit.
+                let full = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                let name = full.strip_prefix("refs/heads/").unwrap_or(&full).to_owned();
                 if self.resolve_rev(runner, "HEAD").await?.is_some() {
                     Ok(Head::Branch { name })
                 } else {
