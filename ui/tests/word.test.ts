@@ -78,6 +78,15 @@ describe('what changed inside a line', () => {
     expect(markedPair('    alpha', '    beta_gamma')).toBeNull();
   });
 
+  it('marks a renamed word in an indented line as it would at the margin', () => {
+    // Indentation is blank space on both sides of the measure, not only in what survived.
+    for (const indent of ['', '        ']) {
+      const pair = markedPair(`${indent}sum += n;`, `${indent}running_total += n;`);
+      expect(marked(pair?.left ?? [])).toEqual(['sum']);
+      expect(marked(pair?.right ?? [])).toEqual(['running_total']);
+    }
+  });
+
   it('says nothing when what survived is too short to point at', () => {
     expect(markedPair('x', 'x' + ' plus a great deal more that is entirely new')).toBeNull();
   });
