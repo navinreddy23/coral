@@ -42,7 +42,7 @@
       id: 'topological',
       label: 'Branch by branch',
       icon: 'branch',
-      note: "Each branch's commits together, as git log --topo-order.",
+      note: "Each branch's commits in one run, as git log --graph draws them.",
     },
   ];
 </script>
