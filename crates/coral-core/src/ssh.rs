@@ -223,6 +223,9 @@ pub enum SshVerdict {
     Stalled,
     /// Offered a key, and the server had not answered it when ssh was stopped.
     Unanswered,
+    /// The server would take the key, and ssh had not signed with it when it was stopped: a
+    /// security key waiting for a touch, or an agent waiting for a confirmation.
+    StillSigning,
     /// Reached over something other than ssh, so there is no key to try.
     NotSsh,
 }
@@ -927,6 +930,8 @@ fn judged(
 fn stopped(last: Option<&crate::sshlog::SshConnection>, logs: bool) -> SshVerdict {
     match verdict_of(last) {
         SshVerdict::CannotRead => SshVerdict::Stalled,
+        // Refused or turned down, ssh moves on or ends; still there, it is still signing.
+        SshVerdict::CouldNotSign => SshVerdict::StillSigning,
         SshVerdict::Failed if logs => SshVerdict::NoConnection,
         other => other,
     }
@@ -1099,6 +1104,37 @@ mod tests {
 
         assert_eq!(test.connections.len(), 1, "{test:?}");
         assert_eq!(test.verdict, SshVerdict::Stalled);
+    }
+
+    /// A key the server would take, and ssh still signing with it when the test stopped: a
+    /// security key waiting for a touch. It was reported as the agent refusing the key, or
+    /// a passphrase nobody typed.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_key_test_stopped_while_signing_says_so() {
+        use super::SshVerdict;
+        let (_repo, runner, loc, remote) = an_ssh_remote().await;
+        let bin = tempfile::tempdir().unwrap();
+        let signing = an_ssh_that_hangs_after(
+            bin.path(),
+            &[
+                "debug1: Connecting to example.invalid [192.0.2.1] port 22.",
+                "debug1: Offering public key: /k/id ED25519-SK SHA256:abc explicit",
+                "debug1: Server accepts key: /k/id ED25519-SK SHA256:abc explicit",
+            ],
+        );
+
+        let test = loc
+            .test_ssh_within(
+                &runner,
+                &remote,
+                &signing,
+                std::time::Duration::from_secs(2),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(test.verdict, SshVerdict::StillSigning, "{test:?}");
     }
 
     #[test]

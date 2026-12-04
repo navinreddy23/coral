@@ -228,6 +228,12 @@ pub fn verdict_said(verdict: &SshVerdict) -> (crate::activity::Level, String) {
             Level::Warn,
             "signed in, then the server stopped answering.".to_owned(),
         ),
+        SshVerdict::StillSigning => (
+            Level::Warn,
+            "the server would take the key, and ssh was still signing with it when stopped: a \
+             security key waiting for a touch, or an agent asking for a confirmation."
+                .to_owned(),
+        ),
         SshVerdict::NotSsh => (
             Level::Info,
             "not reached over ssh, so no key to try.".to_owned(),

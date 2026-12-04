@@ -864,7 +864,7 @@ detail: string, };
 /**
  * How trying a key against one remote ended.
  */
-export type SshVerdict = { "kind": "reads", head: string | null, } | { "kind": "cannotRead" } | { "kind": "refused" } | { "kind": "couldNotSign" } | { "kind": "noConnection" } | { "kind": "failed" } | { "kind": "stalled" } | { "kind": "unanswered" } | { "kind": "notSsh" };
+export type SshVerdict = { "kind": "reads", head: string | null, } | { "kind": "cannotRead" } | { "kind": "refused" } | { "kind": "couldNotSign" } | { "kind": "noConnection" } | { "kind": "failed" } | { "kind": "stalled" } | { "kind": "unanswered" } | { "kind": "stillSigning" } | { "kind": "notSsh" };
 
 /**
  * One entry on the stash stack.

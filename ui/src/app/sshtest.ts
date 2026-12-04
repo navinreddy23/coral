@@ -41,6 +41,8 @@ export function verdictText(verdict: SshVerdict): string {
       return 'Signs in, then the server stopped answering';
     case 'unanswered':
       return 'Offered a key, and the server had not answered it when ssh was stopped';
+    case 'stillSigning':
+      return 'The server would take the key, and ssh was still signing with it when stopped: a security key waiting for a touch, or an agent asking for a confirmation';
     case 'notSsh':
       return 'Not reached over ssh';
   }
