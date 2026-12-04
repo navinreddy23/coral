@@ -37,6 +37,8 @@ export function verdictText(verdict: SshVerdict): string {
       return 'Could not connect';
     case 'failed':
       return 'Failed, through a program that does not say which key it offered';
+    case 'stalled':
+      return 'Signs in, then the server stopped answering';
     case 'notSsh':
       return 'Not reached over ssh';
   }

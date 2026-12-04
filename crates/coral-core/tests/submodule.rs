@@ -563,6 +563,27 @@ fn a_submodule_is_reached_with_the_key_the_superproject_is_pinned_to() {
     );
 }
 
+/// Read as its key, a command with a key and something more was handed on as Coral's pin of
+/// the key, and the submodule lost the rest: here the port its server listens on.
+#[test]
+fn a_submodule_is_reached_with_the_superprojects_own_command_as_it_is_written() {
+    let (repo, _inner) = with_submodule();
+    let written = "ssh -i /keys/work -p 2222";
+    repo.git(["config", "core.sshCommand", written]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_init(&runner, &["external/dev-scripts".to_owned()], false, false)
+            .await
+            .unwrap();
+    });
+
+    assert_eq!(
+        recorded_key(&repo, "external/dev-scripts").as_deref(),
+        Some(written)
+    );
+}
+
 #[test]
 fn a_submodule_given_a_key_of_its_own_is_reached_with_that_one() {
     // And its sibling is not: the pin is per submodule, so updating both in one go cannot be

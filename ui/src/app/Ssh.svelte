@@ -209,6 +209,9 @@
     <p class="effective">
       {#if effective.useAgent}
         This repository uses the <strong>local ssh agent</strong>, which chooses the key.
+      {:else if effective.privateKey === '' && effective.command.trim() === ''}
+        This repository’s <code>core.sshCommand</code> is set to nothing, so git cannot start ssh
+        here.
       {:else if effective.privateKey === ''}
         This repository runs its own ssh command, <code>{effective.command}</code>.
       {:else}
@@ -268,7 +271,11 @@
         <!-- Only while it is there: Coral keeps a command it did not write, and cannot make one. -->
         <label class="check">
           <input type="radio" name="ssh-choice" value="command" bind:group={choice} />
-          <span>Its own command, set outside Coral: <code>{ownHere}</code></span>
+          {#if ownHere.trim() === ''}
+            <span>Its own command, set to nothing, which git cannot run</span>
+          {:else}
+            <span>Its own command, set outside Coral: <code>{ownHere}</code></span>
+          {/if}
         </label>
       {/if}
     </fieldset>

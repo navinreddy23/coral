@@ -13,12 +13,13 @@ use crate::process::{GitCommand, GitRunner};
 use crate::repo::RepoLocation;
 
 /// How git is told to reach an ssh server.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
 #[serde(rename_all = "camelCase")]
 pub struct SshConfig {
     /// True when git runs a plain `ssh`, so the running agent decides which key to offer.
-    /// False with no `private_key` is a command of the user's own, in `command`.
+    /// False with no `private_key` is a command of the user's own, in `command`, which may be
+    /// set to nothing.
     pub use_agent: bool,
     /// The private key Coral pinned git to, when it pinned one.
     pub private_key: String,
@@ -28,6 +29,19 @@ pub struct SshConfig {
     pub command: String,
     /// `credential.helper`, so the screen can say which one is answering.
     pub credential_helper: String,
+}
+
+impl Default for SshConfig {
+    // Nothing set, which is the agent. A derived `false` read as a command set to nothing.
+    fn default() -> Self {
+        Self {
+            use_agent: true,
+            private_key: String::new(),
+            public_key: String::new(),
+            command: String::new(),
+            credential_helper: String::new(),
+        }
+    }
 }
 
 /// What a repository's own `core.sshCommand` says.
@@ -76,8 +90,8 @@ impl SshOverrides {
     }
 }
 
-/// The overrides as `profiles.json` may hold them: 1.9.4 wrote a `privateKey` alone, 1.9.5
-/// added `useAgent` beside it, and both are still read.
+// The overrides as `profiles.json` may hold them: 1.9.4 wrote a `privateKey` alone, 1.9.5
+// added `useAgent` beside it, and both are still read.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OverridesOnDisk {
@@ -161,16 +175,19 @@ impl SshScopes {
     pub fn runs(&self) -> String {
         match &self.inherited {
             Some(InheritedSsh::Command { command }) => command.clone(),
-            _ if !self.effective.command.is_empty() => self.effective.command.clone(),
+            // Not the agent, and set: a key's pin or a command, empty ones included.
+            _ if !self.effective.use_agent || !self.effective.command.is_empty() => {
+                self.effective.command.clone()
+            }
             Some(InheritedSsh::Program { program }) => crate::process::shell_word(program),
             None => "ssh".to_owned(),
         }
     }
 }
 
-/// How long a key test may take. A server that stalls while signing in, or a `ProxyCommand`
-/// that never returns, held the pane's test, and `coral ssh-test`, for ever: `ConnectTimeout`
-/// covers only reaching the server, and only OpenSSH reads it.
+// How long a key test may take. A server that stalls while signing in, or a `ProxyCommand`
+// that never returns, held the pane's test, and `coral ssh-test`, for ever: `ConnectTimeout`
+// covers only reaching the server, and only OpenSSH reads it.
 const TEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The key to try against a repository's ssh remotes.
@@ -206,6 +223,8 @@ pub enum SshVerdict {
     NoConnection,
     /// Failed through a program whose keys Coral cannot see.
     Failed,
+    /// Signed in, then nothing more came back before the test was stopped.
+    Stalled,
     /// Reached over something other than ssh, so there is no key to try.
     NotSsh,
 }
@@ -311,47 +330,27 @@ pub fn key_in_command(command: &str) -> Option<String> {
 
 /// What a `core.sshCommand` amounts to.
 ///
-/// A key only when the command is nothing but Coral's own pin of it, or an older shape of
-/// that pin; anything more is somebody's own command, which saving a form must not turn
-/// into Coral's and lose what else it said.
+/// A key only when the command is Coral's own pin of it, word for word. Anything short of
+/// that lets `~/.ssh/config` or the agent offer another key first, and anything the shell
+/// reads more into is not the path it seems to name: shown as a key, either was tested as the
+/// pin it is not. Set but empty is a command too, the one git runs, which fails.
 #[must_use]
 pub fn signs_in(command: Option<&str>) -> SignsIn {
-    let Some(command) = command.filter(|c| !c.trim().is_empty()) else {
+    let Some(command) = command else {
         return SignsIn::Inherit;
     };
-    let own = || SignsIn::Command {
-        command: command.to_owned(),
-    };
-    let words = words(command);
-    let Some((program, options)) = words.split_first() else {
-        return SignsIn::Inherit;
-    };
-    if program != "ssh" {
-        return own();
-    }
-    if options.is_empty() {
+    if words(command) == ["ssh"] {
         return SignsIn::Agent;
     }
-    let mut key = None;
-    let mut options = options.iter();
-    while let Some(word) = options.next() {
-        let value = match word.as_str() {
-            "-i" | "-F" | "-o" => options.next().map(String::as_str),
-            attached => attached.strip_prefix("-i").filter(|k| !k.is_empty()),
-        };
-        match (word.as_str(), value) {
-            ("-F", Some("none")) => {}
-            ("-o", Some(o)) if o.eq_ignore_ascii_case("IdentitiesOnly=yes") => {}
-            (_, Some(path)) if key.is_none() && word.starts_with("-i") => {
-                key = Some(path.to_owned());
-            }
-            _ => return own(),
-        }
+    match key_in_command(command) {
+        Some(path) if command == command_for(&path) => SignsIn::Key { path },
+        _ => SignsIn::Command {
+            command: command.to_owned(),
+        },
     }
-    key.map_or_else(own, |path| SignsIn::Key { path })
 }
 
-/// The `core.sshCommand` that says `choice`; `None` unsets it.
+// The `core.sshCommand` that says `choice`; `None` unsets it.
 fn command_saying(choice: &SignsIn) -> Option<String> {
     match choice {
         SignsIn::Inherit => None,
@@ -661,11 +660,16 @@ impl RepoLocation {
         let at = Scope::App(app);
         let choice = if config.use_agent {
             SignsIn::Inherit
-        } else if config.private_key.is_empty() {
-            signs_in(Some(&config.command))
-        } else {
+        } else if !config.private_key.is_empty() {
             SignsIn::Key {
                 path: config.private_key.clone(),
+            }
+        } else {
+            // The command goes back as it was read, and is kept only when it is the user's
+            // own: Coral's pin of a key whose field was cleared is no key at all.
+            match signs_in(Some(&config.command)) {
+                own @ SignsIn::Command { .. } if !config.command.trim().is_empty() => own,
+                _ => SignsIn::Inherit,
             }
         };
         self.keep_or_write_command(runner, at, &choice).await?;
@@ -715,11 +719,12 @@ impl RepoLocation {
         .await
     }
 
-    /// Writes the `core.sshCommand` that says `choice`, unless the one there says it already.
-    ///
-    /// Saving the form for another setting sends back what it read, and writing that out
-    /// again in Coral's words turned a command written by hand, or a pin in an older shape,
-    /// into a different one.
+    // Writes the `core.sshCommand` that says `choice`, unless the one there says it already.
+    //
+    // Saving the form for another setting sends back what it read, and writing that out
+    // again in Coral's words turned a command written by hand into a different one. At the
+    // app level the agent is saying nothing, and a plain `ssh` there, written over a
+    // system-wide command, says the same and stays.
     async fn keep_or_write_command(
         &self,
         runner: &GitRunner,
@@ -727,7 +732,11 @@ impl RepoLocation {
         choice: &SignsIn,
     ) -> Result<(), CoralError> {
         let now = self.config_get(runner, at, "core.sshCommand").await?;
-        if signs_in(now.as_deref()) == *choice {
+        let says = match (at, signs_in(now.as_deref())) {
+            (Scope::App(_), SignsIn::Agent) => SignsIn::Inherit,
+            (_, says) => says,
+        };
+        if says == *choice {
             return Ok(());
         }
         let command = command_saying(choice);
@@ -782,7 +791,9 @@ impl RepoLocation {
         }
         let logs = tempfile::tempdir()?;
         let log = logs.path().join("ssh.log");
-        // Dropping the run stops git and the ssh under it, which share a process group.
+        // Dropping the run stops git and, on Unix, the ssh under it, which share a process
+        // group. Windows has no such group here: only git is stopped, and an ssh still waiting
+        // under it is left to end on its own.
         let listed = tokio::time::timeout(
             limit,
             runner.output(
@@ -802,10 +813,7 @@ impl RepoLocation {
         let Ok(listed) = listed else {
             // Nothing logged by the limit is ssh that never reached the point of offering a key,
             // not a program that hides which key it offered.
-            test.verdict = test
-                .connections
-                .last()
-                .map_or(SshVerdict::NoConnection, |c| verdict_of(Some(c)));
+            test.verdict = stopped(test.connections.last());
             let secs = limit.as_secs();
             test.detail = format!(
                 "no answer within {secs} second{}, so the test was stopped",
@@ -849,12 +857,13 @@ pub async fn app_level(
 
 async fn read_in(runner: &GitRunner, dir: &Path, at: Scope<'_>) -> Result<SshConfig, CoralError> {
     let get = |key| crate::config::get_in(runner, dir, at, key);
-    let command = get("core.sshCommand").await?.unwrap_or_default();
-    let (use_agent, private_key) = match signs_in(Some(&command)) {
+    let command = get("core.sshCommand").await?;
+    let (use_agent, private_key) = match signs_in(command.as_deref()) {
         SignsIn::Inherit | SignsIn::Agent => (true, String::new()),
         SignsIn::Key { path } => (false, path),
         SignsIn::Command { .. } => (false, String::new()),
     };
+    let command = command.unwrap_or_default();
     Ok(SshConfig {
         use_agent,
         private_key,
@@ -915,6 +924,16 @@ fn head_named(listed: &str) -> Option<String> {
 }
 
 /// What a failed listing comes to, from how its connection ended.
+// A test stopped at its limit. One whose connection had signed in was let in and then left
+// waiting, which says nothing against the key.
+fn stopped(last: Option<&crate::sshlog::SshConnection>) -> SshVerdict {
+    match verdict_of(last) {
+        SshVerdict::CannotRead => SshVerdict::Stalled,
+        SshVerdict::Failed => SshVerdict::NoConnection,
+        other => other,
+    }
+}
+
 fn verdict_of(last: Option<&crate::sshlog::SshConnection>) -> SshVerdict {
     use crate::sshlog::SshOutcome;
     match last.map(|c| &c.outcome) {
@@ -971,6 +990,56 @@ mod tests {
             "{}",
             test.detail
         );
+    }
+
+    /// A server that let the key in and then said nothing more was reported as one that
+    /// signed in an account that cannot read the repository: the wrong key, it said.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_key_test_stopped_after_signing_in_says_so() {
+        use super::{KeyToTry, SshVerdict};
+        use std::os::unix::fs::PermissionsExt as _;
+        let repo = crate::testutil::TestRepo::new()
+            .write("a.txt", "a")
+            .commit("first");
+        repo.git([
+            "remote",
+            "add",
+            "origin",
+            "ssh://git@example.invalid/team/x.git",
+        ]);
+        let bin = tempfile::tempdir().unwrap();
+        let ssh = bin.path().join("ssh");
+        std::fs::write(
+            &ssh,
+            "#!/bin/sh\n\
+             while [ $# -gt 0 ]; do [ \"$1\" = -E ] && log=$2; shift; done\n\
+             printf '%s\\n' \\\n\
+             'debug1: Connecting to example.invalid [192.0.2.1] port 22.' \\\n\
+             'debug1: Offering public key: /k/id ED25519 SHA256:abc explicit' \\\n\
+             'debug1: Server accepts key: /k/id ED25519 SHA256:abc explicit' \\\n\
+             'Authenticated to example.invalid ([192.0.2.1]:22) using \"publickey\".' \\\n\
+             > \"$log\"\n\
+             exec sleep 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let runner = crate::process::GitRunner::discover().await.unwrap();
+        let loc = crate::repo::RepoLocation::discover(&runner, repo.path())
+            .await
+            .unwrap();
+        let remote = loc.remotes(&runner).await.unwrap().remove(0);
+        let stalls = KeyToTry::Command {
+            command: crate::process::shell_word(&ssh.display().to_string()),
+        };
+
+        let test = loc
+            .test_ssh_within(&runner, &remote, &stalls, std::time::Duration::from_secs(2))
+            .await
+            .unwrap();
+
+        assert_eq!(test.connections.len(), 1, "{test:?}");
+        assert_eq!(test.verdict, SshVerdict::Stalled);
     }
 
     #[test]

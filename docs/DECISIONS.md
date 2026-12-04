@@ -412,8 +412,8 @@ same job with the config intact, and it travels with the remote rather than with
 ## A `core.sshCommand` Coral did not write is kept as it is
 
 What a level's `core.sshCommand` says is one of four things: nothing, plain `ssh` (the agent),
-Coral's own pin of one key (`ssh -F none -i <key> -o IdentitiesOnly=yes`, or the older pin
-without `-F none`), or anything else. Until 2.0.1 there were only the first three: a command
+Coral's own pin of one key (`ssh -F none -i <key> -o IdentitiesOnly=yes`, word for word), or
+anything else. Until 2.0.1 there were only the first three: a command
 written by hand that named no key, `ssh -o ServerAliveInterval=30` or `ssh -F work_config`,
 read as the agent. The pane said so, its key test ran a bare `ssh`, and saving the pane for
 any reason, the credential helper say, wrote plain `ssh` over it and lost what it said. A
@@ -422,7 +422,16 @@ command with a key and something more lost the something more the same way.
 So anything that is not exactly one of Coral's own shapes is the user's own command. The pane
 names it and offers it as a choice of its own while it is there; a test runs it as written;
 and a save leaves `core.sshCommand` alone unless the choice was changed, comparing what the
-value there amounts to rather than its spelling, so an older pin is not rewritten either.
+value there amounts to rather than its spelling.
+
+A pin is a key only word for word. `ssh -i <key>`, with or without `IdentitiesOnly`, lets
+`~/.ssh/config` offer another key first, and a path the shell reads more into (`$HOME`, a
+backquote, a `;`) is not the path it seems to name; read as the key, either was tested as
+Coral's pin of it, which passed where the real fetch signed in as someone else. A value set
+to nothing is a command too: git runs it and every fetch over ssh fails, so the pane says so
+rather than naming the agent. At the app level, where the agent is said by saying nothing, a
+plain `ssh` written there by hand is kept when the agent is saved, and a key field cleared
+unpins the key rather than keeping the pin the form read.
 
 ## A forced push stands on what was read
 

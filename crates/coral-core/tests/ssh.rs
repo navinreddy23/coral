@@ -465,6 +465,7 @@ fn one_repository_can_use_the_agent_where_every_other_is_pinned() {
             &runner,
             at,
             &SshConfig {
+                use_agent: false,
                 private_key: "/keys/app".to_owned(),
                 ..SshConfig::default()
             },
@@ -818,7 +819,6 @@ async fn origin(loc: &RepoLocation, runner: &GitRunner) -> coral_core::remote::R
         .unwrap()
 }
 
-#[cfg(unix)]
 /// Whether git would run an ssh named in this process's environment over any configuration.
 ///
 /// The tests that try the key "as configured" stand aside then: that would be the developer's
@@ -993,16 +993,20 @@ fn what_a_command_amounts_to() {
         command: command.to_owned(),
     };
     assert_eq!(signs_in(None), SignsIn::Inherit);
-    assert_eq!(signs_in(Some("  ")), SignsIn::Inherit);
     assert_eq!(signs_in(Some("ssh")), SignsIn::Agent);
     assert_eq!(signs_in(Some(&command_for("/keys/a b"))), key("/keys/a b"));
-    assert_eq!(
-        signs_in(Some("ssh -i /keys/old -o IdentitiesOnly=yes")),
-        key("/keys/old"),
-        "a pin from before -F none"
-    );
-    assert_eq!(signs_in(Some("ssh -i/keys/run-on")), key("/keys/run-on"));
+    assert_eq!(signs_in(Some(&command_for("/keys/a;b"))), key("/keys/a;b"));
+    // Only Coral's own pin is a key. Anything less lets `~/.ssh/config` or the agent offer
+    // another key first, which a test of the key alone would not show; anything the shell
+    // reads more into is not the path it seems to name.
     for written in [
+        "  ",
+        "ssh -i /keys/old -o IdentitiesOnly=yes",
+        "ssh -i /keys/old",
+        "ssh -i/keys/run-on",
+        "ssh -F none -i /k;touch${IFS}x -o IdentitiesOnly=yes",
+        "ssh -F none -i `whoami` -o IdentitiesOnly=yes",
+        "ssh -F none -i $HOME/k -o IdentitiesOnly=yes",
         "ssh -o ServerAliveInterval=30",
         "ssh -F none",
         "ssh -i /keys/a -p 2222",
@@ -1030,7 +1034,59 @@ fn a_command_written_by_hand_that_names_no_key_is_its_own_not_the_agent() {
         );
         assert!(!scopes.effective.use_agent, "{:?}", scopes.effective);
         assert_eq!(scopes.effective.private_key, "");
-        assert_eq!(scopes.runs(), "ssh -o ServerAliveInterval=30");
+        if !ssh_from_the_environment() {
+            assert_eq!(scopes.runs(), "ssh -o ServerAliveInterval=30");
+        }
+    });
+}
+
+/// git runs whatever `core.sshCommand` says, even nothing: set but empty, every fetch over
+/// ssh failed while the pane said the agent signed in and its test ran a plain `ssh`.
+#[test]
+fn an_empty_ssh_command_is_what_git_runs_until_it_is_replaced() {
+    let repo = fixture();
+    repo.git(["config", "core.sshCommand", ""]);
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let scopes = loc.ssh_scopes(&runner, AppConfig::default()).await.unwrap();
+        if ssh_from_the_environment() {
+            return;
+        }
+        assert_eq!(
+            scopes.local.signs_in,
+            SignsIn::Command {
+                command: String::new()
+            }
+        );
+        assert!(!scopes.effective.use_agent, "{:?}", scopes.effective);
+        assert_eq!(scopes.runs(), "");
+
+        loc.set_ssh_local(&runner, &SshOverrides::default())
+            .await
+            .unwrap();
+    });
+    let unset = repo
+        .command(["config", "--local", "--get", "core.sshCommand"])
+        .status()
+        .unwrap();
+    assert_eq!(unset.code(), Some(1), "inheriting says nothing");
+}
+
+/// A test of the key alone passed where the repository's own `ssh -i K` offered another key
+/// first: the pane named the key, and the test ran Coral's pin of it instead.
+#[test]
+fn a_pin_short_of_corals_own_is_tested_as_it_is_written() {
+    let repo = fixture();
+    let written = "ssh -i /keys/old -o IdentitiesOnly=yes";
+    repo.git(["config", "core.sshCommand", written]);
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let scopes = loc.ssh_scopes(&runner, AppConfig::default()).await.unwrap();
+        if ssh_from_the_environment() {
+            return;
+        }
+        assert_eq!(scopes.effective.private_key, "", "{:?}", scopes.effective);
+        assert_eq!(scopes.runs(), written);
     });
 }
 
@@ -1122,6 +1178,73 @@ fn the_app_level_keeps_a_command_of_the_users_own() {
         let scopes = loc.ssh_scopes(&runner, at).await.unwrap();
         assert_eq!(scopes.global.command, "ssh -o ServerAliveInterval=30");
         assert_eq!(scopes.global.credential_helper, "store");
+    });
+}
+
+/// A plain `ssh` at the app level reads as the agent, and the agent saves as nothing: a save
+/// for any reason unset a command written over a system-wide one.
+#[test]
+fn the_app_levels_plain_ssh_stays_when_the_agent_is_saved() {
+    let repo = fixture();
+    let app = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(app.path(), "[core]\n\tsshCommand = ssh\n").unwrap();
+    let at = AppConfig(Some(app.path()));
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let scopes = loc.ssh_scopes(&runner, at).await.unwrap();
+        assert!(scopes.global.use_agent, "{:?}", scopes.global);
+        loc.set_ssh_global(
+            &runner,
+            at,
+            &SshConfig {
+                credential_helper: "store".to_owned(),
+                ..scopes.global
+            },
+        )
+        .await
+        .unwrap();
+    });
+    let file = std::fs::read_to_string(app.path()).unwrap();
+    assert!(file.contains("sshCommand = ssh\n"), "{file}");
+}
+
+/// The form sends back the command it read; with the key field cleared, that command was
+/// Coral's pin of the key, and saving kept it.
+#[test]
+fn clearing_the_app_levels_key_unpins_it() {
+    let repo = fixture();
+    let app = tempfile::NamedTempFile::new().unwrap();
+    let at = AppConfig(Some(app.path()));
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.set_ssh_global(
+            &runner,
+            at,
+            &SshConfig {
+                use_agent: false,
+                private_key: "/keys/app".to_owned(),
+                ..SshConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let read = loc.ssh_scopes(&runner, at).await.unwrap().global;
+        assert_eq!(read.private_key, "/keys/app");
+
+        loc.set_ssh_global(
+            &runner,
+            at,
+            &SshConfig {
+                private_key: String::new(),
+                ..read
+            },
+        )
+        .await
+        .unwrap();
+
+        let after = loc.ssh_scopes(&runner, at).await.unwrap().global;
+        assert_eq!(after.command, "", "{after:?}");
+        assert!(after.use_agent);
     });
 }
 

@@ -375,9 +375,10 @@ impl RepoLocation {
         else {
             return Ok(SuperprojectSsh::AppLevel);
         };
-        Ok(match crate::ssh::key_in_command(&command) {
-            Some(path) => SuperprojectSsh::Key { path },
-            None => SuperprojectSsh::Command { command },
+        // A key only where it is Coral's own pin of one; anything more is handed on whole.
+        Ok(match crate::ssh::signs_in(Some(&command)) {
+            crate::ssh::SignsIn::Key { path } => SuperprojectSsh::Key { path },
+            _ => SuperprojectSsh::Command { command },
         })
     }
 

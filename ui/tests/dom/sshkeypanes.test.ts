@@ -187,6 +187,17 @@ describe('the repository level’s three choices', () => {
     expect(view.container.textContent).toContain('overridden here');
   });
 
+  it('says a command set to nothing is one git cannot run', async () => {
+    // git runs whatever core.sshCommand says, even nothing; the pane said "its own ssh
+    // command" and showed an empty line.
+    const empty = { ...AGENT, useAgent: false };
+    scopes = { ...SCOPES, effective: empty, local: { ...SCOPES.local, signsIn: { kind: 'command', command: '' } } };
+    const { view } = await sshPane();
+    const effective = view.container.querySelector('.effective');
+    expect(effective?.textContent).toContain('set to nothing');
+    expect(view.getByLabelText(/set to nothing, which git cannot run/)).toHaveProperty('checked', true);
+  });
+
   it('will not save a key that names no file', async () => {
     const { view } = await sshPane();
     await fireEvent.click(view.getByLabelText('The key below'));

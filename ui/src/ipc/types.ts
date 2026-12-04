@@ -762,7 +762,8 @@ folders: Array<string>, };
 export type SshConfig = { 
 /**
  * True when git runs a plain `ssh`, so the running agent decides which key to offer.
- * False with no `private_key` is a command of the user's own, in `command`.
+ * False with no `private_key` is a command of the user's own, in `command`, which may be
+ * set to nothing.
  */
 useAgent: boolean, 
 /**
@@ -863,7 +864,7 @@ detail: string, };
 /**
  * How trying a key against one remote ended.
  */
-export type SshVerdict = { "kind": "reads", head: string | null, } | { "kind": "cannotRead" } | { "kind": "refused" } | { "kind": "couldNotSign" } | { "kind": "noConnection" } | { "kind": "failed" } | { "kind": "notSsh" };
+export type SshVerdict = { "kind": "reads", head: string | null, } | { "kind": "cannotRead" } | { "kind": "refused" } | { "kind": "couldNotSign" } | { "kind": "noConnection" } | { "kind": "failed" } | { "kind": "stalled" } | { "kind": "notSsh" };
 
 /**
  * One entry on the stash stack.
