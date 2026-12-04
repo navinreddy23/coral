@@ -89,13 +89,26 @@ impl RepoLocation {
     /// says it was resolved.
     ///
     /// # Errors
-    /// [`CoralError::Refused`] when no merge tool is configured, and a failure to start git.
+    /// [`CoralError::Refused`] when no merge tool is configured or the name holds `*`, `?` or
+    /// `[`, and a failure to start git.
     pub async fn open_mergetool(&self, runner: &GitRunner, file: &str) -> Result<(), CoralError> {
         if self.external_tools(runner).await?.merge.is_none() {
             return Err(CoralError::Refused {
                 label: "open a merge tool",
                 detail: "git has no merge tool set here; set merge.tool, or merge.guitool"
                     .to_owned(),
+            });
+        }
+        // `git mergetool` lists the files it was given and expands that list in the shell, so
+        // a name that is also a pattern runs the tool on whatever else it matches, and stages
+        // that as resolved. A literal pathspec stops only git's own reading of it.
+        if file.contains(['*', '?', '[']) {
+            return Err(CoralError::Refused {
+                label: "open a merge tool",
+                detail: format!(
+                    "git's merge tool would read {file} as a pattern and could open another \
+                     file in its place; resolve it in Coral instead"
+                ),
             });
         }
         let cmd = GitCommand::write("mergetool", self.display_path())
