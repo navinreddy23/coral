@@ -56,7 +56,7 @@
   import { stepZoom } from './zoom';
   import { setZoom } from '../ipc/window';
   import { forgeOf } from './forge';
-  import { quoteRequest } from './request';
+  import { holdsBranch, quoteRequest } from './request';
   import { ReviewState } from '../state/review.svelte';
   import { MergeState } from '../state/merge.svelte';
   import RebasePicker from './RebasePicker.svelte';
@@ -66,7 +66,15 @@
   import StatusBar from './StatusBar.svelte';
   import HostAccount from './HostAccount.svelte';
   import Ask, { type Choice } from './Ask.svelte';
-  import { MERGE_KEPT, branchRefusal, forceQuestion, refusedRefs, type PushedFrom } from './refusal';
+  import {
+    MERGE_KEPT,
+    branchRefusal,
+    forceQuestion,
+    pullAnswering,
+    refusedRefs,
+    type PushedFrom,
+    type RemoteBranch,
+  } from './refusal';
   import Preferences from './Preferences.svelte';
   import ProfileChip from './ProfileChip.svelte';
   import Transfer from './Transfer.svelte';
@@ -2018,6 +2026,8 @@
     if (!refused.some((ref) => ref.startsWith('refs/heads/'))) return;
     // Read before the plan, whose answer may come with another branch checked out.
     const from = pushedFrom(action);
+    const head = headName;
+    const upstream = upstreamOf(head);
     // A rebase replays a merge's incoming commits as new ones and asks its conflicts again, so
     // with a merge here the pull that keeps it leads. A failure reads as no merge, which is the
     // offer this made before it asked; a plan that cannot be read offers no force at all.
@@ -2026,7 +2036,8 @@
       forcePlan(at, action.remote, action.refspec).catch(() => null),
     ]);
     if (!inFront(at)) return;
-    const { detail, choices } = branchRefusal(message, plan, merged, from);
+    const pull = pullAnswering(message, plan, from, action.remote, head, upstream);
+    const { detail, choices } = branchRefusal(message, plan, merged, from, pull !== null);
     if (choices.length === 0) return;
     const { choice } = await ask({
       title: 'The remote refused it',
@@ -2039,15 +2050,31 @@
     // The notice goes only when the branch was all that was turned away: for the rest it is
     // the one record of what did not land.
     const settled = refused.length === 1;
-    if (choice === 'rebase' || choice === 'merge') {
-      if ((await act({ kind: 'pull', remote: action.remote, mode: choice }, at)) && settled) {
-        toasts.dismiss(notice);
-      }
+    if ((choice === 'rebase' || choice === 'merge') && pull !== null) {
+      const pulled = await act({ kind: 'pull', remote: pull.remote, mode: choice }, at);
+      // A pull that stopped on conflicts has not settled anything yet, and the notice is the
+      // record of what still did not land.
+      if (pulled && settled && inFront(at) && !merge.inProgress) toasts.dismiss(notice);
       return;
     }
     if (choice === 'force' && plan !== null && (await act({ kind: 'forcePush', lease: plan.lease }, at)) && settled) {
       toasts.dismiss(notice);
     }
+  }
+
+  /** The remote branch `branch` follows, split at the remote's own name, which may hold a slash. */
+  function upstreamOf(branch: string | null): RemoteBranch | null {
+    const upstream = refs.groups.local.find((r) => r.short === branch)?.upstream ?? null;
+    if (upstream === null) return null;
+    const tracking = refs.groups.remote.find((r) => r.short === upstream)?.kind;
+    const remote =
+      tracking?.kind === 'remote_branch'
+        ? tracking.remote
+        : remotes.list
+            .map((r) => r.name)
+            .filter((name) => upstream.startsWith(`${name}/`))
+            .sort((a, b) => b.length - a.length)[0];
+    return remote === undefined ? null : { remote, branch: upstream.slice(remote.length + 1) };
   }
 
   /** Which branch a push sent, as far as the question about its refusal is concerned. */
@@ -6823,9 +6850,10 @@
             forceWithLease: false,
             delete: false,
           });
-          // Whether the remote has the branch now. `act` says the push ran, and a refused one
-          // left the host nothing to open the request from, which it went on to open anyway.
-          return unpushedTo(branch) === null;
+          // Whether the remote has the branch as it is here now. `act` says the push ran, and
+          // a refused one left the host nothing to open the request from; a pull answering the
+          // refusal fetched the remote's branch, which is not this one.
+          return holdsBranch(refs.all, remote, branch);
         }}
         onClose={() => (proposing = null)}
         onOpened={(made) => {

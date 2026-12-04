@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { branchRefusal, forceOffered, forceQuestion, refusedRefs } from '../src/app/refusal';
+import { branchRefusal, forceOffered, forceQuestion, pullAnswering, refusedRefs } from '../src/app/refusal';
 import type { ForcePlan } from '../src/ipc/types';
 
 const BEHIND = 'refs/heads/feature -> refs/heads/feature [rejected] (non-fast-forward)';
@@ -53,7 +53,7 @@ describe('forceOffered', () => {
 
 describe('branchRefusal', () => {
   it('leads with forcing, and lets no key choose, when only this clone pushed what it replaces', () => {
-    const r = branchRefusal(BEHIND, OWN, false, TOOLBAR);
+    const r = branchRefusal(BEHIND, OWN, false, TOOLBAR, true);
     expect(ids(r)).toEqual(['force', 'rebase', 'merge']);
     expect(primary(r)).toEqual([]);
     expect(r.choices[0]).toMatchObject({ danger: true });
@@ -63,7 +63,7 @@ describe('branchRefusal', () => {
   });
 
   it('says one commit as one, all the way through', () => {
-    const { detail } = branchRefusal(BEHIND, plan({ kind: 'ownOnly', commits: 1 }), false, TOOLBAR);
+    const { detail } = branchRefusal(BEHIND, plan({ kind: 'ownOnly', commits: 1 }), false, TOOLBAR, true);
     expect(detail).toContain('the commit this branch no longer has');
     expect(detail).toContain('pulling would bring it back');
     expect(detail).not.toMatch(/commits|all pushed|them/);
@@ -71,34 +71,34 @@ describe('branchRefusal', () => {
   });
 
   it('leads with pulling when the commits it would replace are not shown to be this clones own', () => {
-    const r = branchRefusal(BEHIND, UNPROVEN, false, TOOLBAR);
+    const r = branchRefusal(BEHIND, UNPROVEN, false, TOOLBAR, true);
     expect(ids(r)).toEqual(['rebase', 'merge', 'force']);
     expect(primary(r)).toEqual(['rebase']);
   });
 
   it('leads with pulling from anywhere but the toolbar', () => {
-    const r = branchRefusal(BEHIND, OWN, false, CHECKED_OUT);
+    const r = branchRefusal(BEHIND, OWN, false, CHECKED_OUT, true);
     expect(ids(r)).toEqual(['rebase', 'merge', 'force']);
     expect(primary(r)).toEqual(['rebase']);
   });
 
   it('puts the merging pull first when the branch has a merge the remote has not seen', () => {
-    const r = branchRefusal(BEHIND, UNPROVEN, true, TOOLBAR);
+    const r = branchRefusal(BEHIND, UNPROVEN, true, TOOLBAR, true);
     expect(ids(r)).toEqual(['merge', 'rebase', 'force']);
     expect(primary(r)).toEqual(['merge']);
     expect(r.detail).toContain('merging keeps it');
   });
 
   it('offers no pull for a branch that is not checked out, which would pull into another', () => {
-    const r = branchRefusal(BEHIND, UNPROVEN, false, { kind: 'elsewhere', branch: 'feature' });
+    const r = branchRefusal(BEHIND, UNPROVEN, false, { kind: 'elsewhere', branch: 'feature' }, true);
     expect(ids(r)).toEqual(['force']);
     expect(primary(r)).toEqual([]);
     expect(r.detail).toContain('check feature out');
-    expect(branchRefusal(BEHIND, null, false, { kind: 'elsewhere', branch: 'feature' }).choices).toEqual([]);
+    expect(branchRefusal(BEHIND, null, false, { kind: 'elsewhere', branch: 'feature' }, true).choices).toEqual([]);
   });
 
   it('offers no force when there is nothing it could stand on', () => {
-    const r = branchRefusal(BEHIND, null, false, TOOLBAR);
+    const r = branchRefusal(BEHIND, null, false, TOOLBAR, true);
     expect(ids(r)).toEqual(['rebase', 'merge']);
     expect(r.detail).not.toContain('Forcing');
   });
@@ -135,5 +135,53 @@ describe('forceQuestion', () => {
 
   it('says a branch the remote does not have is created only while it still does not', () => {
     expect(forceQuestion(plan({ kind: 'unproven' }, null)).detail).toContain('does not have');
+  });
+});
+
+describe('pullAnswering', () => {
+  const FEATURE = { remote: 'origin', branch: 'feature' };
+
+  it('pulls the upstream when the push went to it', () => {
+    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, 'feature', FEATURE)).toEqual({ remote: null });
+  });
+
+  it('names the remote when the branch follows another name than the one it was pushed to', () => {
+    // feature follows origin/main and goes to origin/feature: a bare pull rebased it onto main.
+    const main = { remote: 'origin', branch: 'main' };
+    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, 'feature', main)).toEqual({ remote: 'origin' });
+  });
+
+  it('offers none when another branch the push sent was turned away', () => {
+    // push.default=matching sent main and feature; main was refused, feature went through.
+    const main = 'refs/heads/main -> refs/heads/main [rejected] (non-fast-forward)';
+    expect(pullAnswering(main, OWN, TOOLBAR, null, 'feature', FEATURE)).toBeNull();
+    expect(pullAnswering(main, null, TOOLBAR, null, 'feature', FEATURE)).toBeNull();
+    expect(pullAnswering(main, OWN, CHECKED_OUT, 'origin', 'feature', FEATURE)).toBeNull();
+  });
+
+  it('with no plan, pulls the upstream only when it is the branch turned away', () => {
+    expect(pullAnswering(BEHIND, null, TOOLBAR, null, 'feature', FEATURE)).toEqual({ remote: null });
+    expect(pullAnswering(BEHIND, null, TOOLBAR, null, 'feature', null)).toBeNull();
+  });
+
+  it('pulls from the remote named for the branch checked out', () => {
+    expect(pullAnswering(BEHIND, OWN, CHECKED_OUT, 'origin', 'feature', null)).toEqual({ remote: 'origin' });
+  });
+
+  it('offers none for a branch that is not checked out, or with none checked out', () => {
+    expect(pullAnswering(BEHIND, OWN, { kind: 'elsewhere', branch: 'feature' }, 'origin', 'main', null)).toBeNull();
+    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, null, null)).toBeNull();
+  });
+});
+
+describe('branchRefusal with no pull that answers it', () => {
+  it('asks nothing when nothing answers it', () => {
+    expect(branchRefusal(BEHIND, null, false, TOOLBAR, false).choices).toEqual([]);
+  });
+
+  it('offers the force alone, and says why there is no pull', () => {
+    const r = branchRefusal(BEHIND, UNPROVEN, false, TOOLBAR, false);
+    expect(ids(r)).toEqual(['force']);
+    expect(r.detail).toContain('a pull here would not bring them in');
   });
 });

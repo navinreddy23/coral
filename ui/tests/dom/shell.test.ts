@@ -123,6 +123,25 @@ function answers(over: Record<string, unknown> = {}): Record<string, unknown> {
   };
 }
 
+/** master following origin/master, as a clone's own branch does. */
+function masterFollowsOrigin() {
+  const ref = (name: string, short: string, kind: Record<string, string>, row: number) => ({
+    name,
+    short,
+    kind,
+    target: frameOids[row] ?? 'c'.repeat(40),
+    peeled: null,
+    upstream: null as string | null,
+    ahead: 0,
+    behind: 0,
+    row,
+  });
+  return [
+    { ...ref('refs/heads/master', 'master', { kind: 'local_branch' }, 0), upstream: 'origin/master' },
+    ref('refs/remotes/origin/master', 'origin/master', { kind: 'remote_branch', remote: 'origin' }, 1),
+  ];
+}
+
 /** Enough of an ssh answer for the pane to render. */
 function sshScopes() {
   const blank = { useAgent: true, privateKey: '', publicKey: '', command: null, credentialHelper: '' };
@@ -1360,6 +1379,7 @@ describe('the shell', () => {
             }
           : { what: 'pull', conflicted: false, message: '' },
       unpushed_merges: true,
+      repo_refs: masterFollowsOrigin(),
     });
     await fireEvent.click(container.querySelector('[aria-label="Push"]') as HTMLButtonElement);
 
@@ -1549,9 +1569,39 @@ describe('the shell', () => {
     const BEHIND = 'refs/heads/feature -> refs/heads/feature [rejected] (non-fast-forward)';
     const lease = { remote: 'origin', branch: 'feature', expect: 'a'.repeat(40), tip: 'b'.repeat(40) };
 
+    /** `feature` checked out, following `follows` on origin. */
+    function onFeature(follows = 'origin/feature') {
+      const ref = (name: string, short: string, kind: Record<string, string>, row: number) => ({
+        name,
+        short,
+        kind,
+        target: frameOids[row] ?? 'c'.repeat(40),
+        peeled: null,
+        upstream: null as string | null,
+        ahead: 0,
+        behind: 0,
+        row,
+      });
+      return {
+        open_repo: {
+          path: REPO,
+          gitDir: `${REPO}/.git`,
+          gitVersion: '2.43.0',
+          head: { kind: 'branch', name: 'feature' },
+          state: 'clean',
+          commitGraph: true,
+        },
+        repo_refs: [
+          { ...ref('refs/heads/feature', 'feature', { kind: 'local_branch' }, 0), upstream: follows },
+          ref(`refs/remotes/${follows}`, follows, { kind: 'remote_branch', remote: 'origin' }, 1),
+        ],
+      };
+    }
+
     /** A push refused as behind, a force that goes through, and the plan both stand on. */
     function refusedThenForced(replaces: { kind: 'ownOnly'; commits: number } | { kind: 'unproven' }) {
       return {
+        ...onFeature(),
         force_plan: { lease, replaces },
         unpushed_merges: false,
         repo_action: (args: { action: { kind: string } }) =>
@@ -1872,6 +1922,131 @@ describe('the shell', () => {
         t.textContent?.includes('push was rejected'),
       );
       expect(rejected, 'the rejection is still up').toBe(true);
+    });
+
+    const choose = async (dialog: HTMLElement, label: string) => {
+      const button = [...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === label);
+      await fireEvent.click(button as HTMLButtonElement);
+    };
+
+    it('pulls the branch it was pushed to, not the one it follows', async () => {
+      // feature follows origin/main and was pushed to origin/feature: the pull rebased it
+      // onto main, and its success took the notice down.
+      const { container } = await shell({ ...refusedThenForced({ kind: 'unproven' }), ...onFeature('origin/main') });
+      await choose(await refusal(container), 'Pull and rebase');
+
+      await waitFor(() => expect(sent().at(-1)).toEqual({ kind: 'pull', remote: 'origin', mode: 'rebase' }));
+    });
+
+    it('asks nothing when the branch turned away is not the one checked out', async () => {
+      // push.default=matching sent main too, and only main was refused.
+      const { container } = await shell({
+        ...refusedThenForced({ kind: 'unproven' }),
+        repo_action: {
+          what: 'push',
+          conflicted: true,
+          stopped: false,
+          message:
+            'refs/heads/feature -> refs/heads/feature [up to date]\n' +
+            'refs/heads/main -> refs/heads/main [rejected] (non-fast-forward)',
+        },
+      });
+      const push = [...container.querySelectorAll('.actions button')].find(
+        (b) => b.textContent?.trim() === 'Push',
+      ) as HTMLButtonElement;
+      await fireEvent.click(push);
+
+      await toastSaying(container, 'push was rejected');
+      await new Promise((r) => setTimeout(r, 30));
+      expect(container.querySelector('[role="dialog"]')).toBeNull();
+    });
+
+    it('keeps the rejection up when the pull from the question stops on conflicts', async () => {
+      let pulled = false;
+      const clean = answers().repo_operation as Record<string, unknown>;
+      const { container } = await shell({
+        ...refusedThenForced({ kind: 'unproven' }),
+        repo_action: (args: { action: { kind: string } }) => {
+          if (args.action.kind === 'push') {
+            return { what: 'push', conflicted: true, stopped: false, message: BEHIND };
+          }
+          pulled = true;
+          return { what: 'pull', conflicted: true, stopped: true, message: 'CONFLICT (content): Merge conflict in a.txt' };
+        },
+        repo_operation: () => (pulled ? { ...clean, state: 'rebase' } : clean),
+      });
+      await choose(await refusal(container), 'Pull and rebase');
+
+      await waitFor(() => expect(sent().at(-1)).toMatchObject({ kind: 'pull' }));
+      await new Promise((r) => setTimeout(r, 50));
+      const rejected = [...container.querySelectorAll('.toast')].some((t) =>
+        t.textContent?.includes('push was rejected'),
+      );
+      expect(rejected, 'the rejection is still up').toBe(true);
+    });
+
+    it('opens no request from a branch whose push was refused, though the remote has its name', async () => {
+      // The question's pull fetched origin/topic, and the request opened from the remote's
+      // branch without the commits it was meant to carry.
+      let pushed = false;
+      const branch = (name: string, short: string, kind: Record<string, string>, row: number) => ({
+        name,
+        short,
+        kind,
+        target: frameOids[row] ?? 'd'.repeat(40),
+        peeled: null,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        row,
+      });
+      const topic = branch('refs/heads/topic', 'topic', { kind: 'local_branch' }, 2);
+      const theirs = branch('refs/remotes/origin/topic', 'origin/topic', { kind: 'remote_branch', remote: 'origin' }, 3);
+      const { container } = await shell({
+        hosting_status: {
+          host: { kind: 'github', origin: 'https://github.com', owner: 'ada', repo: 'notes' },
+          detail: null,
+          token: 'shared',
+        },
+        repo_refs: () => [...masterFollowsOrigin(), topic, ...(pushed ? [theirs] : [])],
+        repo_action: () => {
+          pushed = true;
+          return {
+            what: 'push',
+            conflicted: true,
+            stopped: false,
+            message: 'refs/heads/topic -> refs/heads/topic [rejected] (fetch first)',
+          };
+        },
+        force_plan: null,
+        unpushed_merges: false,
+        hosting_create: { number: 1, title: 'topic', url: '', state: 'open', author: '', draft: false },
+      });
+      await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+      await new Promise((r) => setTimeout(r, 20));
+      const dots = await waitFor(() => {
+        const found = container.querySelector('[title="What can be done with topic"]');
+        if (!found) throw new Error('no topic yet');
+        return found as HTMLElement;
+      });
+      await fireEvent.click(dots);
+      const open = await waitFor(() => {
+        const found = [...container.querySelectorAll('.menu .label')].find(
+          (e) => e.textContent?.trim() === 'Open a pull request from topic',
+        );
+        if (!found) throw new Error('no request item');
+        return found.closest('button') as HTMLButtonElement;
+      });
+      await fireEvent.click(open);
+      const go = await waitFor(() => {
+        const found = container.querySelector('button.go');
+        if (!found) throw new Error('no form');
+        return found as HTMLButtonElement;
+      });
+      await fireEvent.click(go);
+
+      await waitFor(() => expect(container.textContent).toContain('topic was not pushed to origin'));
+      expect(invoke.mock.calls.some(([cmd]) => cmd === 'hosting_create')).toBe(false);
     });
 
     it('says what went wrong when the force cannot be read', async () => {
@@ -4099,6 +4274,7 @@ describe('the keys that ask for a panel, under something in front', () => {
             }
           : { what: args.action.kind, conflicted: false, stopped: false, message: '' },
       unpushed_merges: false,
+      repo_refs: masterFollowsOrigin(),
     };
   }
 

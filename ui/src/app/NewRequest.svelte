@@ -50,8 +50,11 @@
     busy = true;
     error = null;
     try {
-      if (pushTo !== null && !(await onPush())) {
-        error = `${source} was not pushed to ${pushTo}, so there is nothing for the host to open a ${label.toLowerCase()} from.`;
+      // Read before the push: a refused one can leave the remote with the name at another
+      // commit, and the remote it was meant for read as none.
+      const to = pushTo;
+      if (to !== null && !(await onPush())) {
+        error = `${source} was not pushed to ${to}, so there is nothing for the host to open a ${label.toLowerCase()} from.`;
         return;
       }
       const made = await hostingCreate(repo, title.trim(), body.trim(), source, target, draft);

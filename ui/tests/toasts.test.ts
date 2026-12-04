@@ -29,6 +29,24 @@ describe('toasts', () => {
     expect(toasts.items.at(-1)?.title).toBe('toast 8');
   });
 
+  it('keeps a failure that waits to be dismissed when a burst comes after it', () => {
+    // A push turned away, then five more answers: the refusal fell off the top unread.
+    const toasts = new ToastsState();
+    toasts.push('error', 'refused');
+    for (let i = 0; i < 6; i++) toasts.push('info', `toast ${i}`);
+
+    expect(toasts.items).toHaveLength(ToastsState.MAX);
+    expect(toasts.items[0]?.title).toBe('refused');
+    expect(toasts.items.at(-1)?.title).toBe('toast 5');
+  });
+
+  it('lets the oldest failure go when every one waits', () => {
+    const toasts = new ToastsState();
+    for (let i = 0; i < 7; i++) toasts.push('error', `error ${i}`);
+
+    expect(toasts.items.map((t) => t.title)).toEqual(['error 2', 'error 3', 'error 4', 'error 5', 'error 6']);
+  });
+
   it('dismisses a success by itself but leaves a failure up', () => {
     vi.useFakeTimers();
     try {

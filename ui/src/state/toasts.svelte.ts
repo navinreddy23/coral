@@ -34,12 +34,21 @@ export class ToastsState {
   #next = 1;
   #timers = new Map<number, ReturnType<typeof setTimeout>>();
 
-  /** How many are shown at once. Older ones fall off the top rather than filling the window. */
+  /**
+   * How many are shown at once. Older ones fall off the top rather than filling the window:
+   * those that go by themselves first, since one that waits to be dismissed went unread.
+   */
   static readonly MAX = 5;
 
   push(kind: ToastKind, title: string, detail = '', repo: string | null = null): number {
     const id = this.#next++;
-    this.items = [...this.items, { id, kind, title, detail, repo }].slice(-ToastsState.MAX);
+    const items = [...this.items, { id, kind, title, detail, repo }];
+    while (items.length > ToastsState.MAX) {
+      const passing = items.findIndex((t, i) => LIFETIME[t.kind] > 0 && i < items.length - 1);
+      const [gone] = items.splice(passing === -1 ? 0 : passing, 1);
+      if (gone !== undefined) this.#forget(gone.id);
+    }
+    this.items = items;
 
     const life = LIFETIME[kind];
     if (life > 0) {
@@ -52,12 +61,16 @@ export class ToastsState {
   }
 
   dismiss(id: number): void {
+    this.#forget(id);
+    this.items = this.items.filter((t) => t.id !== id);
+  }
+
+  #forget(id: number): void {
     const timer = this.#timers.get(id);
     if (timer !== undefined) {
       clearTimeout(timer);
       this.#timers.delete(id);
     }
-    this.items = this.items.filter((t) => t.id !== id);
   }
 
   clear(): void {

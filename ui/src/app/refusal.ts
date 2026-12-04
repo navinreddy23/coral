@@ -46,6 +46,44 @@ export function refusedRefs(message: string): string[] {
   });
 }
 
+/** A branch on a remote: `origin` and `main` for `origin/main`. */
+export interface RemoteBranch {
+  remote: string;
+  branch: string;
+}
+
+/**
+ * The pull that brings in what a refused push lacked, or null when no pull from here does.
+ *
+ * A pull goes into the branch checked out: from its upstream, or, naming a remote, from that
+ * remote's branch of the same name. It answers only a refusal of that branch. A push of every
+ * matching branch can be turned away for another one, and a branch can follow one name and be
+ * pushed to another: the pull rebased it onto its upstream and called the refusal settled.
+ * A toolbar plan is of git's own push, so when there is one it says where the push went.
+ */
+export function pullAnswering(
+  message: string,
+  plan: ForcePlan | null,
+  from: PushedFrom,
+  pushedTo: string | null,
+  head: string | null,
+  upstream: RemoteBranch | null,
+): { remote: string | null } | null {
+  if (from.kind === 'elsewhere' || head === null) return null;
+  const refused = refusedRefs(message);
+  const turnedAway = (branch: string) => refused.includes(`refs/heads/${branch}`);
+  if (from.kind === 'checkedOut' && pushedTo !== null) {
+    return turnedAway(head) ? { remote: pushedTo } : null;
+  }
+  if (plan !== null) {
+    const { remote, branch } = plan.lease;
+    if (branch !== head || !turnedAway(branch)) return null;
+    const follows = upstream?.remote === remote && upstream.branch === branch;
+    return { remote: follows ? null : remote };
+  }
+  return upstream !== null && turnedAway(upstream.branch) ? { remote: null } : null;
+}
+
 function noLongerHas(n: number): string {
   return n === 1
     ? 'the commit this branch no longer has, pushed from here and by you'
@@ -59,13 +97,15 @@ function noLongerHas(n: number): string {
  * from here, by this identity, and replaced since: a branch rebased, amended or reset after
  * pushing, where pulling would bring the old commits back. Even then no choice is the Enter
  * key's, so a key pressed to dismiss the dialog replaces nothing. A branch that is not checked
- * out is offered no pull: one would go into the branch that is.
+ * out is offered no pull: one would go into the branch that is. Nor is one that no pull from
+ * here answers, as [`pullAnswering`] reads it.
  */
 export function branchRefusal(
   message: string,
   plan: ForcePlan | null,
   merged: boolean,
   from: PushedFrom,
+  pullable: boolean,
 ): { detail: string; choices: Choice[] } {
   const offered = forceOffered(message, plan);
   const replaces = offered && plan !== null ? plan.replaces : null;
@@ -82,7 +122,9 @@ export function branchRefusal(
     from.kind === 'elsewhere'
       ? `The remote has commits ${from.branch} does not. A pull brings them into the branch ` +
         `checked out, so check ${from.branch} out to pull them in.${forcing}`
-      : replaces?.kind === 'ownOnly' && leads
+      : !pullable
+        ? `The remote has commits this branch does not, and a pull here would not bring them in.${forcing}`
+        : replaces?.kind === 'ownOnly' && leads
         ? `The remote still has ${noLongerHas(replaces.commits)}: it was rebased, amended or ` +
           `reset since. Forcing puts the branch as it is now in ` +
           `${replaces.commits === 1 ? 'its place; pulling would bring it back' : 'their place; pulling would bring them back'}.`
@@ -92,7 +134,7 @@ export function branchRefusal(
     : '';
   const kept = merged && from.kind !== 'elsewhere' ? `\n\n${MERGE_KEPT}` : '';
   const choices =
-    from.kind === 'elsewhere'
+    from.kind === 'elsewhere' || !pullable
       ? offered
         ? [force]
         : []

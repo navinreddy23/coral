@@ -188,7 +188,11 @@ offered only for a branch refused for being behind. It leads, for the toolbar's 
 every commit it would replace was pushed from this clone by this identity and replaced since,
 the branch rebased, amended or reset after pushing; even then Enter answers nothing. Otherwise
 pulling leads. A branch that is not checked out is offered no pull, which would go into the one
-that is, and a tag turned away beside a branch that went through asks nothing.
+that is, and a tag turned away beside a branch that went through asks nothing. Nor does another
+branch git's push sent and had turned away. A pull answers only the branch it brings in: one
+following another name than it was pushed to pulls from where it was pushed. The rejection
+stays up until what it names has landed, through a pull that stops on conflicts, and a burst of
+later toasts drops those that go by themselves first.
 
 Context menus — local branch: checkout, rename, delete, push, pull, set upstream, stop tracking
 it, merge into current, rebase current onto, compare with another ref, create PR/MR, hide, solo,
