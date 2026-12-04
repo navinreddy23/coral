@@ -1569,7 +1569,7 @@ describe('the shell', () => {
       await fireEvent.click(item.closest('button') as HTMLButtonElement);
       const dialog = await waitFor(() => {
         const d = container.querySelector('[role="dialog"]');
-        if (!d?.textContent?.includes('Force push feature?')) throw new Error('no question');
+        if (!d?.textContent?.includes('Force push feature to origin?')) throw new Error('no question');
         return d as HTMLElement;
       });
       expect(dialog.textContent).toContain('the commit this branch had');
@@ -1577,6 +1577,52 @@ describe('the shell', () => {
       const force = [...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Force push');
       await fireEvent.click(force as HTMLButtonElement);
       await waitFor(() => expect(sent()).toEqual([{ kind: 'forcePush', lease }]));
+    });
+
+    /** Opens the push menu and picks its force. */
+    async function forceFromTheMenu(container: HTMLElement) {
+      const caret = [...container.querySelectorAll('button.caret')].find(
+        (b) => b.getAttribute('title') === 'Choose what to push',
+      ) as HTMLButtonElement;
+      await fireEvent.click(caret);
+      const item = await waitFor(() => {
+        const found = [...container.querySelectorAll('.menu .label')].find(
+          (e) => e.textContent?.trim() === 'Force push this branch',
+        );
+        if (!found) throw new Error('no menu');
+        return found;
+      });
+      await fireEvent.click(item.closest('button') as HTMLButtonElement);
+    }
+
+    const toastSaying = (container: HTMLElement, text: string) =>
+      waitFor(() => {
+        const found = [...container.querySelectorAll('.toast')].find((t) => t.textContent?.includes(text));
+        if (!found) throw new Error(`no toast saying ${text}`);
+        return found as HTMLElement;
+      });
+
+    it('says why there is nothing to force from the menu', async () => {
+      // Planned only where git's own push of the branch goes to the same name, once fetched:
+      // "needs a branch checked out and a remote" was said with both in place.
+      const { container } = await shell({ ...refusedThenForced({ kind: 'unproven' }), force_plan: null });
+      await forceFromTheMenu(container);
+
+      const toast = await toastSaying(container, 'Nothing to force push');
+      expect(toast.textContent).toContain('branch of the same name');
+      expect(sent()).toEqual([]);
+    });
+
+    it('says what went wrong when the force cannot be read', async () => {
+      const { container } = await shell({
+        ...refusedThenForced({ kind: 'unproven' }),
+        force_plan: new Error('fatal: bad object'),
+      });
+      await forceFromTheMenu(container);
+
+      const toast = await toastSaying(container, 'Could not read what a force would replace');
+      expect(toast.textContent).toContain('bad object');
+      expect(sent()).toEqual([]);
     });
   });
 

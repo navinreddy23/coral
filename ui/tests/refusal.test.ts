@@ -90,7 +90,7 @@ describe('branchRefusal', () => {
 describe('forceQuestion', () => {
   it('says how many of its own commits a force replaces, when that is all it replaces', () => {
     const q = forceQuestion(OWN);
-    expect(q.title).toBe('Force push feature?');
+    expect(q.title).toBe('Force push feature to origin?');
     expect(q.detail).toContain('2 commits');
   });
 

@@ -436,11 +436,20 @@ git: under `push.default=upstream` a branch following `origin/main` forced `main
 in `remote.<name>.push` lifts any lease.
 
 So `lease.rs` reads a plan once, the remote-tracking value `X` and the branch's tip, and the
-force is `--force-with-lease=refs/heads/<b>:X <remote> <tip>:refs/heads/<b>`: an explicit
-expectation, an explicit source, an explicit destination and no `+`. A fetch in between makes
+force is `--force-with-lease=refs/heads/<b>:X <remote> <tip>^{commit}:refs/heads/<b>`: an
+explicit expectation, an explicit source, an explicit destination and no `+`. The `^{commit}`
+is there because git reads a source as a ref name before an object id, and a branch may be
+named with forty hex digits. A fetch in between makes
 it "stale info", and the branch having moved here is refused before git is asked. Not
 `--force-if-includes`: with an explicit expectation git ignores it (git-push(1)). The cost is
 that an object id cannot carry `--set-upstream`, so a force leaves the upstream as it was.
+
+The same-name destination is only sure where git's own push would have gone there. After a
+refusal, git's rejected line `refs/heads/<b> -> refs/heads/<b>` says so. Force from the push
+menu has no such line, so it is planned only when `<b>@{push}` is `refs/remotes/<remote>/<b>`:
+a `remote.<name>.push` mapping to `me/*`, or a branch following another name, had it replace
+a teammate's branch of this one's name. Nothing is planned where git cannot resolve `@{push}`,
+which includes a branch never fetched from its remote.
 
 Whether Force leads the refusal is a separate question, asked so that a branch rebased after
 it was pushed is not answered with a pull, which brings the old commits back beside their
@@ -456,8 +465,17 @@ pins one fails without it:
    clone writes its remote-tracking refs with no reflog, and an expired or deleted oldest
    entry would otherwise hide the fetch that brought a commit in. Requiring the reflog to
    reach the ref's creation instead never let Force lead on a branch that came with the clone.
+   Entries go from the middle too: `gc` expires those whose commits a forced update left
+   unreachable. git warns "has gap" when each entry does not start where the next newer one
+   ends, and a reflog with a gap is not trusted.
 4. Every replaced commit's author and committer email is `user.email`. A remote-tracking ref
    pruned and pushed again has a reflog that knows only the push.
+
+The limit is the email. Someone committing under the same address — the same person on a
+second machine — whose commit reached this clone some way the tracking ref's reflog does not
+record, a pull from a URL or another remote's name, and was pushed on from here, passes all
+four. That is the one case where Force leads over commits this clone did not write; it is
+still a lease on what was read, and still never the button Enter presses.
 
 Anything unproven falls back to the pull-first question, which is always safe. Enter answers
 nothing when Force leads, so a key pressed to dismiss the dialog replaces nothing.

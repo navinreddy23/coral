@@ -200,8 +200,13 @@ async fn a_branch_that_follows_another_is_forced_to_its_own_name() {
     ]);
     repo.git(["config", "push.default", "upstream"]);
     let repo = repo.write("a.txt", "a\n").commit("a");
+    let (runner, loc) = open(&repo).await;
 
-    let plan = plan(&repo).await;
+    let plan = loc
+        .force_plan(&runner, Some("origin"), Some("feature"))
+        .await
+        .unwrap()
+        .expect("a plan for the branch named");
     assert_eq!(plan.lease.expect, None, "origin has no feature yet");
     assert_eq!(plan.replaces, Replaces::Unproven);
     force(&repo, &plan).await.unwrap();
@@ -361,6 +366,82 @@ async fn a_remote_tracking_ref_pruned_and_pushed_again_is_not_trusted_for_others
     assert_eq!(plan(&repo).await.replaces, Replaces::Unproven);
 }
 
+/// The menu's Force has no refusal line to say where the push went, and planned the branch's
+/// own name on origin whatever git's push of it does. Under a mapping to `me/*`, or with the
+/// branch following another name, that forced over a teammate's branch of the same name.
+#[tokio::test]
+async fn a_branch_whose_push_goes_elsewhere_is_not_planned() {
+    let (repo, _home, _origin) = pushed_feature();
+    let (runner, loc) = open(&repo).await;
+    repo.git([
+        "config",
+        "remote.origin.push",
+        "refs/heads/*:refs/heads/me/*",
+    ]);
+    assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
+
+    repo.git(["config", "--unset", "remote.origin.push"]);
+    repo.git(["branch", "--quiet", "--set-upstream-to", "origin/main"]);
+    repo.git(["config", "push.default", "upstream"]);
+    assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
+}
+
+/// A background gc expires reflog entries from the middle once a forced update has left their
+/// commits unreachable, and with them the fetch that brought a commit pushed from another
+/// machine under the same email. Every entry left read "update by push".
+#[tokio::test]
+async fn a_reflog_with_a_gap_is_not_trusted() {
+    let (repo, _home, origin) = pushed_feature();
+    let other = same_person_elsewhere(&origin);
+    other.git(&["checkout", "--quiet", "feature"]);
+    other.write("c.txt", "from the laptop\n");
+    other.git(&["add", "c.txt"]);
+    other.git(&["commit", "--quiet", "-m", "from the laptop"]);
+    other.git(&["push", "--quiet", "origin", "feature"]);
+    repo.git(["fetch", "--quiet", "origin"]);
+    other.write("c.txt", "from the laptop, amended\n");
+    other.git(&["commit", "--quiet", "--all", "--amend", "--no-edit"]);
+    other.git(&["push", "--quiet", "--force", "origin", "feature"]);
+    repo.git(["fetch", "--quiet", "origin"]);
+    repo.git(["reset", "--quiet", "--hard", "origin/feature"]);
+    let repo = repo.write("u.txt", "u\n").commit("u");
+    repo.git(["push", "--quiet", "origin", "feature"]);
+    repo.git([
+        "reflog",
+        "expire",
+        "--expire-unreachable=now",
+        "--expire=never",
+        "refs/remotes/origin/feature",
+    ]);
+    repo.git(["rebase", "--quiet", "--onto", "HEAD~2", "HEAD~1", "feature"]);
+    amend(&repo, "b, as reviewed\n");
+
+    assert_eq!(plan(&repo).await.replaces, Replaces::Unproven);
+}
+
+/// git reads a push's source as a ref name before an object id, and a branch named with forty
+/// hex digits is a name. One named as the tip was pushed in its place.
+#[tokio::test]
+async fn a_branch_named_like_the_tip_does_not_change_what_is_pushed() {
+    let (repo, _home, origin) = pushed_feature();
+    amend(&repo, "b, as reviewed\n");
+    let plan = plan(&repo).await;
+    let main = repo.git(["rev-parse", "main"]);
+    repo.git([
+        "update-ref",
+        &format!("refs/heads/{}", plan.lease.tip),
+        &main,
+    ]);
+
+    force(&repo, &plan).await.unwrap();
+
+    assert_eq!(at(&origin, "refs/heads/feature"), plan.lease.tip);
+}
+
+/// A teammate's spacing fix, fetched, pulled, and built on with a commit of this clone's own,
+/// pushed from here. Rewritten here with a twin of that fix that differs only in whitespace,
+/// both go. Patch ids ignore whitespace: matched away as the same change, the teammate's
+/// commit would leave only this clone's own, and Force would lead over it.
 #[tokio::test]
 async fn a_whitespace_twin_of_a_change_here_still_counts_as_replaced() {
     let (repo, _home, origin) = pushed_feature();
@@ -370,12 +451,17 @@ async fn a_whitespace_twin_of_a_change_here_still_counts_as_replaced() {
     other.git(&["add", "w.txt"]);
     other.git(&["commit", "--quiet", "-m", "spacing"]);
     other.git(&["push", "--quiet", "origin", "feature"]);
-    repo.git(["fetch", "--quiet", "origin"]);
-    let repo = repo.write("w.txt", "x = 1\n").commit("spacing");
+    repo.git(["pull", "--quiet", "--ff-only", "origin", "feature"]);
+    let repo = repo.write("o.txt", "mine\n").commit("mine");
+    repo.git(["push", "--quiet", "origin", "feature"]);
+    repo.git(["reset", "--quiet", "--hard", "HEAD~2"]);
+    let repo = repo
+        .write("w.txt", "x = 1\n")
+        .commit("spacing")
+        .write("o.txt", "mine, again\n")
+        .commit("mine");
 
-    let plan = plan(&repo).await;
-
-    assert_eq!(plan.replaces, Replaces::Unproven);
+    assert_eq!(plan(&repo).await.replaces, Replaces::Unproven);
 }
 
 #[tokio::test]

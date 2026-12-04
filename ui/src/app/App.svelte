@@ -42,7 +42,7 @@
     forcePlan,
     type PullRequest,
   } from '../ipc/commands';
-  import type { Ancestry, BlobSide, Verdict } from '../ipc/types';
+  import type { Ancestry, BlobSide, ForcePlan, Verdict } from '../ipc/types';
   import { chooseSavePath, saveBlob } from '../ipc/blob';
   import { ActionsState } from '../state/actions.svelte';
   import { CommitState } from '../state/commit.svelte';
@@ -3873,13 +3873,20 @@
   async function confirmForcePush() {
     const at = info?.path;
     if (at === undefined) return;
-    const plan = await forcePlan(at, null, null).catch(() => null);
+    let plan: ForcePlan | null;
+    try {
+      plan = await forcePlan(at, null, null);
+    } catch (e) {
+      if (inFront(at)) toasts.push('error', 'Could not read what a force would replace', messageOf(e), at);
+      return;
+    }
     if (!inFront(at)) return;
     if (plan === null) {
       toasts.push(
         'warn',
         'Nothing to force push',
-        'Force push needs a branch checked out and a remote to send it to.',
+        'Force push needs a branch checked out whose push goes to a branch of the same name, ' +
+          'fetched from that remote at least once.',
         at,
       );
       return;

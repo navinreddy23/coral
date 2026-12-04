@@ -68,7 +68,7 @@ export function branchRefusal(
 
 /** The question before a force asked for outright, from the push button's menu. */
 export function forceQuestion(plan: ForcePlan): { title: string; detail: string } {
-  const { branch, expect } = plan.lease;
+  const { remote, branch, expect } = plan.lease;
   const what =
     expect === null
       ? `The remote does not have ${branch}, as far as Coral last read it. It is created only ` +
@@ -79,7 +79,7 @@ export function forceQuestion(plan: ForcePlan): { title: string; detail: string 
         : 'The remote branch is replaced by this one. Commits on it that are not here are lost ' +
           'to anyone who has not already fetched them.';
   return {
-    title: `Force push ${branch}?`,
+    title: `Force push ${branch} to ${remote}?`,
     detail:
       `${what} git refuses if the remote has moved since Coral read it, so this cannot ` +
       'overwrite a change it has not seen.',

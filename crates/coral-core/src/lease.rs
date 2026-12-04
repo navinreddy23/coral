@@ -15,8 +15,8 @@ use crate::process::{GitCommand, GitRunner};
 use crate::remote::{Progress, PushResult};
 use crate::repo::RepoLocation;
 
-/// The most commits a force may be judged to replace. Beyond this it is not judged at all,
-/// so a branch reset onto something unrelated does not walk a whole history to say so.
+// The most commits a force may be judged to replace. Beyond this it is not judged at all,
+// so a branch reset onto something unrelated does not walk a whole history to say so.
 const JUDGED: u32 = 1000;
 
 /// Where a forced push goes and what it stands on.
@@ -56,7 +56,7 @@ pub struct ForcePlan {
     pub replaces: Replaces,
 }
 
-/// One entry of a remote-tracking ref's reflog: the value it took, and why.
+// One entry of a remote-tracking ref's reflog: the value it took, and why.
 struct Logged {
     oid: String,
     by_push: bool,
@@ -85,17 +85,7 @@ impl RepoLocation {
         remote: Option<&str>,
         branch: Option<&str>,
     ) -> Result<Option<ForcePlan>, CoralError> {
-        let branch = branch.map(|b| b.strip_prefix("refs/heads/").unwrap_or(b));
-        let target = match (remote, branch) {
-            (Some(r), Some(b)) => Some((r.to_owned(), b.to_owned())),
-            (None, None) => self.first_push_target(runner).await?,
-            (Some(r), None) => match self.head(runner).await? {
-                crate::repo::Head::Branch { name } => Some((r.to_owned(), name)),
-                _ => None,
-            },
-            (None, Some(_)) => None,
-        };
-        let Some((remote, branch)) = target else {
+        let Some((remote, branch)) = self.force_target(runner, remote, branch).await? else {
             return Ok(None);
         };
         if !self.remotes(runner).await?.iter().any(|r| r.name == remote) {
@@ -107,7 +97,7 @@ impl RepoLocation {
         else {
             return Ok(None);
         };
-        let tracking = format!("refs/remotes/{remote}/{branch}");
+        let tracking = tracking(&remote, &branch);
         let expect = self.resolved(runner, &tracking).await?;
         let replaces = match &expect {
             Some(x) => self.replaces(runner, &tracking, x, &tip).await?,
@@ -122,6 +112,53 @@ impl RepoLocation {
             },
             replaces,
         }))
+    }
+
+    // With no names, the push is the toolbar's, and its branch has no refusal line to say
+    // where it went: only a branch git's own push sends to the same name on that remote is
+    // planned. A mapping to `me/*`, or a branch following another name, had the force replace
+    // a teammate's branch of this one's name.
+    async fn force_target(
+        &self,
+        runner: &GitRunner,
+        remote: Option<&str>,
+        branch: Option<&str>,
+    ) -> Result<Option<(String, String)>, CoralError> {
+        let branch = branch.map(|b| b.strip_prefix("refs/heads/").unwrap_or(b));
+        Ok(match (remote, branch) {
+            (Some(r), Some(b)) => Some((r.to_owned(), b.to_owned())),
+            (Some(r), None) => match self.head(runner).await? {
+                crate::repo::Head::Branch { name } => Some((r.to_owned(), name)),
+                _ => None,
+            },
+            (None, Some(_)) => None,
+            (None, None) => match self.first_push_target(runner).await? {
+                Some((r, b)) if self.pushes_to(runner, &b).await? == Some(tracking(&r, &b)) => {
+                    Some((r, b))
+                }
+                _ => None,
+            },
+        })
+    }
+
+    // The remote-tracking ref of where git's own push of `branch` goes, after `push.default`,
+    // `remote.<name>.push` and `pushRemote` have had their say. See gitrevisions(7), @{push}.
+    async fn pushes_to(
+        &self,
+        runner: &GitRunner,
+        branch: &str,
+    ) -> Result<Option<String>, CoralError> {
+        let out = runner
+            .output_allowing(
+                GitCommand::read("rev-parse", self.display_path())
+                    .args(["rev-parse", "--verify", "--quiet", "--symbolic-full-name"])
+                    .arg("--end-of-options")
+                    .arg(format!("{branch}@{{push}}")),
+                &[1, 128],
+            )
+            .await?;
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        Ok((!name.is_empty()).then_some(name))
     }
 
     /// Pushes `lease.tip` over `lease.branch` on `lease.remote`, only while the remote still
@@ -144,30 +181,8 @@ impl RepoLocation {
     where
         F: FnMut(Progress),
     {
-        let ids = std::iter::once(&lease.tip).chain(&lease.expect);
-        if !ids.into_iter().all(|id| is_whole_id(id))
-            || !self
-                .remotes(runner)
-                .await?
-                .iter()
-                .any(|r| r.name == lease.remote)
-        {
-            return Err(CoralError::Refused {
-                label: "force push",
-                detail: format!("{lease:?} is not a push this repository can make"),
-            });
-        }
+        self.still_stands(runner, lease).await?;
         let local = format!("refs/heads/{}", lease.branch);
-        if self.resolved(runner, &local).await?.as_deref() != Some(lease.tip.as_str()) {
-            return Err(CoralError::Refused {
-                label: "force push",
-                detail: format!(
-                    "{} has moved since the push was refused, so what forcing would replace is \
-                     no longer what was asked about. Push again to see where it stands.",
-                    lease.branch
-                ),
-            });
-        }
         let cmd = GitCommand::network("push", self.display_path())
             .args(["push", "--porcelain", "--progress"])
             .arg(format!(
@@ -175,12 +190,50 @@ impl RepoLocation {
                 lease.expect.as_deref().unwrap_or_default()
             ))
             .arg(&lease.remote)
-            .arg(format!("{}:{local}", lease.tip));
+            // `^{commit}`: git reads a source as a ref name first, and a branch can be named
+            // with forty hex digits.
+            .arg(format!("{}^{{commit}}:{local}", lease.tip));
         self.send_push(runner, cmd, on_progress).await
     }
 
-    /// Whether everything a force would take off the remote is this clone's own, pushed from
-    /// here and replaced since: four checks, each catching what the others cannot.
+    async fn still_stands(&self, runner: &GitRunner, lease: &Lease) -> Result<(), CoralError> {
+        let refused = |detail: String| {
+            Err(CoralError::Refused {
+                label: "force push",
+                detail,
+            })
+        };
+        // A name would be resolved when the push runs: the bare lease again.
+        if !std::iter::once(&lease.tip)
+            .chain(&lease.expect)
+            .all(|id| is_whole_id(id))
+        {
+            return refused("a force stands on the commits Coral read, not on names".to_owned());
+        }
+        if !self
+            .remotes(runner)
+            .await?
+            .iter()
+            .any(|r| r.name == lease.remote)
+        {
+            return refused(format!(
+                "{} is no longer a remote of this repository, so there is nothing to force",
+                lease.remote
+            ));
+        }
+        let local = format!("refs/heads/{}", lease.branch);
+        if self.resolved(runner, &local).await?.as_deref() != Some(lease.tip.as_str()) {
+            return refused(format!(
+                "{} has moved since Coral read it for this force, so what it would replace is \
+                 no longer what was asked about. Push again to see where it stands.",
+                lease.branch
+            ));
+        }
+        Ok(())
+    }
+
+    // Whether everything a force would take off the remote is this clone's own, pushed from
+    // here and replaced since: four checks, each catching what the others cannot.
     async fn replaces(
         &self,
         runner: &GitRunner,
@@ -217,8 +270,8 @@ impl RepoLocation {
         })
     }
 
-    /// Every commit replaced was written and committed by the identity this repository
-    /// commits as. The one check a pruned or expired reflog cannot fool.
+    // Every commit replaced was written and committed by the identity this repository
+    // commits as. The one check a pruned or expired reflog cannot fool.
     async fn all_by_this_identity(
         &self,
         runner: &GitRunner,
@@ -245,9 +298,9 @@ impl RepoLocation {
         }))
     }
 
-    /// The remote-tracking ref last took `expect`, and every commit replaced was reachable
-    /// from a value it took by being pushed from here, and from no value it took any other
-    /// way: a fetch, a pull, the clone, a rename, or one older than its reflog.
+    // The remote-tracking ref last took `expect`, and every commit replaced was reachable
+    // from a value it took by being pushed from here, and from no value it took any other
+    // way: a fetch, a pull, the clone, a rename, or one older than its reflog.
     async fn pushed_from_here_only(
         &self,
         runner: &GitRunner,
@@ -294,10 +347,21 @@ impl RepoLocation {
         let n = entries.len();
         // `log -g` skips an entry whose commit is gone and a background gc can expire entries
         // between the reads, so the count is checked against the reflog's own.
-        let at_oldest = self
-            .resolved(runner, &format!("{tracking}@{{{}}}", n - 1))
+        let out = runner
+            .output_allowing(
+                GitCommand::read("rev-parse", self.display_path())
+                    .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+                    .arg(format!("{tracking}@{{{}}}", n - 1)),
+                &[1, 128],
+            )
             .await?;
-        if at_oldest.as_deref() != Some(oldest.oid.as_str()) {
+        if String::from_utf8_lossy(&out.stdout).trim() != oldest.oid {
+            return Ok(None);
+        }
+        // Walking to the oldest entry, git checks that each one starts where the next newer
+        // one ends. An expiry of unreachable entries takes them from the middle after a forced
+        // update, and with them the fetch that brought a commit in.
+        if String::from_utf8_lossy(&out.stderr).contains("has gap after") {
             return Ok(None);
         }
         let before = self
@@ -332,7 +396,7 @@ impl RepoLocation {
             .collect())
     }
 
-    /// `git rev-list --count` over `args`, read from stdin so a long reflog fits.
+    // `git rev-list --count` over `args`, read from stdin so a long reflog fits.
     async fn counted(&self, runner: &GitRunner, args: &[String]) -> Result<u32, CoralError> {
         let out = runner
             .output(
@@ -347,7 +411,7 @@ impl RepoLocation {
             .unwrap_or(u32::MAX))
     }
 
-    /// What `name` names, or `None` when it names nothing.
+    // What `name` names, or `None` when it names nothing.
     async fn resolved(&self, runner: &GitRunner, name: &str) -> Result<Option<String>, CoralError> {
         let out = runner
             .output_allowing(
@@ -367,4 +431,8 @@ impl RepoLocation {
             .await?;
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
     }
+}
+
+fn tracking(remote: &str, branch: &str) -> String {
+    format!("refs/remotes/{remote}/{branch}")
 }
