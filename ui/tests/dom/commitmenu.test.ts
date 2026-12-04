@@ -1142,6 +1142,33 @@ describe('the branch and tag menu', () => {
     });
   });
 
+  it('moves no tag on Enter, which answers no question that loses something', async () => {
+    // "Yes" was the default answer, so Enter moved a tag anyone else may already have.
+    const { container } = await shell(
+      {
+        repo_refs: [on('v1.0.0', { kind: 'tag', annotated: false })],
+        rev_ancestry: 'behind',
+      },
+      true,
+    );
+    await expand(container, 'Tags');
+    await refMenu(container, 'v1.0.0');
+    await fireEvent.click(itemNamed(container, 'Fast-forward v1.0.0 to master…'));
+    const dialog = await waitFor(() => {
+      const found = container.querySelector('[role="dialog"]');
+      if (!found) throw new Error('no question yet');
+      return found as HTMLElement;
+    });
+    const yes = [...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Yes');
+    expect(yes?.classList.contains('danger')).toBe(true);
+    expect(yes?.classList.contains('primary')).toBe(false);
+
+    await fireEvent.keyDown(document.activeElement ?? dialog, { key: 'Enter' });
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'repo_action')).toBe(false);
+  });
+
   it('moves no tag when the question is dismissed', async () => {
     const { container } = await shell(
       {

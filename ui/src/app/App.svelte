@@ -816,7 +816,11 @@
     return choice === null ? null : text;
   }
 
-  /** Asks before something that cannot be undone. */
+  /**
+   * Asks before something that cannot be undone: a tag moved under others, a draft replaced,
+   * a profile or the recent list forgotten. Yes is marked and is not the default, so Enter
+   * answers nothing.
+   */
   async function confirmThat(title: string, detail: string): Promise<boolean> {
     const { choice } = await ask({
       title,
@@ -824,7 +828,7 @@
       asksText: false,
       placeholder: '',
       initial: '',
-      choices: [{ id: 'yes', label: 'Yes', primary: true }],
+      choices: [{ id: 'yes', label: 'Yes', danger: true }],
     });
     return choice !== null;
   }
