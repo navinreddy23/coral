@@ -81,7 +81,8 @@ impl RepoLocation {
             Compared::Staged => cmd.arg("--cached"),
             Compared::Commit(rev) => cmd.arg(format!("{rev}^")).arg(rev),
         };
-        runner.launch(&cmd.arg("--").arg(file))
+        // Literal: `pages/[id].tsx` would also open `pages/d.tsx`.
+        runner.launch(&cmd.literal_paths([file]))
     }
 
     /// Opens a conflicted file in the configured merge tool, which stages it when the tool
@@ -98,8 +99,8 @@ impl RepoLocation {
             });
         }
         let cmd = GitCommand::write("mergetool", self.display_path())
-            .args(["mergetool", "--no-prompt", "--gui", "--"])
-            .arg(file);
+            .args(["mergetool", "--no-prompt", "--gui"])
+            .literal_paths([file]);
         runner.launch(&cmd)
     }
 }

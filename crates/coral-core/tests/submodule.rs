@@ -358,6 +358,40 @@ fn removing_a_submodule_takes_its_working_copy_its_entry_and_its_clone() {
     assert!(listed.is_empty(), "{listed:?}");
 }
 
+/// git reads a path as a pattern as well, and `lib[1]` matches `lib1`: removing the submodule
+/// took the file beside it off the disk and out of the index with it.
+#[test]
+fn removing_a_submodule_named_like_a_pattern_removes_nothing_the_pattern_also_matches() {
+    let inner = TestRepo::new().write("lib.txt", "v1").commit("inner one");
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    // Before the file: `submodule add` reads the path as a pattern too, and refuses it as
+    // already in the index once `lib1` is.
+    repo.git([
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        inner.path().to_str().unwrap(),
+        "lib[1]",
+    ]);
+    let repo = repo
+        .commit("add the submodule")
+        .write("lib1", "not a submodule\n")
+        .commit("a file the pattern matches");
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_remove(&runner, "lib[1]", true).await.unwrap();
+    });
+
+    assert!(!repo.path().join("lib[1]").exists(), "the submodule went");
+    assert!(
+        repo.path().join("lib1").exists(),
+        "the file beside it stayed"
+    );
+    assert_eq!(repo.git(["ls-files", "--", ":(literal)lib1"]), "lib1");
+}
+
 #[test]
 fn an_update_to_the_branch_tip_is_a_different_operation_from_one_to_the_recorded_commit() {
     // Without --remote git checks out what the superproject records; with it, git fetches the

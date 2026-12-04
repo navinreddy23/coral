@@ -420,8 +420,8 @@ impl RepoLocation {
         runner
             .output(
                 GitCommand::write("submodule", self.display_path())
-                    .args(["submodule", "sync", "--"])
-                    .arg(path),
+                    .args(["submodule", "sync"])
+                    .literal_paths([path]),
             )
             .await?;
         // `set-url` writes the file and stages nothing, unlike `submodule add` and `rm`; left
@@ -473,20 +473,22 @@ impl RepoLocation {
         if force {
             ask = ask.arg("--force");
         }
-        runner.output(ask.arg("--").arg(path)).await?;
+        // Literal throughout: git reads a path as a pattern too, so `lib[1]` also meant the
+        // file `lib1` beside it, and removing the submodule deleted that.
+        runner.output(ask.literal_paths([path])).await?;
 
         let mut deinit =
             GitCommand::write("submodule", self.display_path()).args(["submodule", "deinit"]);
         if force {
             deinit = deinit.arg("--force");
         }
-        runner.output(deinit.arg("--").arg(path)).await?;
+        runner.output(deinit.literal_paths([path])).await?;
 
         let mut remove = GitCommand::write("rm", self.display_path()).arg("rm");
         if force {
             remove = remove.arg("--force");
         }
-        runner.output(remove.arg("--").arg(path)).await?;
+        runner.output(remove.literal_paths([path])).await?;
 
         // The clone itself, which neither of the above touches.
         let modules = self.git_path("modules");
@@ -752,8 +754,9 @@ impl RepoLocation {
         if remote {
             cmd = cmd.arg("--remote");
         }
-        // `--` so a submodule whose path starts with a dash is not read as a flag.
-        cmd = cmd.arg("--").arg(only);
+        // Literal, so a submodule whose path starts with a dash is not read as a flag and one
+        // named like a pattern does not update the others it matches.
+        cmd = cmd.literal_paths([only]);
         if let Some((name, value)) = ssh_env(ssh) {
             cmd = cmd.env(name, value);
         }
