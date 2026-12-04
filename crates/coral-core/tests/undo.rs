@@ -1704,3 +1704,59 @@ async fn a_commit_undone_and_unstaged_is_redone_clean() {
     assert_eq!(repo.git(["rev-parse", "HEAD"]), commit);
     assert_eq!(repo.git(["status", "--porcelain"]), "");
 }
+
+/// Undoing a deleted branch that nothing has checked out puts a ref back and touches no file,
+/// so work in the worktree has nothing to fear from it. It was refused over that work, and the
+/// cleanup sheet's undo with it.
+#[tokio::test]
+async fn a_deleted_branch_comes_back_beside_work_in_the_worktree() {
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    repo.git(["branch", "doomed"]);
+    let (runner, loc) = open(&repo).await;
+    let head = repo.git(["rev-parse", "HEAD"]);
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    loc.branch_delete(&runner, "doomed", true).await.unwrap();
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("delete doomed", before, after, Restore::Worktree)
+        .unwrap();
+    std::fs::write(repo.path().join("a.txt"), "being written\n").unwrap();
+
+    loc.undo_step(&runner, true).await.expect("undo applies");
+    assert_eq!(repo.git(["rev-parse", "doomed"]), head);
+    loc.undo_step(&runner, false).await.expect("redo applies");
+    assert_eq!(repo.git(["branch", "--list", "doomed"]), "");
+
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "being written\n"
+    );
+}
+
+/// HEAD staying put is not enough while a merge is under way: its conflicts are in the
+/// worktree, and undoing the pull that started it is still refused over them.
+#[tokio::test]
+async fn a_pull_stopped_on_a_conflict_is_still_refused_over_its_conflicts() {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    repo.git(["checkout", "-q", "-b", "theirs"]);
+    let repo = repo.write("a.txt", "theirs\n").commit("their a");
+    let theirs = repo.git(["rev-parse", "HEAD"]);
+    repo.git(["checkout", "-q", "main"]);
+    repo.git(["branch", "-D", "theirs"]);
+    let repo = repo.write("a.txt", "mine\n").commit("my a");
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["update-ref", "refs/remotes/origin/main", &theirs]);
+    let merged = repo
+        .command(["merge", "refs/remotes/origin/main"])
+        .output()
+        .unwrap();
+    assert!(!merged.status.success(), "the merge stops");
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("pull", before, after, Restore::Worktree)
+        .unwrap();
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
+    assert_eq!(refused.code(), "refused", "{refused}");
+    assert_eq!(repo.git(["rev-parse", "refs/remotes/origin/main"]), theirs);
+}

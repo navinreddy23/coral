@@ -579,6 +579,37 @@ impl RepoLocation {
         restore: Restore,
         label: &'static str,
     ) -> Result<(), CoralError> {
+        // A step that leaves HEAD on the same branch at the same commit puts refs back and
+        // nothing else: the files describe that commit before and after. Restoring a deleted
+        // branch nobody had checked out was refused over work it never touches. Not while an
+        // operation is under way, whose conflicts the worktree holds.
+        let head_stays = target.head_branch == from.head_branch
+            && target.head_oid == from.head_oid
+            && self.op_state() == OpState::Clean;
+        let files = if head_stays {
+            None
+        } else {
+            Some(self.files_for(runner, target, restore, label).await?)
+        };
+
+        // `diff` is called on the current state, so the second side is where to end up.
+        for (name, now, then) in from.diff(target) {
+            self.restore_ref(runner, &name, now, then, target).await?;
+        }
+        if let Some(files) = files {
+            self.put_head_back(runner, target, files).await?;
+        }
+        Ok(())
+    }
+
+    /// How the files come back for a step that moves HEAD, once it is known to lose nothing.
+    async fn files_for(
+        &self,
+        runner: &GitRunner,
+        target: &RefSnapshot,
+        restore: Restore,
+        label: &'static str,
+    ) -> Result<Restore, CoralError> {
         // Files that already hold where this lands are written by neither reset, and the hard
         // one leaves the index matching them too: soft, a commit redone after its change was
         // unstaged came back with that change staged against itself.
@@ -594,12 +625,15 @@ impl RepoLocation {
         if restore == Restore::Worktree {
             self.nothing_in_the_way(runner, target, label).await?;
         }
+        Ok(restore)
+    }
 
-        // `diff` is called on the current state, so the second side is where to end up.
-        for (name, now, then) in from.diff(target) {
-            self.restore_ref(runner, &name, now, then, target).await?;
-        }
-
+    async fn put_head_back(
+        &self,
+        runner: &GitRunner,
+        target: &RefSnapshot,
+        files: Restore,
+    ) -> Result<(), CoralError> {
         // HEAD last, so the checkout lands on refs that are already correct.
         match (&target.head_branch, &target.head_oid) {
             (Some(branch), _) => self.checkout(runner, branch).await?,
@@ -610,12 +644,12 @@ impl RepoLocation {
         // Checking out the branch you are already on is a no-op, so moving its ref underneath
         // leaves the index and worktree describing the old commit.
         //
-        // Hard is safe only because the guard above established that the worktree holds
-        // nothing this would overwrite. Soft is what undoes a commit: the branch steps back and
-        // the change it carried lands in the index, which is where the user left it a moment
-        // ago and where they can put it straight back.
+        // Hard is safe only because the guard established that the worktree holds nothing
+        // this would overwrite. Soft is what undoes a commit: the branch steps back and the
+        // change it carried lands in the index, which is where the user left it a moment ago
+        // and where they can put it straight back.
         if let (Some(_), Some(oid)) = (&target.head_branch, &target.head_oid) {
-            let mode = match restore {
+            let mode = match files {
                 Restore::Worktree => crate::ops::ResetMode::Hard,
                 Restore::KeepChanges => crate::ops::ResetMode::Soft,
                 Restore::KeepWorktree => crate::ops::ResetMode::Mixed,
@@ -941,8 +975,6 @@ impl RepoLocation {
                 ),
             });
         }
-        // Redo puts the operation back and leaves the files as it did. For a commit that is
-        // matching them again, since leaving the change staged as well would double it.
         let restore = if backwards { entry.restore } else { entry.redo };
         self.restore_refs(runner, &target, &from, restore, verb)
             .await?;
