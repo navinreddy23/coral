@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
-import { render, waitFor } from '@testing-library/svelte';
+import { cleanup, render, waitFor } from '@testing-library/svelte';
 import { fireEvent } from '@testing-library/dom';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { decodeFrame, oidOf } from '../../src/graph/frame';
 
@@ -35,12 +35,23 @@ const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 vi.mock('../../src/ipc/invoke', () => ({ invoke, isPreview: () => false }));
 // The window subscribes to terminal output and to repository changes. Neither channel
-// exists without the Tauri shell, and the real `listen` throws rather than returning.
-vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => undefined }));
+// exists without the Tauri shell, and the real `listen` throws rather than returning. The
+// handlers are kept so a test can say a shell exited.
+const listeners = vi.hoisted(() => new Map<string, (event: { payload: unknown }) => void>());
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: async (name: string, handler: (event: { payload: unknown }) => void) => {
+    listeners.set(name, handler);
+    return () => listeners.delete(name);
+  },
+}));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
 
 import App from '../../src/app/App.svelte';
+
+// Each test mounts its own window, and every window listens on the one `window`: left mounted,
+// the earlier ones answered the keys a later test pressed, and a toggle toggled them all.
+afterEach(cleanup);
 
 const A = '/repos/alpha';
 const B = '/repos/beta';
@@ -355,6 +366,121 @@ describe('two repositories in two tabs', () => {
     const panes = [...container.querySelectorAll('.term .pane')] as HTMLElement[];
     expect(panes).toHaveLength(2);
     expect(panes.filter((p) => !p.hidden)).toHaveLength(1);
+  });
+
+  it('keeps the very pane across a tab switch, rather than one rebuilt in its place', async () => {
+    // A switch puts the loading screen up in place of the workspace, and the terminal was
+    // inside the workspace: every pane was rebuilt on every switch, blank in front of a shell
+    // still running, and what it printed meanwhile went nowhere.
+    const { container } = await shell();
+    await waitFor(() => {
+      if (container.querySelector('.term .pane') === null) throw new Error('no pane yet');
+    });
+    const alpha = container.querySelector('.term .pane');
+
+    await switchTo(container, 'beta');
+    await waitFor(() => {
+      if (!container.textContent?.includes('beta commit')) throw new Error('not beta yet');
+    });
+    await switchTo(container, 'alpha');
+    await waitFor(() => {
+      if (!container.textContent?.includes('alpha commit')) throw new Error('not alpha yet');
+    });
+
+    expect([...container.querySelectorAll('.term .pane')]).toContain(alpha);
+  });
+
+  it('keeps the pane while the new-tab page is up', async () => {
+    const { container } = await shell();
+    await waitFor(() => {
+      if (container.querySelector('.term .pane') === null) throw new Error('no pane yet');
+    });
+    const alpha = container.querySelector('.term .pane');
+
+    await fireEvent.keyDown(window, { key: 't', ctrlKey: true });
+    await waitFor(() => {
+      if (!container.textContent?.includes('Repositories')) throw new Error('no start page yet');
+    });
+    expect(container.querySelector<HTMLElement>('.term')?.hidden).toBe(true);
+    await fireEvent.keyDown(window, { key: 'w', ctrlKey: true });
+    await waitFor(() => {
+      if (container.textContent?.includes('Repositories')) throw new Error('still on it');
+    });
+
+    expect(container.querySelector('.term .pane')).toBe(alpha);
+    expect(container.querySelector<HTMLElement>('.term')?.hidden).toBe(false);
+  });
+
+  it('keeps the pane while the terminal is hidden, so it comes back showing what it did', async () => {
+    // Hiding the terminal unmounted every pane while their shells ran on. Shown again, it was
+    // a blank pane with no prompt, and whatever the shell printed meanwhile had gone nowhere.
+    const { container } = await shell();
+    await waitFor(() => {
+      if (container.querySelector('.term .pane') === null) throw new Error('no pane yet');
+    });
+    const pane = container.querySelector('.term .pane');
+    const toggle = () => fireEvent.keyDown(window, { key: '`', ctrlKey: true });
+
+    await toggle();
+    await waitFor(() => {
+      const term = container.querySelector<HTMLElement>('.term');
+      if (term !== null && !term.hidden) throw new Error('still showing');
+    });
+    expect(container.querySelector('.term .pane')).toBe(pane);
+
+    await toggle();
+    await waitFor(() => {
+      if (container.querySelector<HTMLElement>('.term')?.hidden !== false) {
+        throw new Error('not back');
+      }
+    });
+    expect(container.querySelector('.term .pane')).toBe(pane);
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'terminal_open')).toHaveLength(1);
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'terminal_close')).toHaveLength(0);
+  });
+
+  it('gives the keys back when the terminal is hidden, and takes them when it is shown', async () => {
+    // A hidden pane that kept the focus would send what is typed next to a shell nobody sees.
+    const { container } = await shell();
+    await waitFor(() => {
+      if (!container.querySelector('.term')?.contains(document.activeElement)) {
+        throw new Error('the terminal never took the keys');
+      }
+    });
+    const toggle = () => fireEvent.keyDown(window, { key: '`', ctrlKey: true });
+
+    await toggle();
+    await waitFor(() => {
+      if (container.querySelector('.term')?.contains(document.activeElement)) {
+        throw new Error('the hidden terminal kept the keys');
+      }
+    });
+
+    await toggle();
+    await waitFor(() => {
+      if (!container.querySelector('.term')?.contains(document.activeElement)) {
+        throw new Error('the terminal shown again did not take the keys');
+      }
+    });
+  });
+
+  it('starts a shell again when the terminal is shown after the last one exited', async () => {
+    // Rebuilt on every showing, the pane started one; kept, it has to notice it needs one.
+    const { container } = await shell();
+    await waitFor(() => {
+      if (!listeners.has('terminal://11/closed')) throw new Error('not listening yet');
+    });
+    listeners.get('terminal://11/closed')?.({ payload: null });
+    const toggle = () => fireEvent.keyDown(window, { key: '`', ctrlKey: true });
+
+    await toggle();
+    await toggle();
+
+    await waitFor(() => {
+      const opened = invoke.mock.calls.filter(([cmd]) => cmd === 'terminal_open');
+      if (opened.length < 2) throw new Error('no second shell');
+    });
+    expect(container.querySelectorAll('.term .pane')).toHaveLength(1);
   });
   it('stops showing the last repository the moment its tab is left', async () => {
     // Opening a repository is a read, and on a kernel-sized one it is long enough to stand and

@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import Close from './Close.svelte';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { FitAddon } from '@xterm/addon-fit';
   import { WebLinksAddon } from '@xterm/addon-web-links';
   import { Terminal } from '@xterm/xterm';
@@ -16,10 +16,13 @@
   } from '../state/terminal.svelte';
   import type { Theme } from '../state/theme.svelte';
 
-  const { session, path, theme, fontSize = 12, onClose }: {
+  const { session, path, theme, open, active, fontSize = 12, onClose }: {
     session: TerminalState;
     path: string;
     theme: Theme;
+    open: boolean;
+    /** Whether this pane's repository is the tab on screen. */
+    active: boolean;
     onClose: () => void;
     /** The text size in pixels. Changed in place, keeping the scrollback. */
     fontSize?: number;
@@ -38,6 +41,7 @@
   let term: Terminal | null = null;
   let fit: FitAddon | null = null;
   let stop: (() => void) | null = null;
+  let ended = false;
 
   /**
    * The palette, read from the page's own tokens.
@@ -147,6 +151,22 @@
     if (term) term.options.theme = palette();
   });
 
+  // The pane outlives the terminal being put away, so what mounting it did, the next showing
+  // has to: take the keys, and start a shell again if the last one exited. Putting it away
+  // gives the keys back, or they would go on into a shell nobody can see.
+  let wasOpen = untrack(() => open);
+  $effect(() => {
+    const now = open;
+    if (now && !wasOpen && untrack(() => active)) void showAgain();
+    if (!now && wasOpen && host?.contains(document.activeElement)) term?.blur();
+    wasOpen = now;
+  });
+
+  async function showAgain() {
+    if (ended) await restart();
+    else term?.focus();
+  }
+
   /** A new size refits the grid and tells the shell how many columns it now has. */
   $effect(() => {
     const size = fontSize;
@@ -167,11 +187,13 @@
     if (opened === null || !term) return;
     id = opened.id;
     shell = opened.shell;
+    ended = false;
     const listening = await terminalListen(
       opened.id,
       (text) => term?.write(text),
       () => {
         term?.writeln('\r\n\x1b[2m[the shell exited]\x1b[0m');
+        ended = true;
         void session.stop(path);
       },
     );

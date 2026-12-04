@@ -1306,6 +1306,11 @@
   // The tab in front could not be opened because its folder is no longer there.
   const gone = $derived(error !== null && tabs.active?.missing === true);
 
+  // Where the graph is up, the only place the terminal is shown: the start page, a folder that
+  // has gone and the loading screen each take its place.
+  const graphUp = $derived(!onStart && !(gone && tabs.active) && graph.frame !== null);
+  const showTerminal = $derived(terminal.open && info !== null && graphUp);
+
   // Choosing the tab already in front loads nothing, so a folder put back is opened from here.
   async function lookAgain() {
     await tabs.refresh();
@@ -6554,6 +6559,13 @@
     </div>
   {/if}
 
+  <!-- Around whatever takes the window's middle, rather than only around the graph, so the
+       terminal beside it is not unmounted when the graph makes way for another screen. -->
+  <div
+    class="workspace"
+    class:bare={!graphUp}
+    class:beside={showTerminal && terminal.dock === 'right'}
+  >
   <!--
     Shown when asked for, and whenever there is nothing else to show. It takes the place of the
     workspace rather than covering the window, so the tab bar it was reached from is still
@@ -6598,10 +6610,6 @@
       stage={!info ? 'opening' : graph.provisional ? 'ordering' : 'walking'}
     />
   {:else if graph.frame}
-    <div
-      class="workspace"
-      class:beside={terminal.open && terminal.dock === 'right'}
-    >
     <div
       class="body"
       bind:clientWidth={frameWidth}
@@ -7174,43 +7182,50 @@
       {/if}
     {/if}
     </div>
+  {/if}
 
-    {#if terminal.open && info}
-      <Splitter
-        label="Resize the terminal"
-        value={terminal.size}
-        min={120}
-        max={900}
-        grows={terminal.dock === 'right' ? 'left' : 'left'}
-        vertical={terminal.dock === 'bottom'}
-        onresize={(px) => terminal.setSize(px)}
-        onreset={() => terminal.setDock(terminal.dock)}
-      />
-      <div
-        class="term"
-        style:height={terminal.dock === 'bottom' ? `${terminal.size}px` : undefined}
-        style:width={terminal.dock === 'right' ? `${terminal.size}px` : undefined}
-      >
-        <!-- One pane per repository whose terminal has been shown, the inactive ones hidden
-             rather than unmounted. A single pane showed the shell of whichever tab was open
-             first; rebuilding it per tab fixed that but threw away the scrollback and the
-             subscription, so coming back to a tab showed a blank pane in front of a shell
-             that was still running. -->
-        {#each terminalsFor as repo (repo)}
-          <div class="pane" hidden={repo !== info.path}>
-            <Terminal
-              session={terminal}
-              path={repo}
-              theme={theme.current}
-              fontSize={views.current.terminalFontSize}
-              onClose={() => (terminal.open = false)}
-            />
-          </div>
-        {/each}
-      </div>
-    {/if}
+  {#if showTerminal}
+    <Splitter
+      label="Resize the terminal"
+      value={terminal.size}
+      min={120}
+      max={900}
+      grows={terminal.dock === 'right' ? 'left' : 'left'}
+      vertical={terminal.dock === 'bottom'}
+      onresize={(px) => terminal.setSize(px)}
+      onreset={() => terminal.setDock(terminal.dock)}
+    />
+  {/if}
+  <!-- Hidden rather than unmounted whenever it is not shown, for the same reason as the panes
+       inside it: unmounted, it came back blank in front of shells still running. -->
+  {#if terminalsFor.length > 0}
+    <div
+      class="term"
+      hidden={!showTerminal}
+      style:height={terminal.dock === 'bottom' ? `${terminal.size}px` : undefined}
+      style:width={terminal.dock === 'right' ? `${terminal.size}px` : undefined}
+    >
+      <!-- One pane per repository whose terminal has been shown, the inactive ones hidden
+           rather than unmounted. A single pane showed the shell of whichever tab was open
+           first; rebuilding it per tab fixed that but threw away the scrollback and the
+           subscription, so coming back to a tab showed a blank pane in front of a shell
+           that was still running. -->
+      {#each terminalsFor as repo (repo)}
+        <div class="pane" hidden={repo !== info?.path}>
+          <Terminal
+            session={terminal}
+            path={repo}
+            theme={theme.current}
+            fontSize={views.current.terminalFontSize}
+            open={showTerminal}
+            active={repo === info?.path}
+            onClose={() => (terminal.open = false)}
+          />
+        </div>
+      {/each}
     </div>
   {/if}
+  </div>
 
   <!-- Not while the new-tab page is up: the strip presents it as a tab of its own, and a line
        naming another tab's branch under a page with no repository on it is describing
@@ -7366,10 +7381,14 @@
     gap: var(--space-1); padding: 0 var(--space-2) var(--space-2); background: var(--bg-1);
   }
   .workspace.beside { flex-direction: row; }
+  /* The start page, the loading screen and a gone folder are not cards on the ground, and laid
+     out as they were before the workspace was around them. */
+  .workspace.bare { gap: 0; padding: 0; background: none; }
   .term {
     flex: 0 0 auto; display: flex; min-height: 0; min-width: 0;
     border: var(--hairline) solid var(--border); border-radius: var(--radius-3); overflow: hidden;
   }
+  .term[hidden] { display: none; }
   .term .pane { flex: 1; display: flex; min-width: 0; min-height: 0; }
   .term .pane[hidden] { display: none; }
   .term :global(.terminal) { flex: 1; min-width: 0; }
