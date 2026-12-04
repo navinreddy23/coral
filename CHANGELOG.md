@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.0.0
+
+### Changed
+
+- **Commits are listed by date, newest first across every branch, as GitKraken lists them.**
+  A branch worked on this week is near the top however long the branch merged before it was.
+  On a Raspberry Pi kernel tree, rpi-7.4.y and rpi-7.3.y were 1,074 and 25,588 rows down, under
+  a stable release merged into rpi-6.18.y, and are now the 4th and 14th rows. Each branch's
+  commits in one run, as before, is the other choice under Settings → Appearance → Commit order.
+  Changing it walks the open repository again.
+- **`coral graph` lists by date too.** `--topo-order` gives the order it used before, and
+  scripts that relied on it need the flag.
+- **A branch's line runs on to its commit while the column has room.** By date a branch's
+  commits can be thousands of rows apart, and its line used to stop 500 rows after it was last
+  drawn to. Lines are now given up only where more than eight are open, the furthest from their
+  commit first, and never within a hundred rows of the commit they lead to. Where a history is
+  that crowded, as the Linux kernel's is everywhere by date, the column still holds 31 lanes,
+  drawn tighter; GitKraken draws about a hundred there and scrolls sideways.
+
 ## 1.9.5
 
 ### Added
