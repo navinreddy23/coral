@@ -76,6 +76,7 @@
   import { repoIdentity } from '../ipc/profiles';
   import type { HostKey, IdentityScopes } from '../ipc/types';
   import Menu, { type MenuItem } from './Menu.svelte';
+  import { topModal } from './modal';
   import HostMark, { hostOf, type HostMarkKind } from './HostMark.svelte';
   import RefMark from './RefMark.svelte';
   import Toasts from './Toasts.svelte';
@@ -330,22 +331,38 @@
     );
   }
 
+  /** Changing tab puts a question away rather than answering it, so it works over any. */
+  const TAB_KEYS = new Set(['tab.next', 'tab.previous']);
   /**
-   * The window's keys that still mean something with a modal over it: the ones that open one,
-   * and changing tab, which puts a question away rather than answering it.
+   * The keys that open a sheet of their own. Over a dialog drawn beneath the palette's layer,
+   * one marked `data-layer="sheet"`, what they open shows above it; over any other it opened
+   * beneath the scrim and took the focus there, and a command chosen from the palette ran
+   * behind the question. Over the palette itself only its own key works, to close it.
    */
-  const OVER_MODALS = new Set(['palette', 'preferences', 'help', 'tab.next', 'tab.previous']);
+  const OPENERS = new Set(['palette', 'preferences', 'help']);
+
+  /** Whether a key may reach the window with `top` open over it. */
+  function passesOver(top: HTMLElement, e: ReturnType<typeof keyEventOf>, target: EventTarget | null): boolean {
+    if (tabJump(e) !== null) return true;
+    const binding = resolve(e, isTextTarget(target) ? 'message' : 'global');
+    if (binding === null) return false;
+    const layer = top.dataset.layer;
+    return (
+      TAB_KEYS.has(binding.id) ||
+      (OPENERS.has(binding.id) && layer === 'sheet') ||
+      (binding.id === 'palette' && layer === 'palette')
+    );
+  }
 
   function onKey(event: KeyboardEvent) {
     // An open menu has the keys: the arrows that step through it moved the graph beneath.
     if (event.target instanceof Element && event.target.closest('[role="menu"]')) return;
     const e = keyEventOf(event);
-    // So does a modal question or sheet. Ctrl+Z under "Delete this branch?" undid the last
-    // operation behind it, and the arrows and the letters moved and staged under the scrim.
-    if (event.target instanceof Element && event.target.closest('[aria-modal="true"]')) {
-      const binding = resolve(e, isTextTarget(event.target) ? 'message' : 'global');
-      if (tabJump(e) === null && (binding === null || !OVER_MODALS.has(binding.id))) return;
-    }
+    // So does a modal question or sheet, wherever the focus is. Ctrl+Z under "Delete this
+    // branch?" undid the last operation behind it, and the arrows and the letters moved and
+    // staged under the scrim.
+    const top = topModal();
+    if (top !== undefined && !passesOver(top, e, event.target)) return;
     const jump = tabJump(e);
     if (jump !== null) {
       const target = tabs.session.tabs[jump - 1];

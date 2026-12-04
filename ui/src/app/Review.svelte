@@ -42,7 +42,7 @@
 
 <svelte:window onkeydown={key} />
 
-<div class="panel" role="dialog" {@attach modal} aria-modal="true" aria-label="Review {quoted}">
+<div class="panel" role="dialog" {@attach modal} aria-modal="true" data-layer="sheet" aria-label="Review {quoted}">
   <header>
     <button class="back" onclick={onClose}>← Close</button>
     <p class="heading">{quoted} {pr.title}</p>

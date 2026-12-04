@@ -145,7 +145,7 @@
 
 <svelte:window onkeydown={key} />
 
-<div class="prefs" role="dialog" {@attach modal} aria-modal="true" aria-label="Preferences">
+<div class="prefs" role="dialog" {@attach modal} aria-modal="true" data-layer="sheet" aria-label="Preferences">
   <!--
     A header with the way out at its trailing end, which is where every other panel that covers
     this window puts one and where the hand goes looking. It was a text link at the top of the

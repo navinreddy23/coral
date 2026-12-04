@@ -369,6 +369,28 @@ describe('the shell', () => {
     });
   });
 
+  it('opens the palette over Preferences, and closes it on the same key', async () => {
+    // A sheet beneath the palette's layer: what the key opens shows above it.
+    const { container } = await shell();
+    await fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+    await waitFor(() => {
+      if (container.querySelector('.prefs') === null) throw new Error('not open');
+    });
+
+    await fireEvent.keyDown(document.activeElement ?? window, { key: 'p', ctrlKey: true });
+    const palette = await waitFor(() => {
+      const found = container.querySelector('input[aria-label="Command palette"]');
+      if (!found) throw new Error('no palette');
+      return found as HTMLElement;
+    });
+    await fireEvent.keyDown(palette, { key: 'p', ctrlKey: true });
+
+    await waitFor(() => {
+      if (container.querySelector('input[aria-label="Command palette"]')) throw new Error('still open');
+    });
+    expect(container.querySelector('.prefs')).not.toBeNull();
+  });
+
   it('walks the repository again in the order chosen in Preferences', async () => {
     // Every row moves with the order, so the walk held in the old one cannot be shown.
     const { container } = await shell();
@@ -1534,6 +1556,33 @@ describe('the shell', () => {
       await new Promise((r) => setTimeout(r, 50));
       expect(sent().map((a) => a.kind)).toEqual(['push']);
       expect(container.querySelector('[role="dialog"]')).toBe(dialog);
+    });
+
+    it('leaves the history alone when the focus has fallen out of the open question', async () => {
+      // The guard asked where the key was pressed. A control removed under the focus, as
+      // Remotes' "Remove" becoming "Really remove", drops it to the page, and Ctrl+Z then
+      // undid behind the sheet.
+      const { container } = await shell(refusedThenForced({ kind: 'ownOnly', commits: 2 }));
+      const dialog = await refusal(container);
+      (document.activeElement as HTMLElement | null)?.blur();
+
+      await fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true });
+
+      await new Promise((r) => setTimeout(r, 50));
+      expect(sent().map((a) => a.kind)).toEqual(['push']);
+      expect(container.querySelector('[role="dialog"]')).toBe(dialog);
+    });
+
+    it('opens no palette beneath the question', async () => {
+      // The palette sits under a question's scrim and took the focus there: a command chosen
+      // from it ran behind the question, the undo among them.
+      const { container } = await shell(refusedThenForced({ kind: 'ownOnly', commits: 2 }));
+      const dialog = await refusal(container);
+
+      await fireEvent.keyDown(document.activeElement ?? dialog, { key: 'p', ctrlKey: true });
+
+      await new Promise((r) => setTimeout(r, 50));
+      expect(container.querySelector('[aria-label="Command palette"]')).toBeNull();
     });
 
     it('leads with pulling when the commits it would replace are not shown to be this clones own', async () => {

@@ -50,6 +50,16 @@ function onKey(event: KeyboardEvent) {
   }
 }
 
+/**
+ * The dialog holding the keys, or undefined when none is open.
+ *
+ * Asked of the stack rather than of where a key was pressed: a control removed under the
+ * focus, a button that becomes its confirmation, drops the focus to the page.
+ */
+export function topModal(): HTMLElement | undefined {
+  return open.at(-1);
+}
+
 /** An attachment: `<div role="dialog" {@attach modal}>`. */
 export function modal(dialog: HTMLElement): () => void {
   if (open.length === 0) document.addEventListener('keydown', onKey, true);
