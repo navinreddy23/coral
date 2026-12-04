@@ -455,9 +455,10 @@ named with forty hex digits. A fetch in between makes
 it "stale info", and the branch having moved here is refused before git is asked. Not
 `--force-if-includes`: with an explicit expectation git ignores it (git-push(1)). The cost is
 that an object id cannot carry `--set-upstream`, so a force leaves the upstream as it was.
-`push()` itself refuses to force anything but a named tag, so neither the window nor
-`coral push --force-with-lease` can send a branch on a bare lease; the CLI's flag plans and
-forces as the window does, at once. A mirror is refused outright: git pushes one whole.
+`push()` itself refuses to force anything but a named tag, and any refspec with a `+`, so
+neither the window nor `coral push --force-with-lease` can send a branch on a bare lease; the
+CLI's flag plans and forces as the window does, at once. A mirror is refused outright: git
+pushes one whole.
 
 The same-name destination is only sure where git's own push would have gone there. After a
 refusal, git's rejected line `refs/heads/<b> -> refs/heads/<b>` says so. Force from the push
@@ -466,7 +467,13 @@ and git's push remote for the branch (`%(push:remotename)`) is that remote: a
 `remote.<name>.push` mapping to `me/*`, or a branch following another name, had it replace a
 teammate's branch of this one's name, and a fork whose fetch writes under `origin/` makes
 `@{push}` name origin's ref for a push that goes to the fork. Nothing is planned where git
-cannot resolve `@{push}`, which includes a branch never fetched from its remote.
+cannot resolve `@{push}`, which includes a branch never fetched from its remote. The CLI has
+no refusal line either, and a remote and branch named on its command line went unchecked, so
+`coral push origin feature --force-with-lease` replaced a teammate's `feature` where git's
+push of it went to `alice/feature`. It asks git itself, with `git push --dry-run`, where the
+push would send the branch, and forces only when that is its own name. The window does not:
+the dry run is another connection, and another credential prompt, for an answer its refusal
+line already gave.
 
 Whether Force leads the refusal is a separate question, asked so that a branch rebased after
 it was pushed is not answered with a pull, which brings the old commits back beside their

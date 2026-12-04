@@ -518,6 +518,14 @@ impl RepoLocation {
                     .to_owned(),
             });
         }
+        // A `+` forces with no lease at all, over commits never seen here.
+        if opts.refspec.as_deref().is_some_and(|r| r.starts_with('+')) {
+            return Err(CoralError::Refused {
+                label: "force push",
+                detail: "a `+` forces with no lease; force with --force-with-lease instead"
+                    .to_owned(),
+            });
+        }
         let mut cmd = GitCommand::network("push", self.display_path()).args([
             "push",
             "--porcelain",
@@ -558,6 +566,24 @@ impl RepoLocation {
             cmd = cmd.arg(refspec);
         }
         self.send_push(runner, cmd, on_progress).await
+    }
+
+    /// Where git's own push would send each ref, as `git push --dry-run` answers; nothing is
+    /// sent.
+    ///
+    /// # Errors
+    /// Propagates git failures that no rejected ref explains, such as a push that goes nowhere.
+    pub async fn push_goes(
+        &self,
+        runner: &GitRunner,
+        remote: Option<&str>,
+        refspec: Option<&str>,
+    ) -> Result<Vec<PushResult>, CoralError> {
+        let cmd = GitCommand::network("push", self.display_path())
+            .args(["push", "--dry-run", "--porcelain"])
+            .args(remote)
+            .args(refspec);
+        self.send_push(runner, cmd, |_| {}).await
     }
 
     /// Runs a `git push --porcelain`, reporting progress, and reads its per-ref answers.

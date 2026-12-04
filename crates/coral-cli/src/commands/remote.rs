@@ -319,8 +319,31 @@ async fn force(
                  pushes to the same name on its remote",
             )
         })?;
-    loc.force_push(runner, &plan.lease, |p| phases.record(&p))
-        .await
+    let lease = &plan.lease;
+    // The window forces only a branch git's push was turned away from at its own name, as the
+    // refusal reads. Here no push has run, so git is asked where it would send the branch: a
+    // `remote.<name>.push` mapping or `push.default=upstream` sends it to another name, and
+    // forcing its own name there replaced a teammate's branch the push never went near.
+    let own = format!("refs/heads/{}", lease.branch);
+    let goes = loc
+        .push_goes(runner, opts.remote.as_deref(), opts.refspec.as_deref())
+        .await?;
+    match goes.iter().find(|r| r.local == own) {
+        Some(sent) if sent.remote == own => {}
+        Some(sent) => {
+            return Err(refused(&format!(
+                "git pushes {} to {} on {}, not to its own name; a force goes only there",
+                lease.branch, sent.remote, lease.remote
+            )));
+        }
+        None => {
+            return Err(refused(&format!(
+                "git's push here does not send {}",
+                lease.branch
+            )));
+        }
+    }
+    loc.force_push(runner, lease, |p| phases.record(&p)).await
 }
 
 /// Fetches and integrates.

@@ -32,17 +32,25 @@ fn amended_feature() -> (TestRepo, tempfile::TempDir, std::path::PathBuf) {
 }
 
 async fn force(repo: &TestRepo) -> serde_json::Value {
-    coral_cli::run(argv(&[
-        "--json",
-        "--repo",
-        repo.path().to_str().unwrap(),
-        "push",
-        "--force-with-lease",
-        "origin",
-        "feature",
-    ]))
-    .await
-    .json
+    push(repo, &["--force-with-lease", "origin", "feature"]).await
+}
+
+async fn push(repo: &TestRepo, args: &[&str]) -> serde_json::Value {
+    let mut all = vec!["--json", "--repo", repo.path().to_str().unwrap(), "push"];
+    all.extend_from_slice(args);
+    coral_cli::run(argv(&all)).await.json
+}
+
+/// A teammate's own commit on `branch` at the remote, which `repo` has fetched.
+fn teammates_branch(repo: &TestRepo, origin: &Path, branch: &str) -> String {
+    let teammate = Teammate::of(origin);
+    teammate.git(&["checkout", "--quiet", "-b", branch]);
+    teammate.write("t.txt", "theirs\n");
+    teammate.git(&["add", "t.txt"]);
+    teammate.git(&["commit", "--quiet", "-m", "theirs"]);
+    teammate.git(&["push", "--quiet", "origin", branch]);
+    repo.git(["fetch", "--quiet", "origin"]);
+    at(origin, branch)
 }
 
 #[tokio::test]
@@ -71,4 +79,64 @@ async fn a_teammates_commit_never_fetched_here_is_not_forced_away() {
     force(&repo).await;
 
     assert_eq!(at(&origin, "feature"), theirs);
+}
+
+/// git's push of the branch goes to another name, and was turned away there. Forcing the
+/// branch's own name replaced a teammate's branch the push never went near.
+#[tokio::test]
+async fn a_branch_git_pushes_elsewhere_is_not_forced_onto_its_own_name() {
+    let (repo, _home, origin) = with_origin();
+    let theirs = teammates_branch(&repo, &origin, "feature");
+    repo.git([
+        "config",
+        "remote.origin.push",
+        "refs/heads/*:refs/heads/alice/*",
+    ]);
+    repo.git(["checkout", "--quiet", "-b", "feature"]);
+    let repo = repo.write("a.txt", "a\n").commit("a");
+    repo.git(["push", "--quiet", "origin", "feature"]);
+    std::fs::write(repo.path().join("a.txt"), "a, as reviewed\n").unwrap();
+    repo.git(["commit", "--quiet", "--all", "--amend", "--no-edit"]);
+
+    force(&repo).await;
+
+    assert_eq!(at(&origin, "feature"), theirs);
+}
+
+#[tokio::test]
+async fn a_branch_following_another_name_is_not_forced_onto_its_own() {
+    let (repo, _home, origin) = with_origin();
+    let theirs = teammates_branch(&repo, &origin, "topic");
+    repo.git(["config", "push.default", "upstream"]);
+    repo.git([
+        "checkout",
+        "--quiet",
+        "-b",
+        "topic",
+        "--track",
+        "origin/main",
+    ]);
+    let repo = repo.write("a.txt", "a\n").commit("a");
+
+    push(&repo, &["--force-with-lease", "origin"]).await;
+
+    assert_eq!(at(&origin, "topic"), theirs);
+}
+
+/// A `+` forces with no lease at all, over commits never fetched here.
+#[tokio::test]
+async fn a_plus_refspec_forces_nothing() {
+    let (repo, _home, origin) = with_origin();
+    let teammate = Teammate::of(&origin);
+    teammate.write("t.txt", "theirs\n");
+    teammate.git(&["add", "t.txt"]);
+    teammate.git(&["commit", "--quiet", "-m", "theirs"]);
+    teammate.git(&["push", "--quiet", "origin", "main"]);
+    let theirs = at(&origin, "main");
+    let repo = repo.write("a.txt", "a\n").commit("a");
+
+    let said = push(&repo, &["origin", "+main"]).await;
+
+    assert_eq!(at(&origin, "main"), theirs);
+    assert_eq!(said["error"]["code"], "refused", "{said}");
 }
