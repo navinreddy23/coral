@@ -69,6 +69,7 @@
   // svelte-ignore state_referenced_locally
   let text = $state(initial);
   let input = $state<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  let panel = $state<HTMLElement | null>(null);
 
   /** True when the field is a box rather than a line, which changes what Enter means. */
   const boxed = $derived(asksText && lines > 1);
@@ -96,6 +97,9 @@
     // In a box, Enter is a newline and Ctrl+Enter is the answer — the same pair the commit
     // panel uses, and the only arrangement in which a body can be typed at all.
     else if (event.key === 'Enter' && primary && (!boxed || event.ctrlKey || event.metaKey)) {
+      // A button of the question's own with the focus answers for itself: Tab to Cancel and
+      // Enter is Cancel. Answered here, it was the primary from wherever the focus had gone.
+      if (event.target instanceof HTMLButtonElement && panel?.contains(event.target)) return;
       answer(primary.id);
     } else return;
     event.preventDefault();
@@ -114,6 +118,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_interactive_supports_focus -->
   <div
+    bind:this={panel}
     class="panel"
     class:code
     role="dialog" {@attach modal}
@@ -137,8 +142,8 @@
       <input bind:this={input} bind:value={text} {placeholder} aria-label={title} />
     {/if}
     <div class="choices">
-      <!-- The focus starts on the answer Enter gives, so the two cannot disagree; on Cancel where
-           there is none, so a key pressed by habit takes nothing away. -->
+      <!-- The focus starts on the answer Enter gives, so the two agree until it is moved; on
+           Cancel where there is none, so a key pressed by habit takes nothing away. -->
       <button class="cancel" data-autofocus={primary === null || undefined} onclick={() => answer(null)}>Cancel</button>
       {#each choices as choice (choice.id)}
         <button

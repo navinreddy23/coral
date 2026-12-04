@@ -35,6 +35,31 @@ function ask(over: Record<string, unknown> = {}) {
 }
 
 describe('asking a question in the window', () => {
+  it('leaves Enter on another of its buttons to that button', async () => {
+    // Tab to Cancel and Enter is Cancel. The window's own Enter answered the primary wherever
+    // the focus was, and a pull ran from the Cancel button of the push refusal.
+    const { answers, container } = ask({
+      asksText: false,
+      choices: [
+        { id: 'pull', label: 'Pull and rebase', primary: true },
+        { id: 'force', label: 'Force push', danger: true },
+      ],
+    });
+    const cancel = container.querySelector('button.cancel') as HTMLButtonElement;
+    const force = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Force push');
+    for (const button of [cancel, force as HTMLButtonElement]) {
+      button.focus();
+      const handed = await fireEvent.keyDown(button, { key: 'Enter' });
+      expect(handed, 'the button is left to press itself').toBe(true);
+    }
+    expect(answers).toEqual([]);
+
+    const primary = container.querySelector('button.primary') as HTMLButtonElement;
+    primary.focus();
+    await fireEvent.keyDown(document.body, { key: 'Enter' });
+    expect(answers).toEqual([{ choice: 'pull', text: '' }]);
+  });
+
   it('reports the choice and the trimmed text', async () => {
     const { answers, container } = ask();
     const input = container.querySelector('input') as HTMLInputElement;

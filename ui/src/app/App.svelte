@@ -66,7 +66,7 @@
   import StatusBar from './StatusBar.svelte';
   import HostAccount from './HostAccount.svelte';
   import Ask, { type Choice } from './Ask.svelte';
-  import { MERGE_KEPT, branchRefusal, forceQuestion } from './refusal';
+  import { MERGE_KEPT, branchRefusal, forceQuestion, refusedRefs, type PushedFrom } from './refusal';
   import Preferences from './Preferences.svelte';
   import ProfileChip from './ProfileChip.svelte';
   import Transfer from './Transfer.svelte';
@@ -782,6 +782,10 @@
     q: Omit<typeof question & object, 'answer'>,
   ): Promise<{ choice: string | null; text: string }> {
     return new Promise((resolve) => {
+      // A question asked over another puts that one away. Replaced unanswered, its caller
+      // waited for good: a second push while the first refusal was being read left the first
+      // one's notice up and its reload never run.
+      question?.answer(null, '');
       question = {
         ...q,
         answer: (choice, text) => {
@@ -1749,7 +1753,11 @@
     // sat in the corner through resolving that merge, committing it and everything after.
     // Only for the tab in front: its dismissal follows this tab's merge state.
     if (away) return true;
-    if (outcome.conflicted || outcome.stopped) stoppedToast = announced;
+    // Not for a push: one the remote turned away comes back marked conflicted too, and a merge
+    // begun and ended in the terminal afterwards took its notice down with it.
+    if ((outcome.conflicted || outcome.stopped) && action.kind !== 'push' && action.kind !== 'forcePush') {
+      stoppedToast = announced;
+    }
 
     // Not for a deletion. A refused delete is refused because the remote will not part with
     // that branch — it is protected, or it is the default one — and neither pulling it nor
@@ -1992,16 +2000,22 @@
       await offerToReplaceTag(action, message, notice, at);
       return;
     }
+    // A tag sent along with the branch and turned away on its own asks nothing of the branch:
+    // a pull answers none of it, and the notice says which tag it was.
+    const refused = refusedRefs(message);
+    if (!refused.some((ref) => ref.startsWith('refs/heads/'))) return;
+    // Read before the plan, whose answer may come with another branch checked out.
+    const from = pushedFrom(action);
     // A rebase replays a merge's incoming commits as new ones and asks its conflicts again, so
     // with a merge here the pull that keeps it leads. A failure reads as no merge, which is the
     // offer this made before it asked; a plan that cannot be read offers no force at all.
     const [merged, plan] = await Promise.all([
-      unpushedMerges(at).catch(() => false),
+      from.kind === 'elsewhere' ? false : unpushedMerges(at).catch(() => false),
       forcePlan(at, action.remote, action.refspec).catch(() => null),
     ]);
     if (!inFront(at)) return;
-    const fromToolbar = action.remote === null && action.refspec === null;
-    const { detail, choices } = branchRefusal(message, plan, merged, fromToolbar);
+    const { detail, choices } = branchRefusal(message, plan, merged, from);
+    if (choices.length === 0) return;
     const { choice } = await ask({
       title: 'The remote refused it',
       detail,
@@ -2010,13 +2024,25 @@
       initial: '',
       choices,
     });
+    // The notice goes only when the branch was all that was turned away: for the rest it is
+    // the one record of what did not land.
+    const settled = refused.length === 1;
     if (choice === 'rebase' || choice === 'merge') {
-      if (await act({ kind: 'pull', remote: action.remote, mode: choice }, at)) toasts.dismiss(notice);
+      if ((await act({ kind: 'pull', remote: action.remote, mode: choice }, at)) && settled) {
+        toasts.dismiss(notice);
+      }
       return;
     }
-    if (choice === 'force' && plan !== null && (await act({ kind: 'forcePush', lease: plan.lease }, at))) {
+    if (choice === 'force' && plan !== null && (await act({ kind: 'forcePush', lease: plan.lease }, at)) && settled) {
       toasts.dismiss(notice);
     }
+  }
+
+  /** Which branch a push sent, as far as the question about its refusal is concerned. */
+  function pushedFrom(action: Extract<Action, { kind: 'push' }>): PushedFrom {
+    if (action.remote === null && action.refspec === null) return { kind: 'toolbar' };
+    const branch = action.refspec === null ? headName : action.refspec.replace(/^refs\/heads\//u, '');
+    return branch === null || branch === headName ? { kind: 'checkedOut' } : { kind: 'elsewhere', branch };
   }
 
   /**
@@ -2037,12 +2063,12 @@
       detail:
         `${message.trim()}\n\n` +
         `The remote already has a tag called ${name}, pointing somewhere else. Forcing ` +
-        'replaces it, and git allows that only while nobody else has moved it since Coral ' +
-        'read it. Anyone who has already fetched the old one keeps it until they delete it.',
+        'replaces whatever the remote holds under that name when you answer. Anyone who has ' +
+        'already fetched the old one keeps it until they delete it.',
       asksText: false,
       placeholder: '',
       initial: '',
-      choices: [{ id: 'force', label: `Replace ${name} on the remote` }],
+      choices: [{ id: 'force', label: `Replace ${name} on the remote`, danger: true }],
     });
     if (choice === 'force' && (await act({ ...action, forceWithLease: true }, at))) {
       toasts.dismiss(notice);
@@ -4971,8 +4997,21 @@
     const head = headName;
     // The same pair of names in the opposite order, which is the whole of the gesture.
     const sameBranch = withoutRemote(source) === withoutRemote(target);
+    // The branch dropped, to the remote dropped on. Sent as the toolbar's push, it pushed
+    // whatever was checked out, to origin, whichever pill was dragged onto which.
     if (sameBranch && !isRemoteRef(source) && isRemoteRef(target)) {
-      await act({ kind: 'push', remote: null, setUpstream: true, refspec: null, tags: false, forceWithLease: false, delete: false }, at);
+      await act(
+        {
+          kind: 'push',
+          remote: remoteOf(target),
+          setUpstream: true,
+          refspec: `refs/heads/${source}`,
+          tags: false,
+          forceWithLease: false,
+          delete: false,
+        },
+        at,
+      );
       return;
     }
     if (sameBranch && isRemoteRef(source) && !isRemoteRef(target)) {
@@ -6757,19 +6796,22 @@
         targets={remoteBranchNames}
         label={requestWord}
         pushTo={unpushedTo(proposing)}
-        onPush={() => {
-          const remote = unpushedTo(proposing);
-          return remote === null || proposing === null
-            ? Promise.resolve(true)
-            : act({
-                kind: 'push',
-                remote,
-                setUpstream: true,
-                refspec: `refs/heads/${proposing}`,
-                tags: false,
-                forceWithLease: false,
-                delete: false,
-              });
+        onPush={async () => {
+          const branch = proposing;
+          const remote = unpushedTo(branch);
+          if (remote === null || branch === null) return true;
+          await act({
+            kind: 'push',
+            remote,
+            setUpstream: true,
+            refspec: `refs/heads/${branch}`,
+            tags: false,
+            forceWithLease: false,
+            delete: false,
+          });
+          // Whether the remote has the branch now. `act` says the push ran, and a refused one
+          // left the host nothing to open the request from, which it went on to open anyway.
+          return unpushedTo(branch) === null;
         }}
         onClose={() => (proposing = null)}
         onOpened={(made) => {

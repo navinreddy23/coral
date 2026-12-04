@@ -186,8 +186,9 @@ first, says how much of the remote it replaces, and stands on what was read when
 refuses if the remote has moved since, even by a fetch while the question was open. Force is
 offered only for a branch refused for being behind. It leads, for the toolbar's push, when
 every commit it would replace was pushed from this clone by this identity and replaced since,
-the branch rebased or amended after pushing; even then Enter answers nothing. Otherwise
-pulling leads.
+the branch rebased, amended or reset after pushing; even then Enter answers nothing. Otherwise
+pulling leads. A branch that is not checked out is offered no pull, which would go into the one
+that is, and a tag turned away beside a branch that went through asks nothing.
 
 Context menus — local branch: checkout, rename, delete, push, pull, set upstream, stop tracking
 it, merge into current, rebase current onto, compare with another ref, create PR/MR, hide, solo,
@@ -263,8 +264,9 @@ same three numbers reach the stylesheet and the canvas metrics, which cannot rea
   with no spaces, then a colon and a space, is the test; `ui/src/app/subject.ts` holds it.
 - The WIP row appears at the top when the worktree is dirty, showing `+added ~modified
   -deleted` and a diff-stat sparkline. Selecting it opens the staging panel.
-- Drag and drop: local pill onto local pill opens merge / rebase / create PR; local onto remote
-  pushes; remote onto local pulls. Drop targets highlight.
+- Drag and drop: local pill onto local pill opens merge / rebase / create PR; local onto its
+  own tracking branch pushes that branch to that remote; remote onto local pulls. Drop targets
+  highlight.
 - Right-click a commit: checkout, create branch here, create tag here, cherry-pick, revert,
   reset current branch to here (soft/mixed/hard), rebase current onto, merge into current,
   compare with working tree, copy SHA, copy its link or open it on the host, view details,

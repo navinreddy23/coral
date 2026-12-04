@@ -24,49 +24,84 @@ export function forceOffered(message: string, plan: ForcePlan | null): boolean {
   return message.split('\n').some((l) => l.trim() === line);
 }
 
-function commits(n: number): string {
-  return n === 1 ? 'the commit this branch had' : `the ${n} commits this branch had`;
+/**
+ * Where a refused push came from, which decides what may lead and whether a pull reaches the
+ * branch at all: a pull goes into the branch checked out, whichever branch was pushed.
+ */
+export type PushedFrom =
+  | { kind: 'toolbar' }
+  | { kind: 'checkedOut' }
+  | { kind: 'elsewhere'; branch: string };
+
+/**
+ * The refs a push named that git turned away, read from its per-ref lines.
+ *
+ * `[remote rejected]` too: a hook said no, which neither a pull nor a force answers, but the
+ * push still did not land.
+ */
+export function refusedRefs(message: string): string[] {
+  return message.split('\n').flatMap((line) => {
+    const said = /^\S+ -> (\S+) \[(?:remote )?rejected\]/u.exec(line.trim());
+    return said?.[1] === undefined ? [] : [said[1]];
+  });
+}
+
+function noLongerHas(n: number): string {
+  return n === 1
+    ? 'the commit this branch no longer has, pushed from here and by you'
+    : `the ${n} commits this branch no longer has, all pushed from here and by you`;
 }
 
 /**
  * The question asked about a branch push git would not take.
  *
  * Forcing leads only for the toolbar's push of a branch whose replaced commits were all pushed
- * from here, by this identity, and replaced since: a branch rebased or amended after pushing,
- * where pulling would bring the old commits back beside their replacements. Even then no
- * choice is the Enter key's, so a key pressed to dismiss the dialog replaces nothing.
+ * from here, by this identity, and replaced since: a branch rebased, amended or reset after
+ * pushing, where pulling would bring the old commits back. Even then no choice is the Enter
+ * key's, so a key pressed to dismiss the dialog replaces nothing. A branch that is not checked
+ * out is offered no pull: one would go into the branch that is.
  */
 export function branchRefusal(
   message: string,
   plan: ForcePlan | null,
   merged: boolean,
-  fromToolbar: boolean,
+  from: PushedFrom,
 ): { detail: string; choices: Choice[] } {
   const offered = forceOffered(message, plan);
   const replaces = offered && plan !== null ? plan.replaces : null;
-  const leads = fromToolbar && replaces?.kind === 'ownOnly';
+  const leads = from.kind === 'toolbar' && replaces?.kind === 'ownOnly';
   const pulls: Choice[] = [
     { id: 'rebase', label: 'Pull and rebase', primary: !leads && !merged },
     { id: 'merge', label: 'Pull and merge', primary: !leads && merged },
   ];
   if (merged) pulls.reverse();
   const force: Choice = { id: 'force', label: 'Force push', danger: true };
+  const forcing = offered ? ' Forcing replaces them with what is here.' : '';
 
   const why =
-    replaces?.kind === 'ownOnly' && leads
-      ? `The remote still has ${commits(replaces.commits)} before it was rebased or amended ` +
-        `here, pushed from here and by you. Forcing puts the branch as it is now in ` +
-        `${replaces.commits === 1 ? 'its' : 'their'} place. Pulling would bring ` +
-        `${replaces.commits === 1 ? 'the old one back beside its replacement' : 'the old ones back beside their replacements'}.`
-      : 'The remote has commits this branch does not. Pulling brings them in and keeps them.' +
-        (offered ? ' Forcing replaces them with what is here.' : '');
+    from.kind === 'elsewhere'
+      ? `The remote has commits ${from.branch} does not. A pull brings them into the branch ` +
+        `checked out, so check ${from.branch} out to pull them in.${forcing}`
+      : replaces?.kind === 'ownOnly' && leads
+        ? `The remote still has ${noLongerHas(replaces.commits)}: it was rebased, amended or ` +
+          `reset since. Forcing puts the branch as it is now in ` +
+          `${replaces.commits === 1 ? 'its place; pulling would bring it back' : 'their place; pulling would bring them back'}.`
+        : `The remote has commits this branch does not. Pulling brings them in and keeps them.${forcing}`;
   const lease = offered
     ? ' git refuses the force if anything else reaches the remote branch after Coral read it.'
     : '';
-  return {
-    detail: `${message.trim()}\n\n${why}${lease}${merged ? `\n\n${MERGE_KEPT}` : ''}`,
-    choices: leads ? [force, ...pulls] : offered ? [...pulls, force] : pulls,
-  };
+  const kept = merged && from.kind !== 'elsewhere' ? `\n\n${MERGE_KEPT}` : '';
+  const choices =
+    from.kind === 'elsewhere'
+      ? offered
+        ? [force]
+        : []
+      : leads
+        ? [force, ...pulls]
+        : offered
+          ? [...pulls, force]
+          : pulls;
+  return { detail: `${message.trim()}\n\n${why}${lease}${kept}`, choices };
 }
 
 /** The question before a force asked for outright, from the push button's menu. */
@@ -77,8 +112,7 @@ export function forceQuestion(plan: ForcePlan): { title: string; detail: string 
       ? `The remote does not have ${branch}, as far as Coral last read it. It is created only ` +
         'if that is still so.'
       : plan.replaces.kind === 'ownOnly'
-        ? `The remote branch is replaced by this one. It loses ${commits(plan.replaces.commits)} ` +
-          'there, all pushed from here, by you, and replaced since.'
+        ? `The remote branch is replaced by this one. It loses ${noLongerHas(plan.replaces.commits)}.`
         : plan.replaces.kind === 'nothing'
           ? `As Coral last fetched it, the remote's ${branch} has nothing this branch does not, so ` +
             'a plain push would do as well.'

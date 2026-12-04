@@ -1530,7 +1530,7 @@ describe('the shell', () => {
       const dialog = await refusal(container);
 
       expect(labels(dialog)).toEqual(['Force push', 'Pull and rebase', 'Pull and merge']);
-      expect(dialog.textContent).toContain('rebased or amended');
+      expect(dialog.textContent).toContain('rebased, amended or reset');
       await fireEvent.keyDown(window, { key: 'Enter' });
       expect(sent().map((a) => a.kind)).toEqual(['push']);
 
@@ -1621,7 +1621,7 @@ describe('the shell', () => {
         if (!d?.textContent?.includes('Force push feature to origin?')) throw new Error('no question');
         return d as HTMLElement;
       });
-      expect(dialog.textContent).toContain('the commit this branch had');
+      expect(dialog.textContent).toContain('the commit this branch no longer has');
 
       const force = [...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Force push');
       await fireEvent.click(force as HTMLButtonElement);
@@ -1660,6 +1660,162 @@ describe('the shell', () => {
       const toast = await toastSaying(container, 'Nothing to force push');
       expect(toast.textContent).toContain('branch of the same name');
       expect(sent()).toEqual([]);
+    });
+
+    const TOPIC_BEHIND = 'refs/heads/topic -> refs/heads/topic [rejected] (non-fast-forward)';
+    /** `topic`, not checked out, and its tracking branch, on the first two rows. */
+    const topicAndItsRemote = [
+      {
+        name: 'refs/heads/topic',
+        short: 'topic',
+        kind: { kind: 'local_branch' },
+        target: frameOids[0] ?? 'a'.repeat(40),
+        peeled: null,
+        upstream: 'origin/topic',
+        ahead: 1,
+        behind: 1,
+        row: 0,
+      },
+      {
+        name: 'refs/remotes/origin/topic',
+        short: 'origin/topic',
+        kind: { kind: 'remote_branch', remote: 'origin' },
+        target: frameOids[1] ?? 'c'.repeat(40),
+        peeled: null,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        row: 1,
+      },
+    ];
+    const topicRefused = {
+      repo_refs: topicAndItsRemote,
+      force_plan: { lease: { ...lease, branch: 'topic' }, replaces: { kind: 'unproven' } },
+      unpushed_merges: false,
+      repo_action: (args: { action: { kind: string } }) =>
+        args.action.kind === 'push'
+          ? { what: 'push', conflicted: true, stopped: false, message: TOPIC_BEHIND }
+          : { what: args.action.kind, conflicted: false, stopped: false, message: '' },
+    };
+
+    const pill = (container: HTMLElement, short: string) =>
+      waitFor(() => {
+        const found = [...container.querySelectorAll('button.pill')].find((b) =>
+          b.getAttribute('title')?.startsWith(`${short}\n`),
+        );
+        if (!found) throw new Error(`no ${short} pill`);
+        return found as HTMLElement;
+      });
+
+    it('pushes the branch dragged onto its own tracking branch, not the one checked out', async () => {
+      const { container } = await shell(topicRefused);
+      const transfer = { setData: () => undefined, getData: () => '', dropEffect: 'move', effectAllowed: 'all' };
+      await fireEvent.dragStart(await pill(container, 'topic'), { dataTransfer: transfer });
+      const target = await pill(container, 'origin/topic');
+      await fireEvent.dragOver(target, { dataTransfer: transfer });
+      await fireEvent.drop(target, { dataTransfer: transfer });
+
+      await waitFor(() =>
+        expect(sent()[0]).toEqual({
+          kind: 'push',
+          remote: 'origin',
+          setUpstream: true,
+          refspec: 'refs/heads/topic',
+          tags: false,
+          forceWithLease: false,
+          delete: false,
+        }),
+      );
+    });
+
+    it('offers no pull into the branch checked out when another branch was refused', async () => {
+      // "Pull and rebase" was the Enter answer, and pulled origin's master into master while
+      // topic stayed refused; its success took the notice down.
+      const { container } = await shell(topicRefused);
+      // The branch's push is offered once the remotes are read, which is last.
+      await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+      await new Promise((r) => setTimeout(r, 20));
+      const dots = await waitFor(() => {
+        const found = container.querySelector('[title="What can be done with topic"]');
+        if (!found) throw new Error('no topic yet');
+        return found as HTMLElement;
+      });
+      await fireEvent.click(dots);
+      const item = await waitFor(() => {
+        const found = [...container.querySelectorAll('.menu .label')].find(
+          (e) => e.textContent?.trim() === 'Push topic to origin',
+        );
+        if (!found) throw new Error('no push item');
+        return found.closest('button') as HTMLButtonElement;
+      });
+      await fireEvent.click(item);
+      const dialog = await waitFor(() => {
+        const d = container.querySelector('[role="dialog"]');
+        if (!d?.textContent?.includes('The remote refused it')) throw new Error('no question');
+        return d as HTMLElement;
+      });
+
+      expect(labels(dialog)).toEqual(['Force push']);
+      await fireEvent.keyDown(window, { key: 'Enter' });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(sent().map((a) => a.kind)).toEqual(['push']);
+    });
+
+    it('asks nothing about the branch when only a tag sent with it was refused', async () => {
+      const { container } = await shell({
+        ...refusedThenForced({ kind: 'unproven' }),
+        repo_action: {
+          what: 'push',
+          conflicted: true,
+          stopped: false,
+          message:
+            'refs/heads/master -> refs/heads/master [up to date]\n' +
+            'refs/tags/v1.0 -> refs/tags/v1.0 [rejected] (already exists)',
+        },
+      });
+      const push = [...container.querySelectorAll('.actions button')].find(
+        (b) => b.textContent?.trim() === 'Push',
+      ) as HTMLButtonElement;
+      await fireEvent.click(push);
+
+      await toastSaying(container, 'push was rejected');
+      await new Promise((r) => setTimeout(r, 30));
+      expect(container.querySelector('[role="dialog"]')).toBeNull();
+    });
+
+    it('keeps the rejection up through a merge started and ended somewhere else', async () => {
+      // A refused push comes back marked as conflicted, and was kept as the notice to take
+      // down when a merge ends: one begun and aborted in the terminal took it with it.
+      const { container } = await shell(refusedThenForced({ kind: 'unproven' }));
+      const dialog = await refusal(container);
+      await fireEvent.click(dialog.querySelector('button.cancel') as HTMLButtonElement);
+      await toastSaying(container, 'push was rejected');
+      await new Promise((r) => setTimeout(r, 30));
+      const fetch = container.querySelector('[aria-label="Fetch"]') as HTMLButtonElement;
+
+      wire({
+        ...refusedThenForced({ kind: 'unproven' }),
+        repo_operation: {
+          state: 'merge',
+          labels: { ours: 'master', theirs: 'side', swapped: false },
+          progress: null,
+          headName: 'master',
+          stoppedAt: null,
+          interactive: false,
+          resumable: true,
+        },
+      });
+      await fireEvent.click(fetch);
+      await waitFor(() => expect(container.textContent).toContain('merge in progress'));
+      wire({ ...refusedThenForced({ kind: 'unproven' }), repo_operation: null });
+      await fireEvent.click(fetch);
+      await waitFor(() => expect(container.textContent).not.toContain('merge in progress'));
+      await new Promise((r) => setTimeout(r, 30));
+
+      const rejected = [...container.querySelectorAll('.toast')].some((t) =>
+        t.textContent?.includes('push was rejected'),
+      );
+      expect(rejected, 'the rejection is still up').toBe(true);
     });
 
     it('says what went wrong when the force cannot be read', async () => {
@@ -3836,7 +3992,7 @@ describe('the keys that ask for a panel, under something in front', () => {
               what: 'push',
               conflicted: false,
               stopped: false,
-              message: '! refs/heads/master:refs/heads/master [rejected] (non-fast-forward)',
+              message: 'refs/heads/master -> refs/heads/master [rejected] (non-fast-forward)',
             }
           : { what: args.action.kind, conflicted: false, stopped: false, message: '' },
       unpushed_merges: false,

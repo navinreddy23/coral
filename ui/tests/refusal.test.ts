@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { branchRefusal, forceOffered, forceQuestion } from '../src/app/refusal';
+import { branchRefusal, forceOffered, forceQuestion, refusedRefs } from '../src/app/refusal';
 import type { ForcePlan } from '../src/ipc/types';
 
 const BEHIND = 'refs/heads/feature -> refs/heads/feature [rejected] (non-fast-forward)';
@@ -11,6 +11,8 @@ function plan(replaces: ForcePlan['replaces'], expect: string | null = X): Force
 }
 const OWN = plan({ kind: 'ownOnly', commits: 2 });
 const UNPROVEN = plan({ kind: 'unproven' });
+const TOOLBAR = { kind: 'toolbar' } as const;
+const CHECKED_OUT = { kind: 'checkedOut' } as const;
 
 const ids = (r: { choices: { id: string }[] }) => r.choices.map((c) => c.id);
 const primary = (r: { choices: { id: string; primary?: boolean }[] }) =>
@@ -51,44 +53,66 @@ describe('forceOffered', () => {
 
 describe('branchRefusal', () => {
   it('leads with forcing, and lets no key choose, when only this clone pushed what it replaces', () => {
-    const r = branchRefusal(BEHIND, OWN, false, true);
+    const r = branchRefusal(BEHIND, OWN, false, TOOLBAR);
     expect(ids(r)).toEqual(['force', 'rebase', 'merge']);
     expect(primary(r)).toEqual([]);
     expect(r.choices[0]).toMatchObject({ danger: true });
     expect(r.detail).toContain('2 commits');
-    expect(r.detail).toContain('rebased or amended');
+    expect(r.detail).toContain('rebased, amended or reset');
+    expect(r.detail).toContain('pulling would bring them back');
   });
 
   it('says one commit as one, all the way through', () => {
-    const { detail } = branchRefusal(BEHIND, plan({ kind: 'ownOnly', commits: 1 }), false, true);
-    expect(detail).toContain('the commit this branch');
-    expect(detail).toContain('bring the old one back beside its replacement');
-    expect(detail).not.toContain('old ones');
+    const { detail } = branchRefusal(BEHIND, plan({ kind: 'ownOnly', commits: 1 }), false, TOOLBAR);
+    expect(detail).toContain('the commit this branch no longer has');
+    expect(detail).toContain('pulling would bring it back');
+    expect(detail).not.toMatch(/commits|all pushed|them/);
+    expect(forceQuestion(plan({ kind: 'ownOnly', commits: 1 })).detail).not.toMatch(/commits|all pushed/);
   });
 
   it('leads with pulling when the commits it would replace are not shown to be this clones own', () => {
-    const r = branchRefusal(BEHIND, UNPROVEN, false, true);
+    const r = branchRefusal(BEHIND, UNPROVEN, false, TOOLBAR);
     expect(ids(r)).toEqual(['rebase', 'merge', 'force']);
     expect(primary(r)).toEqual(['rebase']);
   });
 
   it('leads with pulling from anywhere but the toolbar', () => {
-    const r = branchRefusal(BEHIND, OWN, false, false);
+    const r = branchRefusal(BEHIND, OWN, false, CHECKED_OUT);
     expect(ids(r)).toEqual(['rebase', 'merge', 'force']);
     expect(primary(r)).toEqual(['rebase']);
   });
 
   it('puts the merging pull first when the branch has a merge the remote has not seen', () => {
-    const r = branchRefusal(BEHIND, UNPROVEN, true, true);
+    const r = branchRefusal(BEHIND, UNPROVEN, true, TOOLBAR);
     expect(ids(r)).toEqual(['merge', 'rebase', 'force']);
     expect(primary(r)).toEqual(['merge']);
     expect(r.detail).toContain('merging keeps it');
   });
 
+  it('offers no pull for a branch that is not checked out, which would pull into another', () => {
+    const r = branchRefusal(BEHIND, UNPROVEN, false, { kind: 'elsewhere', branch: 'feature' });
+    expect(ids(r)).toEqual(['force']);
+    expect(primary(r)).toEqual([]);
+    expect(r.detail).toContain('check feature out');
+    expect(branchRefusal(BEHIND, null, false, { kind: 'elsewhere', branch: 'feature' }).choices).toEqual([]);
+  });
+
   it('offers no force when there is nothing it could stand on', () => {
-    const r = branchRefusal(BEHIND, null, false, true);
+    const r = branchRefusal(BEHIND, null, false, TOOLBAR);
     expect(ids(r)).toEqual(['rebase', 'merge']);
     expect(r.detail).not.toContain('Forcing');
+  });
+});
+
+describe('refusedRefs', () => {
+  it('names each destination git turned away, and nothing it took', () => {
+    const said = [
+      'refs/heads/master -> refs/heads/master [up to date]',
+      'refs/tags/v1.0 -> refs/tags/v1.0 [rejected] (already exists)',
+      'refs/heads/topic -> refs/heads/topic [remote rejected] (pre-receive hook declined)',
+    ].join('\n');
+    expect(refusedRefs(said)).toEqual(['refs/tags/v1.0', 'refs/heads/topic']);
+    expect(refusedRefs(BEHIND)).toEqual(['refs/heads/feature']);
   });
 });
 
