@@ -46,7 +46,12 @@
    */
   $effect(() => {
     const scopes = ssh.scopes;
-    if (!scopes) return;
+    // Gone while another repository is read. Forgotten, or that one reading the same as
+    // this one would keep what was typed here, and Save would write it there.
+    if (!scopes) {
+      seeded = '';
+      return;
+    }
     const key = `${ssh.level}:${JSON.stringify(scopes)}`;
     if (key === seeded) return;
     seeded = key;

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { cleanup, render, waitFor } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { fireEvent } from '@testing-library/dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -196,6 +197,21 @@ describe('the repository level’s three choices', () => {
     const effective = view.container.querySelector('.effective');
     expect(effective?.textContent).toContain('set to nothing');
     expect(view.getByLabelText(/set to nothing, which git cannot run/)).toHaveProperty('checked', true);
+  });
+
+  it('starts afresh in another repository that reads the same', async () => {
+    // Keyed on what it was seeded from alone, the form kept one repository's unsaved choice
+    // in the next when both read alike, and Save wrote it there.
+    const { view, ssh } = await sshPane();
+    await fireEvent.click(view.getByLabelText('The key below'));
+    const priv = view.container.querySelector('.row input') as HTMLInputElement;
+    await fireEvent.input(priv, { target: { value: '/keys/meant-for-repo' } });
+
+    await ssh.load('/work/other');
+    await tick();
+
+    expect(view.getByLabelText(/What every repository uses/)).toHaveProperty('checked', true);
+    expect((view.container.querySelector('.row input') as HTMLInputElement).value).toBe('');
   });
 
   it('will not save a key that names no file', async () => {
