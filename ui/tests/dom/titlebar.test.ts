@@ -77,6 +77,7 @@ function answers(): Record<string, unknown> {
     repo_refs: [],
     repo_stashes: [],
     graph_rewalk: null,
+    set_graph_order: null,
     repo_submodules: [],
     repo_status: { entries: [], conflicted: [] },
     repo_operation: {

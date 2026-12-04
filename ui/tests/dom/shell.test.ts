@@ -92,6 +92,7 @@ function answers(over: Record<string, unknown> = {}): Record<string, unknown> {
     graph_scope: { solo: null, hidden: [] },
     set_graph_scope: { solo: null, hidden: [] },
     graph_rewalk: null,
+    set_graph_order: null,
     repo_submodules: [],
     patch_range_size: 3,
     compare_commits: [],
@@ -365,6 +366,35 @@ describe('the shell', () => {
     await waitFor(() => {
       if (container.querySelector('.prefs') === null) throw new Error('not open');
     });
+  });
+
+  it('walks the repository again in the order chosen in Preferences', async () => {
+    // Every row moves with the order, so the walk held in the old one cannot be shown.
+    const { container } = await shell();
+    await fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+    await waitFor(() => {
+      if (container.querySelector('.prefs') === null) throw new Error('not open');
+    });
+    const appearance = [...container.querySelectorAll('.prefs button.pane')].find(
+      (b) => b.textContent?.trim() === 'Appearance',
+    );
+    expect(appearance).toBeDefined();
+    if (appearance) await fireEvent.click(appearance);
+    invoke.mockClear();
+
+    const choice = [...container.querySelectorAll('.prefs .choice')].find((b) =>
+      b.textContent?.includes('Branch by branch'),
+    );
+    expect(choice).toBeDefined();
+    if (choice) await fireEvent.click(choice);
+    await waitFor(() => {
+      if (!invoke.mock.calls.some((c) => c[0] === 'graph_rewalk')) throw new Error('no rewalk yet');
+    });
+    const called = invoke.mock.calls.map(([cmd, args]) =>
+      cmd === 'set_graph_order' ? `order ${String((args as { order: string }).order)}` : String(cmd),
+    );
+    expect(called).toContain('order topological');
+    expect(called.indexOf('order topological')).toBeLessThan(called.indexOf('graph_rewalk'));
   });
 
   it('hides and restores the toolbar from the keyboard', async () => {

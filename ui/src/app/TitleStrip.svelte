@@ -39,7 +39,7 @@
     /** True while the start page is showing, which is a tab as far as the strip is concerned. */
     newTab: boolean;
     profile: Profile;
-    /** True while the graph is in commit-time order, waiting for the topological walk. */
+    /** True while the graph is in commit-time order, waiting for the full walk. */
     provisional: boolean;
     /** True when the desktop draws its own title bar, in which case this one draws no buttons. */
     decorated: boolean;
@@ -85,7 +85,7 @@
   />
 
   {#if provisional}
-    <span class="chip warn sit" title="Commit-time order, being replaced by the topological walk">
+    <span class="chip warn sit" title="Commit-time order, being replaced by the full walk">
       provisional order
     </span>
   {/if}

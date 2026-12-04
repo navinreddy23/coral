@@ -453,6 +453,7 @@ const FIXTURES: Record<string, unknown> = {
   graph_scope: { solo: null, hidden: [] },
   set_graph_scope: { solo: null, hidden: [] },
   graph_rewalk: null,
+  set_graph_order: null,
   repo_stashes: [
     {
       index: 0,
