@@ -672,3 +672,35 @@ whenever the summary had focus, which is the only time it was meant to show.
 A suggestion is put in with `execCommand('insertText')` so that a field that keeps an undo
 history keeps it. WebKitGTK keeps none for a text field here, so on Linux Ctrl+Z cannot take a
 correction back; it at least no longer undoes the last commit, which it did before.
+
+## Commits are listed by date, and a line runs on while the column has room
+
+Topological order was kept on 2026-11-28 because it holds a branch's commits together. On a
+Raspberry Pi kernel tree it put the branches worked on this week pages down: a stable release
+merged into one branch brings thousands of commits, and the walk followed that line to its end
+before anything else, so rpi-7.4.y was the 1,074th row and rpi-7.3.y the 25,588th. By date
+they are the 4th and the 14th, where GitKraken shows them. From 2.0.0 date order is the
+default; branch by branch is a setting, and `coral graph --topo-order`.
+
+Both are the one walk in `graph/topo.rs`. The commits ready to emit wait in a heap keyed by
+committer time, or by a constant for topological order, which then pops last-in first-out as
+the stack it replaced did. git breaks a tie in committer time first-in first-out; Coral breaks
+it the other way, so a series rebased or applied in one second stays together and fixtures dated
+at one instant keep their order. The kernel's first 4,096 rows are the commits `git log
+--date-order` lists first, in its order but for one pair committed in the same second.
+
+Date order changes what the lanes have to do. A branch worked on now and then has thousands of
+rows between its commits, and the limits that kept the kernel readable by branch (a line given
+up 500 rows after it was last drawn to, a far fork's after eight) cut those lines off in a
+quiet column. A line due to be given up now stops only while more than eight are open, the most
+overdue first, and never within a hundred rows of its commit. Eight was measured: from six to
+sixteen the date-order tops of rpi-linux, the kernel and git.git came out the same, and above
+eight the topological order grew wider than 1.9.5 drew it. A first paint lays out a hundred
+rows past its last for the same reason: whether a line is held depends on where its commit is,
+and without them git.git's first paint differed from the full walk at row 4,068.
+
+Where many branches are open at once, date order is wider, and that is the history: the kernel's
+top rows would need 107 lines each, drawn whole, and git.git's 138, against 94 and 91 by branch,
+where most of them are a branch's own run. GitKraken draws all of them, about a hundred lanes,
+and the graph scrolls sideways. Coral keeps the column to 31 lanes, fitted into a third of the
+pane, and gives up the lines furthest from their commits.

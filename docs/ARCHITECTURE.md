@@ -55,16 +55,22 @@ including reclaimable file-backed mappings.
 
 ## Graph pipeline
 
-`CommitStream` (gix, or `git rev-list` as oracle and fallback) emits `CommitNode`s in
-topological or commit-time order. `RowStoreBuilder` accumulates them as a struct of arrays;
-`RowStore` is the frozen result the UI scrolls through.
+`CommitStream` (gix, or `git rev-list` as oracle and fallback) emits `CommitNode`s in date,
+topological or commit-time order. Date order is the default, as `git log --date-order` and
+GitKraken list commits: newest first across every branch, so a branch worked on this week is
+near the top however long the one merged before it. Topological order, each branch's commits in
+one run, is the setting's other choice. `RowStoreBuilder` accumulates the nodes as a struct of
+arrays; `RowStore` is the frozen result the UI scrolls through.
 
-Parent *rows* cannot be known during the walk — topological order puts a parent after its
+Parent *rows* cannot be known during the walk — both final orders put a parent after its
 child, so the child is written first. Parent object ids are buffered and resolved in one pass
 at the end, against a sorted lookup index built at the same time, and lanes are laid out after
-that (`graph/lanes.rs`), because a branch keeps its own lane down to its fork only when the fork
-is near enough to see (otherwise its line runs eight rows and stops), and HEAD's line is kept in lane 0 only when HEAD is within the first
-screen's walk, so a first screen and the full walk agree.
+that (`graph/lanes.rs`), because whether a line is held depends on rows below it: a branch
+keeps its own lane down to its fork when the fork is near (otherwise its line is due to stop
+eight rows on), and a line past its length limit stops only while more than eight are open,
+never within a hundred rows of its commit. HEAD's line is kept in lane 0 only when HEAD is
+within the first screen's walk. A walk cut short walks a hundred rows past its cut and lays
+them out too, so a first screen and the full walk agree.
 
 Measured on the kernel: 1,508,459 rows and 1,630,422 edges build in 2.2 s into 95.5 MB, at
 66.4 bytes per row, in the 31 lanes the column is capped at. The lane rules fail in crowds the
@@ -83,10 +89,13 @@ git's incremental topological walk (and gix's port) counts children down to the 
 generation before emitting a row, which on the kernel is the whole history. `graph/topo.rs`
 bounds it per commit instead: a commit is emitted once discovery has passed below its own
 generation, so 4096 rows cost 14 ms and are exactly the start of the full walk, and the full
-walk takes 0.74 s rather than 2.7 s. The first frame also carries the total row count, counted
-over the commit-graph, so when the full walk lands nothing on screen moves. Without a
-commit-graph, or in a shallow clone, the first paint falls back to a commit-time walk with
-every row flagged provisional, replaced when the topological walk lands.
+walk takes 0.74 s rather than 2.7 s. Both orders are that one walk: the commits ready to emit
+wait in a heap keyed by committer time for date order and by a constant for topological
+order, which then pops last-in first-out, as the stack it replaced did. Ties go to the commit
+made ready last, so a series committed in one second stays together. The first frame also
+carries the total row count, counted over the commit-graph, so when the full walk lands nothing
+on screen moves. Without a commit-graph, or in a shallow clone, the first paint falls back to a
+commit-time walk with every row flagged provisional, replaced when the full walk lands.
 
 Which refs the walk starts from is `Tips`: all of them, all but a named few, or only a named
 few. Names rather than object ids, because the walk is redone every time the repository moves
