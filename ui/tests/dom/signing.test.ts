@@ -294,6 +294,47 @@ describe('the commit signing pane', () => {
     expect(set.config).toEqual({ ...scopes().global, key: OLD });
   });
 
+  it('sets a generated key on the app level as it is when the key is made', async () => {
+    // Another window turned signing on while the pane was open; writing the copy read
+    // before that turned it off again.
+    const signing = new SigningState();
+    await signing.load('/work/one');
+    signing.level = 'app';
+    const since = { ...scopes().global, signCommits: true };
+    invoke.mockImplementation(async (command: string) => {
+      if (command === 'signing_keys') return KEYS;
+      if (command === 'signing_generate') return { id: OLD, label: 'New', expires: null, expired: false };
+      return scopes({ global: since, effective: since });
+    });
+
+    await signing.generate('', '');
+
+    const set = invoke.mock.calls.find(([cmd]) => cmd === 'signing_set_app')?.[1] as { config: unknown };
+    expect(set.config).toEqual({ ...since, key: OLD });
+  });
+
+  it('makes a generated key the openpgp one where ssh signing was saved', async () => {
+    // The key is a gpg key: named as the key under an ssh format, git hands it to ssh-keygen.
+    const ssh = { ...scopes().global, format: 'ssh' as const, key: '~/.ssh/id_ed25519.pub' };
+    const signing = new SigningState();
+    invoke.mockImplementation(async (command: string) => {
+      if (command === 'signing_keys') return KEYS;
+      if (command === 'signing_generate') return { id: OLD, label: 'New', expires: null, expired: false };
+      return scopes({ global: ssh, effective: ssh });
+    });
+    await signing.load('/work/one');
+
+    signing.level = 'app';
+    await signing.generate('', '');
+    signing.level = 'repo';
+    await signing.generate('', '');
+
+    const app = invoke.mock.calls.find(([cmd]) => cmd === 'signing_set_app')?.[1] as { config: unknown };
+    expect(app.config).toEqual({ ...ssh, format: 'openpgp', key: OLD });
+    const repo = invoke.mock.calls.find(([cmd]) => cmd === 'signing_set_repo')?.[1] as { overrides: unknown };
+    expect(repo.overrides).toEqual({ ...scopes().local, format: 'openpgp', key: OLD });
+  });
+
   it('offers no key generation before the settings are read', async () => {
     const { container, signing } = pane();
     await waitFor(() => field(container, '#pass'));

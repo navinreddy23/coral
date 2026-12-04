@@ -131,8 +131,7 @@ export class SigningState {
 
   /** Creates a key and selects it at the level being edited. */
   async generate(program: string, passphrase: string): Promise<void> {
-    const scopes = this.scopes;
-    if (scopes === null) return;
+    if (this.scopes === null) return;
     // Read once: a tab changed while the key was being made set it in the other repository.
     const path = this.#path;
     const level = this.level;
@@ -143,12 +142,17 @@ export class SigningState {
     try {
       const key = await signingGenerate(path, program, passphrase);
       await this.refreshKeys();
-      // The app level as it is, with the new key: this repository's own overrides are not
-      // what every other one inherits.
+      // The level as it is now, not as the pane read it: another window may have changed it
+      // since. The app level, not this repository's own overrides, which are not what every
+      // other one inherits. And openpgp, which the key is: named under an ssh or x509 format,
+      // git hands it to a program that cannot use it.
+      const now = await signingRead(path);
       if (level === 'app') {
-        await signingSetApp(path, { ...scopes.global, key: key.id });
+        await signingSetApp(path, { ...now.global, format: 'openpgp', key: key.id });
       } else {
-        await signingSetRepo(path, { ...(scopes.local ?? emptyOverrides()), key: key.id });
+        const local = now.local ?? emptyOverrides();
+        const format = now.effective.format === 'openpgp' ? local.format : 'openpgp';
+        await signingSetRepo(path, { ...local, format, key: key.id });
       }
       const read = await signingRead(path);
       if (!current()) return;
