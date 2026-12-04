@@ -246,6 +246,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync +
         actions::repo_journal,
         remotes::remote_list,
         remotes::remote_has_tag,
+        remotes::force_plan,
         remotes::branch_set_upstream,
         remotes::branch_unset_upstream,
         remotes::branches_merged,

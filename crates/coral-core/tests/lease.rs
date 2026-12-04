@@ -1,0 +1,387 @@
+//! A forced push that stands on what was read, and the judgement of whose commits it replaces,
+//! against bare repositories on disk.
+
+use std::path::Path;
+
+use coral_core::error::CoralError;
+use coral_core::lease::{ForcePlan, Replaces};
+use coral_core::process::GitRunner;
+use coral_core::remote::{PushFlag, PushResult};
+use coral_core::repo::RepoLocation;
+use coral_core::testutil::{Teammate, TestRepo, with_origin};
+
+async fn open(repo: &TestRepo) -> (GitRunner, RepoLocation) {
+    let runner = GitRunner::discover().await.unwrap();
+    let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+    (runner, loc)
+}
+
+fn at(origin: &Path, name: &str) -> String {
+    let out = std::process::Command::new("git")
+        .args(["--git-dir", origin.to_str().unwrap(), "rev-parse", name])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// `feature`, two commits of this clone's own, pushed with an upstream and checked out.
+fn pushed_feature() -> (TestRepo, tempfile::TempDir, std::path::PathBuf) {
+    let (repo, home, origin) = with_origin();
+    repo.git(["checkout", "--quiet", "-b", "feature"]);
+    let repo = repo
+        .write("a.txt", "a\n")
+        .commit("a")
+        .write("b.txt", "b\n")
+        .commit("b");
+    repo.git(["push", "--quiet", "--set-upstream", "origin", "feature"]);
+    (repo, home, origin)
+}
+
+/// The last commit made again with other content, as an amend after a review does.
+fn amend(repo: &TestRepo, contents: &str) {
+    std::fs::write(repo.path().join("b.txt"), contents).unwrap();
+    repo.git(["commit", "--quiet", "--all", "--amend", "--no-edit"]);
+}
+
+async fn plan(repo: &TestRepo) -> ForcePlan {
+    let (runner, loc) = open(repo).await;
+    loc.force_plan(&runner, None, None)
+        .await
+        .unwrap()
+        .expect("a plan for the branch checked out")
+}
+
+async fn force(repo: &TestRepo, plan: &ForcePlan) -> Result<Vec<PushResult>, CoralError> {
+    let (runner, loc) = open(repo).await;
+    loc.force_push(&runner, &plan.lease, |_| {}).await
+}
+
+/// A teammate who commits under this clone's own email, from another machine.
+fn same_person_elsewhere(origin: &Path) -> Teammate {
+    Teammate::committing_as(origin, "fixture@coral.test")
+}
+
+#[tokio::test]
+async fn an_amend_after_pushing_replaces_only_this_clones_own_commit() {
+    let (repo, _home, _origin) = pushed_feature();
+    let pushed = repo.git(["rev-parse", "feature"]);
+    amend(&repo, "b, as reviewed\n");
+
+    let plan = plan(&repo).await;
+
+    assert_eq!(plan.lease.remote, "origin");
+    assert_eq!(plan.lease.branch, "feature");
+    assert_eq!(plan.lease.expect.as_deref(), Some(pushed.as_str()));
+    assert_eq!(plan.lease.tip, repo.git(["rev-parse", "feature"]));
+    assert_eq!(plan.replaces, Replaces::OwnOnly { commits: 1 });
+}
+
+#[tokio::test]
+async fn a_branch_rebased_onto_a_moved_main_replaces_only_its_own_commits() {
+    let (repo, _home, _origin) = pushed_feature();
+    repo.git(["checkout", "--quiet", "main"]);
+    let repo = repo.write("m.txt", "main moved\n").commit("main moved");
+    repo.git(["push", "--quiet", "origin", "main"]);
+    repo.git(["checkout", "--quiet", "feature"]);
+    repo.git(["rebase", "--quiet", "main"]);
+
+    assert_eq!(plan(&repo).await.replaces, Replaces::OwnOnly { commits: 2 });
+}
+
+#[tokio::test]
+async fn forcing_puts_the_branch_as_it_was_read_on_the_remote() {
+    let (repo, _home, origin) = pushed_feature();
+    amend(&repo, "b, as reviewed\n");
+    let plan = plan(&repo).await;
+
+    let results = force(&repo, &plan).await.unwrap();
+
+    assert_eq!(results[0].flag, PushFlag::Forced, "{results:?}");
+    assert_eq!(at(&origin, "refs/heads/feature"), plan.lease.tip);
+}
+
+#[tokio::test]
+async fn a_teammates_commit_fetched_while_the_question_is_open_is_not_forced_away() {
+    let (repo, _home, origin) = pushed_feature();
+    amend(&repo, "b, as reviewed\n");
+    let plan = plan(&repo).await;
+
+    let other = Teammate::of(&origin);
+    other.git(&["checkout", "--quiet", "feature"]);
+    other.write("c.txt", "theirs\n");
+    other.git(&["add", "c.txt"]);
+    other.git(&["commit", "--quiet", "-m", "theirs"]);
+    other.git(&["push", "--quiet", "origin", "feature"]);
+    let theirs = at(&origin, "refs/heads/feature");
+    // What the timer, or the terminal beside the graph, does while the dialog waits.
+    repo.git(["fetch", "--quiet", "origin"]);
+
+    let results = force(&repo, &plan).await.unwrap();
+
+    assert_eq!(results[0].flag, PushFlag::Rejected, "{results:?}");
+    assert!(results[0].summary.contains("stale info"), "{results:?}");
+    assert_eq!(at(&origin, "refs/heads/feature"), theirs);
+}
+
+#[tokio::test]
+async fn a_branch_moved_here_while_the_question_is_open_is_not_pushed() {
+    let (repo, _home, origin) = pushed_feature();
+    let pushed = at(&origin, "refs/heads/feature");
+    amend(&repo, "b, as reviewed\n");
+    let plan = plan(&repo).await;
+    repo.git(["reset", "--quiet", "--hard", "main"]);
+
+    let refused = force(&repo, &plan).await.unwrap_err();
+
+    assert!(
+        matches!(&refused, CoralError::Refused { detail, .. }
+            if detail.contains("feature has moved")),
+        "{refused:?}"
+    );
+    assert_eq!(at(&origin, "refs/heads/feature"), pushed);
+}
+
+#[tokio::test]
+async fn a_branch_that_follows_another_is_forced_to_its_own_name() {
+    let (repo, _home, origin) = with_origin();
+    let main = at(&origin, "refs/heads/main");
+    repo.git([
+        "checkout",
+        "--quiet",
+        "-b",
+        "feature",
+        "--track",
+        "origin/main",
+    ]);
+    repo.git(["config", "push.default", "upstream"]);
+    let repo = repo.write("a.txt", "a\n").commit("a");
+
+    let plan = plan(&repo).await;
+    assert_eq!(plan.lease.expect, None, "origin has no feature yet");
+    assert_eq!(plan.replaces, Replaces::Unproven);
+    force(&repo, &plan).await.unwrap();
+
+    assert_eq!(at(&origin, "refs/heads/main"), main, "main was forced");
+    assert_eq!(at(&origin, "refs/heads/feature"), plan.lease.tip);
+}
+
+#[tokio::test]
+async fn a_forcing_push_refspec_in_the_config_does_not_lift_the_lease() {
+    let (repo, _home, origin) = pushed_feature();
+    repo.git([
+        "config",
+        "--add",
+        "remote.origin.push",
+        "+refs/heads/*:refs/heads/*",
+    ]);
+    amend(&repo, "b, as reviewed\n");
+    let plan = plan(&repo).await;
+    let other = Teammate::of(&origin);
+    other.git(&["checkout", "--quiet", "feature"]);
+    other.write("c.txt", "theirs\n");
+    other.git(&["add", "c.txt"]);
+    other.git(&["commit", "--quiet", "-m", "theirs"]);
+    other.git(&["push", "--quiet", "origin", "feature"]);
+    let theirs = at(&origin, "refs/heads/feature");
+    repo.git(["fetch", "--quiet", "origin"]);
+
+    let results = force(&repo, &plan).await.unwrap();
+
+    assert_eq!(results[0].flag, PushFlag::Rejected, "{results:?}");
+    assert_eq!(at(&origin, "refs/heads/feature"), theirs);
+}
+
+#[tokio::test]
+async fn a_teammates_commit_fetched_and_not_pulled_is_not_judged_own() {
+    let (repo, _home, origin) = pushed_feature();
+    // Under this clone's own email, so only the reflog can tell: it came in by a fetch.
+    let other = same_person_elsewhere(&origin);
+    other.git(&["checkout", "--quiet", "feature"]);
+    other.write("c.txt", "from the laptop\n");
+    other.git(&["add", "c.txt"]);
+    other.git(&["commit", "--quiet", "-m", "from the laptop"]);
+    other.git(&["push", "--quiet", "origin", "feature"]);
+    repo.git(["fetch", "--quiet", "origin"]);
+    amend(&repo, "b, as reviewed\n");
+
+    assert_eq!(plan(&repo).await.replaces, Replaces::Unproven);
+}
+
+#[tokio::test]
+async fn a_commit_pulled_from_elsewhere_and_pushed_on_from_here_is_not_judged_own() {
+    let (repo, _home, origin) = pushed_feature();
+    let other = same_person_elsewhere(&origin);
+    other.git(&["checkout", "--quiet", "feature"]);
+    other.write("c.txt", "from the laptop\n");
+    other.git(&["add", "c.txt"]);
+    other.git(&["commit", "--quiet", "-m", "from the laptop"]);
+    other.git(&["push", "--quiet", "origin", "feature"]);
+    // Pushed from here as well, on top: what came in by the fetch is still not this clone's.
+    repo.git(["pull", "--quiet", "--ff-only"]);
+    let repo = repo.write("d.txt", "mine\n").commit("mine");
+    repo.git(["push", "--quiet", "origin", "feature"]);
+    repo.git(["reset", "--quiet", "--hard", "HEAD~2"]);
+    amend(&repo, "b, as reviewed\n");
+
+    assert_eq!(plan(&repo).await.replaces, Replaces::Unproven);
+}
+
+#[tokio::test]
+async fn a_teammates_commit_pulled_and_pushed_from_here_is_not_judged_own() {
+    let (repo, _home, origin) = pushed_feature();
+    let other = Teammate::of(&origin);
+    other.git(&["checkout", "--quiet", "feature"]);
+    other.write("c.txt", "theirs\n");
+    other.git(&["add", "c.txt"]);
+    other.git(&["commit", "--quiet", "-m", "theirs"]);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let bare = elsewhere.path().join("theirs.git");
+    other.git(&["init", "--quiet", "--bare", bare.to_str().unwrap()]);
+    other.git(&["push", "--quiet", bare.to_str().unwrap(), "feature"]);
+    // From a URL, so no remote-tracking ref records where it came from: only who wrote it can.
+    repo.git([
+        "pull",
+        "--quiet",
+        "--no-rebase",
+        bare.to_str().unwrap(),
+        "feature",
+    ]);
+    repo.git(["push", "--quiet", "origin", "feature"]);
+    repo.git(["reset", "--quiet", "--hard", "HEAD~2"]);
+    let repo = repo.write("d.txt", "again\n").commit("again");
+
+    assert_eq!(plan(&repo).await.replaces, Replaces::Unproven);
+}
+
+#[tokio::test]
+async fn a_merge_of_another_branch_pushed_from_here_is_not_judged_own() {
+    let (repo, _home, origin) = pushed_feature();
+    let other = Teammate::of(&origin);
+    other.git(&["checkout", "--quiet", "-b", "other"]);
+    other.write("o.txt", "theirs\n");
+    other.git(&["add", "o.txt"]);
+    other.git(&["commit", "--quiet", "-m", "theirs"]);
+    other.git(&["push", "--quiet", "origin", "other"]);
+    repo.git(["fetch", "--quiet", "origin"]);
+    repo.git(["merge", "--quiet", "--no-edit", "origin/other"]);
+    repo.git(["push", "--quiet", "origin", "feature"]);
+    repo.git(["reset", "--quiet", "--hard", "HEAD~1"]);
+    amend(&repo, "b, without the merge\n");
+
+    assert_eq!(plan(&repo).await.replaces, Replaces::Unproven);
+}
+
+#[tokio::test]
+async fn a_reflog_missing_where_the_branch_came_from_is_not_trusted() {
+    let (repo, _home, origin) = with_origin();
+    let other = same_person_elsewhere(&origin);
+    other.git(&["checkout", "--quiet", "-b", "feature"]);
+    other.write("c.txt", "from the laptop\n");
+    other.git(&["add", "c.txt"]);
+    other.git(&["commit", "--quiet", "-m", "from the laptop"]);
+    other.git(&["push", "--quiet", "origin", "feature"]);
+    repo.git(["fetch", "--quiet", "origin"]);
+    repo.git(["checkout", "--quiet", "feature"]);
+    let repo = repo.write("d.txt", "mine\n").commit("mine");
+    repo.git(["push", "--quiet", "origin", "feature"]);
+    // The fetch that created it, gone as an expiry takes the oldest entries: only the length
+    // of what is left can show something is missing.
+    repo.git(["reflog", "delete", "refs/remotes/origin/feature@{1}"]);
+    repo.git(["reset", "--quiet", "--hard", "main"]);
+    let repo = repo.write("e.txt", "afresh\n").commit("afresh");
+
+    assert_eq!(plan(&repo).await.replaces, Replaces::Unproven);
+}
+
+#[tokio::test]
+async fn a_remote_tracking_ref_pruned_and_pushed_again_is_not_trusted_for_others_commits() {
+    let (repo, _home, origin) = with_origin();
+    let other = Teammate::of(&origin);
+    other.git(&["checkout", "--quiet", "-b", "feature"]);
+    other.write("c.txt", "theirs\n");
+    other.git(&["add", "c.txt"]);
+    other.git(&["commit", "--quiet", "-m", "theirs"]);
+    other.git(&["push", "--quiet", "origin", "feature"]);
+    repo.git(["fetch", "--quiet", "origin"]);
+    repo.git(["checkout", "--quiet", "feature"]);
+    other.git(&["push", "--quiet", "origin", "--delete", "feature"]);
+    // The pruned ref takes its reflog with it, and the push makes a new one that knows only
+    // the push: every check of the reflog then passes.
+    repo.git(["fetch", "--quiet", "--prune", "origin"]);
+    let repo = repo.write("d.txt", "mine\n").commit("mine");
+    repo.git(["push", "--quiet", "origin", "feature"]);
+    repo.git(["reset", "--quiet", "--hard", "main"]);
+    let repo = repo.write("e.txt", "afresh\n").commit("afresh");
+
+    assert_eq!(plan(&repo).await.replaces, Replaces::Unproven);
+}
+
+#[tokio::test]
+async fn a_whitespace_twin_of_a_change_here_still_counts_as_replaced() {
+    let (repo, _home, origin) = pushed_feature();
+    let other = same_person_elsewhere(&origin);
+    other.git(&["checkout", "--quiet", "feature"]);
+    other.write("w.txt", "x  =  1\n");
+    other.git(&["add", "w.txt"]);
+    other.git(&["commit", "--quiet", "-m", "spacing"]);
+    other.git(&["push", "--quiet", "origin", "feature"]);
+    repo.git(["fetch", "--quiet", "origin"]);
+    let repo = repo.write("w.txt", "x = 1\n").commit("spacing");
+
+    let plan = plan(&repo).await;
+
+    assert_eq!(plan.replaces, Replaces::Unproven);
+}
+
+#[tokio::test]
+async fn a_shallow_clone_is_not_judged() {
+    let (repo, _home, _origin) = pushed_feature();
+    amend(&repo, "b, as reviewed\n");
+    let root = repo.git(["rev-list", "--max-parents=0", "HEAD"]);
+    std::fs::write(repo.path().join(".git/shallow"), format!("{root}\n")).unwrap();
+
+    assert_eq!(plan(&repo).await.replaces, Replaces::Unproven);
+}
+
+#[tokio::test]
+async fn with_no_reflog_nothing_is_judged_own() {
+    let (repo, _home, _origin) = with_origin();
+    repo.git(["config", "core.logAllRefUpdates", "false"]);
+    repo.git(["checkout", "--quiet", "-b", "feature"]);
+    let repo = repo.write("b.txt", "b\n").commit("b");
+    repo.git(["push", "--quiet", "--set-upstream", "origin", "feature"]);
+    amend(&repo, "b, as reviewed\n");
+
+    assert_eq!(plan(&repo).await.replaces, Replaces::Unproven);
+}
+
+#[tokio::test]
+async fn nothing_is_planned_without_a_branch_checked_out_or_a_remote_of_that_name() {
+    let (repo, _home, _origin) = with_origin();
+    let (runner, loc) = open(&repo).await;
+    repo.git(["checkout", "--quiet", "--detach"]);
+
+    assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
+    assert_eq!(
+        loc.force_plan(&runner, Some("nowhere"), Some("main"))
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_lease_that_names_something_other_than_an_object_is_refused() {
+    let (repo, _home, origin) = pushed_feature();
+    let pushed = at(&origin, "refs/heads/feature");
+    amend(&repo, "b, as reviewed\n");
+    let mut plan = plan(&repo).await;
+    // A name, which git would resolve to wherever the remote-tracking ref is when it runs:
+    // the bare lease again.
+    plan.lease.expect = Some("origin/feature".to_owned());
+
+    let refused = force(&repo, &plan).await.unwrap_err();
+
+    assert!(matches!(refused, CoralError::Refused { .. }), "{refused:?}");
+    assert_eq!(at(&origin, "refs/heads/feature"), pushed);
+}

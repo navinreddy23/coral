@@ -39,6 +39,7 @@
     pickPatchFiles,
     revAncestry,
     unpushedMerges,
+    forcePlan,
     type PullRequest,
   } from '../ipc/commands';
   import type { Ancestry, BlobSide, Verdict } from '../ipc/types';
@@ -65,6 +66,7 @@
   import StatusBar from './StatusBar.svelte';
   import HostAccount from './HostAccount.svelte';
   import Ask, { type Choice } from './Ask.svelte';
+  import { MERGE_KEPT, branchRefusal, forceQuestion } from './refusal';
   import Preferences from './Preferences.svelte';
   import ProfileChip from './ProfileChip.svelte';
   import Transfer from './Transfer.svelte';
@@ -1782,12 +1784,6 @@
   }
 
   /**
-   * Whether git refused a ref rather than failing to reach the remote.
-   *
-   * Read from the porcelain summary rather than from the exit code, which is the same for a
-   * rejection and for a server that would not answer. Only a rejection has a next move.
-   */
-  /**
    * The notice that an operation stopped on conflicts, so it can go when they are settled.
    *
    * Deliberately not `$state`. The effect below must run when the operation ends and not when
@@ -1817,11 +1813,6 @@
       message.includes('not possible to fast-forward')
     );
   }
-
-  /** Why a branch with a merge the remote has not seen is better pulled by merging. */
-  const MERGE_KEPT =
-    'This branch has a merge the remote has not seen. Rebasing would replay what it brought ' +
-    'in as new commits and ask its conflicts again; merging keeps it.';
 
   /**
    * A pull that cannot fast-forward, put as the choice it actually is.
@@ -1928,6 +1919,12 @@
     return act({ kind: 'stashApply', index: 0, pop: true }, at);
   }
 
+  /**
+   * Whether git refused a ref rather than failing to reach the remote.
+   *
+   * Read from the porcelain summary rather than from the exit code, which is the same for a
+   * rejection and for a server that would not answer. Only a rejection has a next move.
+   */
   function wasRejected(message: string): boolean {
     return /\[rejected\]|non-fast-forward|fetch first|stale info/iu.test(message);
   }
@@ -1935,13 +1932,13 @@
   /**
    * What to do about a push git would not take.
    *
-   * Offered from here because a toast cannot be acted on, and until now the rejection was the
-   * end of the road: the window had no force at all, so the only way past it was a terminal.
-   */
-  /**
-   * `notice` is the toast that reported the rejection. It goes once the way out chosen here has
-   * worked: left up, it went on saying the push was rejected beside the pull that had dealt with
-   * it, whose own toast says what happened instead.
+   * Offered from here because a toast cannot be acted on. `notice` is the toast that reported
+   * the rejection; it goes once the way out chosen here has worked, or it went on saying the
+   * push was rejected beside the pull that had dealt with it.
+   *
+   * A branch is forced on the plan read here, not on whatever the remote-tracking ref says
+   * when the force runs: a fetch landing while this question was open, from the timer or the
+   * terminal beside the graph, once let a bare lease force a teammate's commit away.
    */
   async function offerToForce(
     action: Extract<Action, { kind: 'push' }>,
@@ -1949,46 +1946,62 @@
     notice: number,
     at: string,
   ) {
-    // A tag is not a branch, and neither the explanation nor the way out is the same. Pulling
-    // brings a branch's missing commits in; it does nothing whatever about a tag the remote
-    // already has under that name, so offering it is offering a click that changes nothing.
-    const tag = action.refspec?.startsWith('refs/tags/') === true;
-    const name = action.refspec?.slice('refs/tags/'.length) ?? 'the tag';
-    // A rebase replays a merge's incoming commits as new ones and asks its conflicts again,
-    // so with a merge here the pull that keeps it leads. A failure reads as no merge, which
-    // is the offer this made before it asked.
-    const merged =
-      !tag && (await unpushedMerges(at).catch(() => false));
+    if (action.refspec?.startsWith('refs/tags/') === true) {
+      await offerToReplaceTag(action, message, notice, at);
+      return;
+    }
+    // A rebase replays a merge's incoming commits as new ones and asks its conflicts again, so
+    // with a merge here the pull that keeps it leads. A failure reads as no merge, which is the
+    // offer this made before it asked; a plan that cannot be read offers no force at all.
+    const [merged, plan] = await Promise.all([
+      unpushedMerges(at).catch(() => false),
+      forcePlan(at, action.remote, action.refspec).catch(() => null),
+    ]);
     if (!inFront(at)) return;
-    const pulls = [
-      { id: 'rebase', label: 'Pull and rebase', primary: !merged },
-      { id: 'merge', label: 'Pull and merge', primary: merged },
-    ];
+    const fromToolbar = action.remote === null && action.refspec === null;
+    const { detail, choices } = branchRefusal(message, plan, merged, fromToolbar);
     const { choice } = await ask({
       title: 'The remote refused it',
-      detail: tag
-        ? `${message.trim()}\n\n` +
-          `The remote already has a tag called ${name}, pointing somewhere else. Forcing ` +
-          'replaces it, and git allows that only while nobody else has moved it since Coral ' +
-          'read it. Anyone who has already fetched the old one keeps it until they delete it.'
-        : `${message.trim()}\n\n` +
-          'The remote has commits this branch does not. Pulling brings them in and keeps ' +
-          'them. Forcing replaces them with what is here, and git allows it only while ' +
-          'nobody else has moved the branch since Coral last fetched it.' +
-          (merged
-            ? `\n\n${MERGE_KEPT}`
-            : ''),
+      detail,
       asksText: false,
       placeholder: '',
       initial: '',
-      choices: tag
-        ? [{ id: 'force', label: `Replace ${name} on the remote` }]
-        : [...(merged ? pulls.reverse() : pulls), { id: 'force', label: 'Force push' }],
+      choices,
     });
     if (choice === 'rebase' || choice === 'merge') {
       if (await act({ kind: 'pull', remote: action.remote, mode: choice }, at)) toasts.dismiss(notice);
       return;
     }
+    if (choice === 'force' && plan !== null && (await act({ kind: 'forcePush', lease: plan.lease }, at))) {
+      toasts.dismiss(notice);
+    }
+  }
+
+  /**
+   * A tag push git would not take: the remote already has one by that name.
+   *
+   * Pulling is not offered. It brings a branch's missing commits in and does nothing whatever
+   * about a tag the remote already has, so it would be a click that changes nothing.
+   */
+  async function offerToReplaceTag(
+    action: Extract<Action, { kind: 'push' }>,
+    message: string,
+    notice: number,
+    at: string,
+  ) {
+    const name = action.refspec?.slice('refs/tags/'.length) ?? 'the tag';
+    const { choice } = await ask({
+      title: 'The remote refused it',
+      detail:
+        `${message.trim()}\n\n` +
+        `The remote already has a tag called ${name}, pointing somewhere else. Forcing ` +
+        'replaces it, and git allows that only while nobody else has moved it since Coral ' +
+        'read it. Anyone who has already fetched the old one keeps it until they delete it.',
+      asksText: false,
+      placeholder: '',
+      initial: '',
+      choices: [{ id: 'force', label: `Replace ${name} on the remote` }],
+    });
     if (choice === 'force' && (await act({ ...action, forceWithLease: true }, at))) {
       toasts.dismiss(notice);
     }
@@ -3833,27 +3846,30 @@
    * sentence before it happens rather than a toast afterwards.
    */
   async function confirmForcePush() {
+    const at = info?.path;
+    if (at === undefined) return;
+    const plan = await forcePlan(at, null, null).catch(() => null);
+    if (!inFront(at)) return;
+    if (plan === null) {
+      toasts.push(
+        'warn',
+        'Nothing to force push',
+        'Force push needs a branch checked out and a remote to send it to.',
+        at,
+      );
+      return;
+    }
+    const { title, detail } = forceQuestion(plan);
     const { choice } = await ask({
-      title: `Force push ${headName ?? 'this branch'}?`,
-      detail:
-        'The remote branch is replaced by this one. Commits on it that are not here are lost ' +
-        'to anyone who has not already fetched them. git refuses if the remote has moved since ' +
-        'Coral last fetched it, so this cannot overwrite a change it has not seen.',
+      title,
+      detail,
       asksText: false,
       placeholder: '',
       initial: '',
       choices: [{ id: 'force', label: 'Force push', danger: true }],
     });
     if (choice !== 'force') return;
-    await act({
-      kind: 'push',
-      remote: null,
-      setUpstream: true,
-      refspec: null,
-      tags: false,
-      forceWithLease: true,
-      delete: false,
-    });
+    await act({ kind: 'forcePush', lease: plan.lease }, at);
   }
 
   function pullMenu(event: MouseEvent) {

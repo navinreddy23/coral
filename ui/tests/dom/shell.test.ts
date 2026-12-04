@@ -1467,6 +1467,105 @@ describe('the shell', () => {
     });
   });
 
+  describe('a branch forced after the push was refused', () => {
+    const BEHIND = 'refs/heads/feature -> refs/heads/feature [rejected] (non-fast-forward)';
+    const lease = { remote: 'origin', branch: 'feature', expect: 'a'.repeat(40), tip: 'b'.repeat(40) };
+
+    /** A push refused as behind, a force that goes through, and the plan both stand on. */
+    function refusedThenForced(replaces: { kind: 'ownOnly'; commits: number } | { kind: 'unproven' }) {
+      return {
+        force_plan: { lease, replaces },
+        unpushed_merges: false,
+        repo_action: (args: { action: { kind: string } }) =>
+          args.action.kind === 'push'
+            ? { what: 'push', conflicted: true, stopped: false, message: BEHIND }
+            : { what: 'force push feature', conflicted: false, stopped: false, message: '' },
+      };
+    }
+
+    const sent = () =>
+      invoke.mock.calls
+        .filter(([cmd]) => cmd === 'repo_action')
+        .map(([, args]) => (args as { action: { kind: string } }).action);
+
+    async function refusal(container: HTMLElement) {
+      const push = [...container.querySelectorAll('.actions button')].find(
+        (b) => b.textContent?.trim() === 'Push',
+      ) as HTMLButtonElement;
+      await fireEvent.click(push);
+      return waitFor(() => {
+        const dialog = container.querySelector('[role="dialog"]');
+        if (!dialog?.textContent?.includes('The remote refused it')) throw new Error('no question');
+        return dialog as HTMLElement;
+      });
+    }
+
+    const labels = (dialog: HTMLElement) =>
+      [...dialog.querySelectorAll('button')].map((b) => b.textContent?.trim()).filter((l) => l !== 'Cancel');
+
+    it('leads with forcing a branch rebased after pushing, and Enter forces nothing', async () => {
+      const { container } = await shell(refusedThenForced({ kind: 'ownOnly', commits: 2 }));
+      const dialog = await refusal(container);
+
+      expect(labels(dialog)).toEqual(['Force push', 'Pull and rebase', 'Pull and merge']);
+      expect(dialog.textContent).toContain('rebased or amended');
+      await fireEvent.keyDown(window, { key: 'Enter' });
+      expect(sent().map((a) => a.kind)).toEqual(['push']);
+
+      const force = [...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Force push');
+      await fireEvent.click(force as HTMLButtonElement);
+      await waitFor(() => expect(sent().at(-1)).toEqual({ kind: 'forcePush', lease }));
+      expect(invoke.mock.calls.find(([cmd]) => cmd === 'force_plan')?.[1]).toEqual({
+        path: expect.any(String),
+        remote: null,
+        branch: null,
+      });
+    });
+
+    it('leads with pulling when the commits it would replace are not shown to be this clones own', async () => {
+      const { container } = await shell(refusedThenForced({ kind: 'unproven' }));
+      const dialog = await refusal(container);
+
+      expect(labels(dialog)).toEqual(['Pull and rebase', 'Pull and merge', 'Force push']);
+    });
+
+    it('offers no force when the plan cannot be read', async () => {
+      const { container } = await shell({
+        ...refusedThenForced({ kind: 'unproven' }),
+        force_plan: new Error('not a branch'),
+      });
+      const dialog = await refusal(container);
+
+      expect(labels(dialog)).toEqual(['Pull and rebase', 'Pull and merge']);
+    });
+
+    it('forces from the push menu on the plan it showed', async () => {
+      const { container } = await shell(refusedThenForced({ kind: 'ownOnly', commits: 1 }));
+      const caret = [...container.querySelectorAll('button.caret')].find(
+        (b) => b.getAttribute('title') === 'Choose what to push',
+      ) as HTMLButtonElement;
+      await fireEvent.click(caret);
+      const item = await waitFor(() => {
+        const found = [...container.querySelectorAll('.menu .label')].find(
+          (e) => e.textContent?.trim() === 'Force push this branch',
+        );
+        if (!found) throw new Error('no menu');
+        return found;
+      });
+      await fireEvent.click(item.closest('button') as HTMLButtonElement);
+      const dialog = await waitFor(() => {
+        const d = container.querySelector('[role="dialog"]');
+        if (!d?.textContent?.includes('Force push feature?')) throw new Error('no question');
+        return d as HTMLElement;
+      });
+      expect(dialog.textContent).toContain('the commit this branch had');
+
+      const force = [...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Force push');
+      await fireEvent.click(force as HTMLButtonElement);
+      await waitFor(() => expect(sent()).toEqual([{ kind: 'forcePush', lease }]));
+    });
+  });
+
   it('closes the search bar on Escape, wherever the focus went', async () => {
     // Escape was bound to the search field alone, so clicking a result — which is the whole
     // point of the bar — left no way to dismiss it but finding the small button.

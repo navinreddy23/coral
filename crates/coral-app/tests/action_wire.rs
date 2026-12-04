@@ -107,6 +107,18 @@ fn a_push_that_does_not_ask_to_force_does_not() {
     ));
 }
 
+/// The lease travels whole: the window sends back exactly the plan it asked about.
+#[test]
+fn a_force_push_carries_the_lease_it_was_shown() {
+    let forced = accepts(
+        r#"{"kind":"forcePush","lease":{"remote":"origin","branch":"feature","expect":null,"tip":"abc"}}"#,
+    );
+    assert!(matches!(
+        forced,
+        Action::ForcePush { lease } if lease.branch == "feature" && lease.expect.is_none()
+    ));
+}
+
 /// Deleting is a push that says so. A push that does not is an update, and a stored action
 /// written before the flag existed must not come back as a deletion.
 #[test]

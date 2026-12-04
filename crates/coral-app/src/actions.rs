@@ -49,8 +49,8 @@ pub enum Action {
         /// Send every tag as well. Tags travel only when they are asked for.
         #[serde(default)]
         tags: bool,
-        /// Overwrite what is on the remote, provided nothing has moved it since it was last
-        /// fetched. `--force-with-lease`, never a bare force; see `remote.rs`.
+        /// Overwrite a tag on the remote, provided nothing has moved it since it was read
+        /// there. A branch is forced by [`Action::ForcePush`] only.
         #[serde(default)]
         force_with_lease: bool,
         /// Remove the named ref from the remote instead of updating it.
@@ -109,6 +109,11 @@ pub enum Action {
         /// Which parent's line to keep, counting from one. See [`Action::CherryPick`].
         #[serde(default)]
         mainline: Option<u32>,
+    },
+    /// Replace a branch on a remote with what it was here when the plan was read, provided
+    /// the remote still holds what it did then.
+    ForcePush {
+        lease: coral_core::lease::Lease,
     },
     StashPush {
         message: Option<String>,
@@ -395,6 +400,7 @@ impl Action {
                 force_with_lease: true,
                 ..
             } => "force push".to_owned(),
+            Self::ForcePush { lease } => format!("force push {}", lease.branch),
             _ => "push".to_owned(),
         }
     }
@@ -419,7 +425,7 @@ impl Action {
         match self {
             Self::Fetch { .. } | Self::Deepen { .. } => self.fetch_label(),
             Self::Pull { .. } => "pull".to_owned(),
-            Self::Push { .. } => self.push_label(),
+            Self::Push { .. } | Self::ForcePush { .. } => self.push_label(),
             Self::Checkout { rev } => format!("checkout {}", named(rev)),
             Self::BranchCreate { name, .. } => format!("create branch {name}"),
             Self::BranchDelete { name, .. } => format!("delete branch {name}"),
@@ -544,6 +550,7 @@ impl Action {
                 | Self::Deepen { .. }
                 | Self::Pull { .. }
                 | Self::Push { .. }
+                | Self::ForcePush { .. }
                 | Self::CheckoutProposal { .. }
         )
     }
@@ -807,6 +814,20 @@ fn short(oid: &str) -> &str {
 ///
 /// Split by what the action is about rather than by size: the three groups below touch the
 /// network, the refs, and the working tree respectively, and nothing crosses between them.
+/// git's per-ref answers, which are the only place "Everything up-to-date" and a rejection
+/// are told apart.
+fn pushed(results: &[coral_core::remote::PushResult]) -> Done {
+    Done {
+        conflicted: results.iter().any(|r| r.flag.is_failure()),
+        stopped: false,
+        message: results
+            .iter()
+            .map(|r| format!("{} -> {} {}", r.local, r.remote, r.summary))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
 async fn run(
     loc: &RepoLocation,
     runner: &GitRunner,
@@ -818,6 +839,7 @@ async fn run(
         | Action::Deepen { .. }
         | Action::Pull { .. }
         | Action::Push { .. }
+        | Action::ForcePush { .. }
         | Action::CheckoutProposal { .. } => run_remote(loc, runner, action, report).await,
         Action::Checkout { .. }
         | Action::BranchCreate { .. }
@@ -879,6 +901,21 @@ async fn run_remote(
             force_with_lease,
             delete,
         } => {
+            // A bare lease stands on wherever the remote-tracking ref is when the push runs,
+            // and any fetch moves that: one landing while the question was open forced a
+            // teammate's commit away. A tag's lease is read from the remote, so it stays.
+            if force_with_lease
+                && !refspec
+                    .as_deref()
+                    .is_some_and(|r| r.starts_with("refs/tags/"))
+            {
+                return Err(coral_core::CoralError::Refused {
+                    label: "force push",
+                    detail: "a branch is forced only on the lease that was read and shown, \
+                             through a force push of its own"
+                        .to_owned(),
+                });
+            }
             let opts = PushOpts {
                 remote,
                 set_upstream,
@@ -887,20 +924,11 @@ async fn run_remote(
                 force_with_lease,
                 delete,
             };
-            let results = loc.push(runner, &opts, |p| report(&p)).await?;
-            // git's per-ref answers, which is the only place "Everything up-to-date" and a
-            // rejection are told apart.
-            let message = results
-                .iter()
-                .map(|r| format!("{} -> {} {}", r.local, r.remote, r.summary))
-                .collect::<Vec<_>>()
-                .join("\n");
-            Ok(Done {
-                conflicted: results.iter().any(|r| r.flag.is_failure()),
-                stopped: false,
-                message,
-            })
+            Ok(pushed(&loc.push(runner, &opts, |p| report(&p)).await?))
         }
+        Action::ForcePush { lease } => Ok(pushed(
+            &loc.force_push(runner, &lease, |p| report(&p)).await?,
+        )),
         Action::CheckoutProposal { number } => {
             let (remote, proposal) = crate::hosting::proposal(loc, runner, number).await?;
             let did = loc

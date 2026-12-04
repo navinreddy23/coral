@@ -421,6 +421,42 @@ names it and offers it as a choice of its own while it is there; a test runs it 
 and a save leaves `core.sshCommand` alone unless the choice was changed, comparing what the
 value there amounts to rather than its spelling, so an older pin is not rewritten either.
 
+## A forced push stands on what was read
+
+Until 2.0.1 the window forced a branch with a bare `--force-with-lease`, which compares the
+remote with the remote-tracking ref as it is when the push runs. Anything that fetches moves
+that ref: the window's own timer, the terminal beside the graph, an editor. A question left
+open long enough for a teammate's commit to arrive and be fetched forced that commit away.
+Two more gaps sat beside it. The branch was named, not its commit, so a reset in the terminal
+while the question was open widened what was forced. And a name with no colon is mapped by
+git: under `push.default=upstream` a branch following `origin/main` forced `main`, and a `+`
+in `remote.<name>.push` lifts any lease.
+
+So `lease.rs` reads a plan once, the remote-tracking value `X` and the branch's tip, and the
+force is `--force-with-lease=refs/heads/<b>:X <remote> <tip>:refs/heads/<b>`: an explicit
+expectation, an explicit source, an explicit destination and no `+`. A fetch in between makes
+it "stale info", and the branch having moved here is refused before git is asked. Not
+`--force-if-includes`: with an explicit expectation git ignores it (git-push(1)). The cost is
+that an object id cannot carry `--set-upstream`, so a force leaves the upstream as it was.
+
+Whether Force leads the refusal is a separate question, asked so that a branch rebased after
+it was pushed is not answered with a pull, which brings the old commits back beside their
+replacements. It leads only when every commit it would replace (`X ^tip`, without
+`--cherry-pick`, whose patch ids ignore whitespace) is shown to be this clone's own. Four
+checks, each the only one that catches some case, and every test in `tests/lease.rs` that
+pins one fails without it:
+
+1. The history is not shallow and the count is between 1 and 1000.
+2. The tracking ref's reflog last took `X`, every replaced commit is reachable from a value it
+   took by `update by push`, and none from a value it took any other way (a fetch, the clone).
+3. The reflog reaches the ref's creation: `<ref>@{N}` does not resolve. An expired or deleted
+   oldest entry would otherwise hide the fetch that brought a commit in.
+4. Every replaced commit's author and committer email is `user.email`. A remote-tracking ref
+   pruned and pushed again has a reflog that knows only the push.
+
+Anything unproven falls back to the pull-first question, which is always safe. Enter answers
+nothing when Force leads, so a key pressed to dismiss the dialog replaces nothing.
+
 ## Which key was offered is read from ssh, through a relay on PATH
 
 What decides which key reaches a host is ssh, and only ssh says what it did: git prints nothing

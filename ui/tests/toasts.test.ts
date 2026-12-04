@@ -104,6 +104,19 @@ describe('what to call an outcome that did not complete', () => {
     expect(said.kind).toBe('warn');
   });
 
+  it('says a force refused for a stale lease replaced nothing, because the remote moved', () => {
+    // The lease doing its job: something reached the remote after the question was asked.
+    const said = phrase(
+      'force push topic',
+      'b1c2d3e4 -> refs/heads/topic [rejected] (stale info)',
+      true,
+    );
+    expect(said.title).toBe('force push topic was refused');
+    expect(said.detail).toContain('moved after Coral read it');
+    expect(said.detail).toContain('nothing there was replaced');
+    expect(said.kind).toBe('warn');
+  });
+
   it('calls a stop with nothing conflicted stopped, and keeps git\'s reason', () => {
     // A patch for a file this repository never had cannot be merged at all. It stopped with
     // no file conflicted, and the toast said "apply a patch complete" in green over the error.

@@ -487,7 +487,7 @@ impl RepoLocation {
         &self,
         runner: &GitRunner,
         opts: &PushOpts,
-        mut on_progress: F,
+        on_progress: F,
     ) -> Result<Vec<PushResult>, CoralError>
     where
         F: FnMut(Progress),
@@ -531,7 +531,22 @@ impl RepoLocation {
         {
             cmd = cmd.arg(refspec);
         }
+        self.send_push(runner, cmd, on_progress).await
+    }
 
+    /// Runs a `git push --porcelain`, reporting progress, and reads its per-ref answers.
+    ///
+    /// # Errors
+    /// Propagates git failures that no rejected ref explains.
+    pub(crate) async fn send_push<F>(
+        &self,
+        runner: &GitRunner,
+        cmd: GitCommand,
+        mut on_progress: F,
+    ) -> Result<Vec<PushResult>, CoralError>
+    where
+        F: FnMut(Progress),
+    {
         let mut stdout = Vec::new();
         let outcome = runner
             .stream_both(
@@ -568,7 +583,7 @@ impl RepoLocation {
     /// assumes; otherwise the only remote, because with exactly one there is no choice to make.
     /// `None` when the repository has no remotes or several and none called `origin` — git's own
     /// error is clearer than a guess would be.
-    async fn first_push_target(
+    pub(crate) async fn first_push_target(
         &self,
         runner: &GitRunner,
     ) -> Result<Option<(String, String)>, CoralError> {

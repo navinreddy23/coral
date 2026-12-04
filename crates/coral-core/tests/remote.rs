@@ -6,106 +6,12 @@ use std::sync::{Arc, Mutex};
 use coral_core::process::GitRunner;
 use coral_core::remote::{PullMode, PushFlag, PushOpts, parse_progress, parse_push};
 use coral_core::repo::RepoLocation;
-use coral_core::testutil::TestRepo;
-
-/// A second working copy of a bare repository, standing in for another person.
-///
-/// `TestRepo` cannot be used: it initialises its directory, and git refuses to clone into one
-/// that is not empty.
-struct Clone {
-    dir: tempfile::TempDir,
-}
-
-impl Clone {
-    fn of(origin: &std::path::Path) -> Self {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let c = Self { dir };
-        c.run(&["clone", "--quiet", origin.to_str().unwrap(), "work"]);
-        c.git(&["config", "user.name", "Other"]);
-        c.git(&["config", "user.email", "other@coral.test"]);
-        c
-    }
-
-    fn path(&self) -> std::path::PathBuf {
-        self.dir.path().join("work")
-    }
-
-    fn write(&self, rel: &str, contents: &str) {
-        std::fs::write(self.path().join(rel), contents).expect("write");
-    }
-
-    fn git(&self, args: &[&str]) {
-        let out = std::process::Command::new("git")
-            .current_dir(self.path())
-            .args(args)
-            .envs(hermetic())
-            .output()
-            .expect("spawn git");
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-
-    fn run(&self, args: &[&str]) {
-        let out = std::process::Command::new("git")
-            .current_dir(self.dir.path())
-            .args(args)
-            .envs(hermetic())
-            .output()
-            .expect("spawn git");
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-}
-
-fn hermetic() -> Vec<(&'static str, &'static str)> {
-    vec![
-        ("GIT_CONFIG_GLOBAL", "/dev/null"),
-        ("GIT_CONFIG_SYSTEM", "/dev/null"),
-        ("GIT_CONFIG_NOSYSTEM", "1"),
-        ("GIT_AUTHOR_NAME", "Other"),
-        ("GIT_AUTHOR_EMAIL", "other@coral.test"),
-        ("GIT_COMMITTER_NAME", "Other"),
-        ("GIT_COMMITTER_EMAIL", "other@coral.test"),
-        ("LC_ALL", "C"),
-    ]
-}
+use coral_core::testutil::{Teammate, TestRepo, with_origin};
 
 async fn open(repo: &TestRepo) -> (GitRunner, RepoLocation) {
     let runner = GitRunner::discover().await.unwrap();
     let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
     (runner, loc)
-}
-
-/// A working repository with a bare "origin" that already has `main`.
-///
-/// The bare repository lives in its own directory, never inside the worktree: `git add --all`
-/// would otherwise sweep it into the index, and every later push would dirty the worktree.
-/// The returned `TempDir` owns it and must be kept alive.
-fn with_origin() -> (TestRepo, tempfile::TempDir, std::path::PathBuf) {
-    let repo = TestRepo::new().write("f.txt", "one\n").commit("first");
-    let home = tempfile::tempdir().expect("temp dir");
-    let origin = home.path().join("origin.git");
-
-    repo.git(["init", "--quiet", "--bare", origin.to_str().unwrap()]);
-    // `init --bare` leaves HEAD on master, so cloning a repo that only has main would produce
-    // an unborn branch. Hosting providers set this; the fixture must too.
-    repo.git([
-        "--git-dir",
-        origin.to_str().unwrap(),
-        "symbolic-ref",
-        "HEAD",
-        "refs/heads/main",
-    ]);
-    repo.git(["remote", "add", "origin", origin.to_str().unwrap()]);
-    repo.git(["push", "--quiet", "--set-upstream", "origin", "main"]);
-    (repo, home, origin)
 }
 
 fn collector() -> (
@@ -342,7 +248,7 @@ async fn a_non_fast_forward_push_reports_the_rejection() {
     let (runner, loc) = open(&repo).await;
 
     // Someone else moves the remote branch on.
-    let other = Clone::of(&origin);
+    let other = Teammate::of(&origin);
     other.write("f.txt", "theirs\n");
     other.git(&["commit", "--quiet", "-am", "their work"]);
     other.git(&["push", "--quiet", "origin", "main"]);
@@ -380,7 +286,7 @@ async fn a_rejected_push_is_settled_by_rebasing_and_pushing_again() {
     let (repo, _home, origin) = with_origin();
     let (runner, loc) = open(&repo).await;
 
-    let other = Clone::of(&origin);
+    let other = Teammate::of(&origin);
     other.write("f.txt", "theirs\n");
     other.git(&["commit", "--quiet", "-am", "their work"]);
     other.git(&["push", "--quiet", "origin", "main"]);
@@ -502,7 +408,7 @@ async fn fetch_brings_down_new_commits_and_reports_progress() {
     let (runner, loc) = open(&repo).await;
 
     // Enough objects that git bothers to report progress.
-    let other = Clone::of(&origin);
+    let other = Teammate::of(&origin);
     for i in 0..40 {
         other.write(&format!("n{i}.txt"), &format!("{i}\n"));
         other.git(&["add", "--all"]);
@@ -579,7 +485,7 @@ async fn a_pull_stashes_around_uncommitted_work_when_asked() {
     repo.git(["push", "--quiet", "origin", "main"]);
     let (runner, loc) = open(&repo).await;
 
-    let other = Clone::of(&origin);
+    let other = Teammate::of(&origin);
     other.write("f.txt", "ONE\n2\n3\n4\n5\n");
     other.git(&["commit", "--quiet", "-am", "their line"]);
     other.git(&["push", "--quiet", "origin", "main"]);
@@ -612,7 +518,7 @@ async fn pull_fast_forwards_and_refuses_to_diverge() {
     let (repo, _home, origin) = with_origin();
     let (runner, loc) = open(&repo).await;
 
-    let other = Clone::of(&origin);
+    let other = Teammate::of(&origin);
     other.write("new.txt", "theirs\n");
     other.git(&["add", "--all"]);
     other.git(&["commit", "--quiet", "-m", "their work"]);
@@ -782,7 +688,7 @@ async fn a_pull_from_a_remote_that_is_not_the_upstream_still_integrates() {
     repo.git(["remote", "add", "mirror", mirror.to_str().unwrap()]);
     repo.git(["push", "--quiet", "mirror", "main"]);
 
-    let other = Clone::of(&mirror);
+    let other = Teammate::of(&mirror);
     other.write("f.txt", "from the mirror\n");
     other.git(&["commit", "--quiet", "-am", "the mirror's own commit"]);
     other.git(&["push", "--quiet", "origin", "main"]);

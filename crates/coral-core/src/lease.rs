@@ -1,0 +1,350 @@
+//! A forced push of one branch, and what it would replace, read once so the force stands on
+//! exactly what was read.
+//!
+//! A bare `--force-with-lease` compares the remote with the remote-tracking ref as it is when
+//! the push runs, and anything that fetches in the meantime moves that ref: the timer, the
+//! terminal beside the graph, an editor. A question left open for a minute was enough for a
+//! teammate's commit to arrive, be fetched, and be forced away. Pinning the lease to the value
+//! the question was asked about makes a fetch harmless: the push is then refused as stale.
+//! See docs/DECISIONS.md, "A forced push stands on what was read".
+
+use crate::blame::is_whole_id;
+use crate::config::{AppConfig, Scope};
+use crate::error::CoralError;
+use crate::process::{GitCommand, GitRunner};
+use crate::remote::{Progress, PushResult};
+use crate::repo::RepoLocation;
+
+/// The most commits a force may be judged to replace. Beyond this it is not judged at all,
+/// so a branch reset onto something unrelated does not walk a whole history to say so.
+const JUDGED: u32 = 1000;
+
+/// Where a forced push goes and what it stands on.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+#[serde(rename_all = "camelCase")]
+pub struct Lease {
+    pub remote: String,
+    /// The branch, short name: the same on both sides.
+    pub branch: String,
+    /// What the remote must still hold for the push to go through: the remote-tracking ref as
+    /// it was read. `None` when there is none, which is the lease that the remote has no such
+    /// branch.
+    pub expect: Option<String>,
+    /// What is pushed: the branch as it was read, not as it is when the push runs.
+    pub tip: String,
+}
+
+/// Whose commits a force would take off the remote.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Replaces {
+    /// Only commits this clone pushed itself, under this identity, all since replaced here: a
+    /// branch rebased, amended or reset after it was pushed.
+    OwnOnly { commits: u32 },
+    /// Not shown to be only those. Says nothing either way.
+    Unproven,
+}
+
+/// A forced push read and judged, for the window to ask about.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+#[serde(rename_all = "camelCase")]
+pub struct ForcePlan {
+    pub lease: Lease,
+    pub replaces: Replaces,
+}
+
+/// One entry of a remote-tracking ref's reflog: the value it took, and why.
+struct Logged {
+    oid: String,
+    by_push: bool,
+}
+
+impl RepoLocation {
+    /// Reads a forced push of `branch` to `remote` and judges what it would replace.
+    ///
+    /// With neither named, the branch checked out and the remote a push of it goes to, chosen
+    /// as [`push`](Self::push) chooses. A branch alone is not planned: git would pick its remote
+    /// from configuration Coral does not read, and the plan must be the push.
+    ///
+    /// # Errors
+    /// Propagates git failures.
+    pub async fn force_plan(
+        &self,
+        runner: &GitRunner,
+        remote: Option<&str>,
+        branch: Option<&str>,
+    ) -> Result<Option<ForcePlan>, CoralError> {
+        let branch = branch.map(|b| b.strip_prefix("refs/heads/").unwrap_or(b));
+        let target = match (remote, branch) {
+            (Some(r), Some(b)) => Some((r.to_owned(), b.to_owned())),
+            (None, None) => self.first_push_target(runner).await?,
+            (Some(r), None) => match self.head(runner).await? {
+                crate::repo::Head::Branch { name } => Some((r.to_owned(), name)),
+                _ => None,
+            },
+            (None, Some(_)) => None,
+        };
+        let Some((remote, branch)) = target else {
+            return Ok(None);
+        };
+        if !self.remotes(runner).await?.iter().any(|r| r.name == remote) {
+            return Ok(None);
+        }
+        let Some(tip) = self
+            .resolved(runner, &format!("refs/heads/{branch}"))
+            .await?
+        else {
+            return Ok(None);
+        };
+        let tracking = format!("refs/remotes/{remote}/{branch}");
+        let expect = self.resolved(runner, &tracking).await?;
+        let replaces = match &expect {
+            Some(x) => self.replaces(runner, &tracking, x, &tip).await?,
+            None => Replaces::Unproven,
+        };
+        Ok(Some(ForcePlan {
+            lease: Lease {
+                remote,
+                branch,
+                expect,
+                tip,
+            },
+            replaces,
+        }))
+    }
+
+    /// Pushes `lease.tip` over `lease.branch` on `lease.remote`, only while the remote still
+    /// holds `lease.expect` and the branch here is still `lease.tip`.
+    ///
+    /// The destination is spelled out, `<tip>:refs/heads/<branch>`, and without a `+`. A name
+    /// alone is mapped by git: through `remote.<name>.push`, whose `+` overrides any lease, and
+    /// under `push.default=upstream` to whatever the branch follows, which forced one branch
+    /// over another.
+    ///
+    /// # Errors
+    /// [`CoralError::Refused`] when the branch has moved here since the lease was read; git
+    /// failures otherwise. A lease the remote no longer meets is a rejected ref in the results.
+    pub async fn force_push<F>(
+        &self,
+        runner: &GitRunner,
+        lease: &Lease,
+        on_progress: F,
+    ) -> Result<Vec<PushResult>, CoralError>
+    where
+        F: FnMut(Progress),
+    {
+        let ids = std::iter::once(&lease.tip).chain(&lease.expect);
+        if !ids.into_iter().all(|id| is_whole_id(id))
+            || !self
+                .remotes(runner)
+                .await?
+                .iter()
+                .any(|r| r.name == lease.remote)
+        {
+            return Err(CoralError::Refused {
+                label: "force push",
+                detail: format!("{lease:?} is not a push this repository can make"),
+            });
+        }
+        let local = format!("refs/heads/{}", lease.branch);
+        if self.resolved(runner, &local).await?.as_deref() != Some(lease.tip.as_str()) {
+            return Err(CoralError::Refused {
+                label: "force push",
+                detail: format!(
+                    "{} has moved since the push was refused, so what forcing would replace is \
+                     no longer what was asked about. Push again to see where it stands.",
+                    lease.branch
+                ),
+            });
+        }
+        let cmd = GitCommand::network("push", self.display_path())
+            .args(["push", "--porcelain", "--progress"])
+            .arg(format!(
+                "--force-with-lease={local}:{}",
+                lease.expect.as_deref().unwrap_or_default()
+            ))
+            .arg(&lease.remote)
+            .arg(format!("{}:{local}", lease.tip));
+        self.send_push(runner, cmd, on_progress).await
+    }
+
+    /// Whether everything a force would take off the remote is this clone's own, pushed from
+    /// here and replaced since: four checks, each catching what the others cannot.
+    async fn replaces(
+        &self,
+        runner: &GitRunner,
+        tracking: &str,
+        expect: &str,
+        tip: &str,
+    ) -> Result<Replaces, CoralError> {
+        // A shallow history cannot say what is reachable from what.
+        if self
+            .rev_parse_text(runner, "--is-shallow-repository")
+            .await?
+            == "true"
+        {
+            return Ok(Replaces::Unproven);
+        }
+        // Without --cherry-pick: patch ids ignore whitespace, so a teammate's indentation fix
+        // would count as the same change as one made here and drop out of what is replaced.
+        let removed = vec![expect.to_owned(), format!("^{tip}")];
+        let count = self.counted(runner, &removed).await?;
+        if count == 0 || count > JUDGED {
+            return Ok(Replaces::Unproven);
+        }
+        let proven = self.all_by_this_identity(runner, expect, tip).await?
+            && self
+                .pushed_from_here_only(runner, tracking, expect, &removed, count)
+                .await?
+            && self.reflog_whole(runner, tracking).await?;
+        Ok(if proven {
+            Replaces::OwnOnly { commits: count }
+        } else {
+            Replaces::Unproven
+        })
+    }
+
+    /// Every commit replaced was written and committed by the identity this repository
+    /// commits as. The one check a pruned or expired reflog cannot fool.
+    async fn all_by_this_identity(
+        &self,
+        runner: &GitRunner,
+        expect: &str,
+        tip: &str,
+    ) -> Result<bool, CoralError> {
+        let Some(me) = self
+            .config_get(runner, Scope::Effective(AppConfig::default()), "user.email")
+            .await?
+            .filter(|e| !e.trim().is_empty())
+        else {
+            return Ok(false);
+        };
+        let out = runner
+            .output(
+                GitCommand::read("log", self.display_path())
+                    .args(["log", "--format=%ae%x00%ce", expect])
+                    .arg(format!("^{tip}")),
+            )
+            .await?;
+        Ok(String::from_utf8_lossy(&out.stdout).lines().all(|line| {
+            line.split('\0')
+                .all(|email| email.trim().eq_ignore_ascii_case(me.trim()))
+        }))
+    }
+
+    /// The remote-tracking ref last took `expect`, and every commit replaced was reachable
+    /// from a value it took by being pushed from here, and from no value it took any other
+    /// way: a fetch, a pull, the clone, a rename.
+    async fn pushed_from_here_only(
+        &self,
+        runner: &GitRunner,
+        tracking: &str,
+        expect: &str,
+        removed: &[String],
+        count: u32,
+    ) -> Result<bool, CoralError> {
+        let log = self.reflog_of(runner, tracking).await?;
+        if log.first().map(|l| l.oid.as_str()) != Some(expect) {
+            return Ok(false);
+        }
+        let not = |by_push: bool| {
+            log.iter()
+                .filter(|l| l.by_push == by_push)
+                .map(|l| format!("^{}", l.oid))
+                .collect::<Vec<_>>()
+        };
+        let pushed = not(true);
+        let fetched = not(false);
+        let beyond_pushes = self.counted(runner, &[removed, &pushed].concat()).await?;
+        if beyond_pushes != 0 {
+            return Ok(false);
+        }
+        Ok(fetched.is_empty()
+            || self.counted(runner, &[removed, &fetched].concat()).await? == count)
+    }
+
+    /// The reflog reaches back to the ref's creation, so no fetch that brought a commit in
+    /// has expired out of it. `<ref>@{N}` is the value before the oldest of N entries, which
+    /// git refuses to name when there was none.
+    async fn reflog_whole(&self, runner: &GitRunner, tracking: &str) -> Result<bool, CoralError> {
+        let log = self.reflog_of(runner, tracking).await?;
+        let Some(oldest) = log.last() else {
+            return Ok(false);
+        };
+        let n = log.len();
+        // Both, because `log -g` skips an entry whose commit is gone and a background gc can
+        // expire entries between the two reads: the count has to be the reflog's own.
+        let at_oldest = self
+            .resolved(runner, &format!("{tracking}@{{{}}}", n - 1))
+            .await?;
+        let before = self
+            .resolved(runner, &format!("{tracking}@{{{n}}}"))
+            .await?;
+        Ok(at_oldest.as_deref() == Some(oldest.oid.as_str()) && before.is_none())
+    }
+
+    async fn reflog_of(
+        &self,
+        runner: &GitRunner,
+        tracking: &str,
+    ) -> Result<Vec<Logged>, CoralError> {
+        let out = runner
+            .output_allowing(
+                GitCommand::read("log", self.display_path())
+                    .args(["log", "--walk-reflogs", "--format=%H%x00%gs"])
+                    .arg(tracking)
+                    .arg("--"),
+                &[128],
+            )
+            .await?;
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| {
+                let (oid, said) = line.split_once('\0')?;
+                Some(Logged {
+                    oid: oid.to_owned(),
+                    by_push: said == "update by push",
+                })
+            })
+            .collect())
+    }
+
+    /// `git rev-list --count` over `args`, read from stdin so a long reflog fits.
+    async fn counted(&self, runner: &GitRunner, args: &[String]) -> Result<u32, CoralError> {
+        let out = runner
+            .output(
+                GitCommand::read("rev-list", self.display_path())
+                    .args(["rev-list", "--count", "--stdin"])
+                    .stdin_bytes(args.join("\n").into_bytes()),
+            )
+            .await?;
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(u32::MAX))
+    }
+
+    /// What `name` names, or `None` when it names nothing.
+    async fn resolved(&self, runner: &GitRunner, name: &str) -> Result<Option<String>, CoralError> {
+        let out = runner
+            .output_allowing(
+                GitCommand::read("rev-parse", self.display_path())
+                    .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+                    .arg(name),
+                &[1, 128],
+            )
+            .await?;
+        let oid = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        Ok((!oid.is_empty()).then_some(oid))
+    }
+
+    async fn rev_parse_text(&self, runner: &GitRunner, flag: &str) -> Result<String, CoralError> {
+        let out = runner
+            .output(GitCommand::read("rev-parse", self.display_path()).args(["rev-parse", flag]))
+            .await?;
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+}

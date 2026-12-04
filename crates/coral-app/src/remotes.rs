@@ -75,6 +75,24 @@ pub async fn remote_has_tag(path: String, remote: String, tag: String) -> Result
     Ok(loc.remote_tag(&runner, &remote, &tag).await?.is_some())
 }
 
+/// A forced push of `branch` to `remote`, or of the branch checked out where a push of it
+/// goes, read once for the window to ask about and then to send as it was read.
+///
+/// # Errors
+/// Propagates git failures.
+#[tauri::command]
+pub async fn force_plan(
+    path: String,
+    remote: Option<String>,
+    branch: Option<String>,
+) -> Result<Option<coral_core::lease::ForcePlan>, IpcError> {
+    let runner = GitRunner::discover().await?;
+    let loc = RepoLocation::discover(&runner, std::path::Path::new(&path)).await?;
+    Ok(loc
+        .force_plan(&runner, remote.as_deref(), branch.as_deref())
+        .await?)
+}
+
 /// Makes `branch` track `upstream`, a remote's branch such as `upstream/main`.
 ///
 /// # Errors

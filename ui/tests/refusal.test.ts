@@ -1,0 +1,103 @@
+import { describe, expect, it } from 'vitest';
+import { branchRefusal, forceOffered, forceQuestion } from '../src/app/refusal';
+import type { ForcePlan } from '../src/ipc/types';
+
+const BEHIND = 'refs/heads/feature -> refs/heads/feature [rejected] (non-fast-forward)';
+const X = 'a'.repeat(40);
+const TIP = 'b'.repeat(40);
+
+function plan(replaces: ForcePlan['replaces'], expect: string | null = X): ForcePlan {
+  return { lease: { remote: 'origin', branch: 'feature', expect, tip: TIP }, replaces };
+}
+const OWN = plan({ kind: 'ownOnly', commits: 2 });
+const UNPROVEN = plan({ kind: 'unproven' });
+
+const ids = (r: { choices: { id: string }[] }) => r.choices.map((c) => c.id);
+const primary = (r: { choices: { id: string; primary?: boolean }[] }) =>
+  r.choices.filter((c) => c.primary === true).map((c) => c.id);
+
+describe('forceOffered', () => {
+  it('is offered for the branch the plan read, refused for being behind', () => {
+    expect(forceOffered(BEHIND, OWN)).toBe(true);
+    expect(forceOffered(BEHIND, UNPROVEN)).toBe(true);
+  });
+
+  it('is not offered without a plan, or without a remote-tracking ref to stand on', () => {
+    expect(forceOffered(BEHIND, null)).toBe(false);
+    expect(forceOffered(BEHIND, plan({ kind: 'unproven' }, null))).toBe(false);
+  });
+
+  it('is not offered when git refused the push for having nothing to compare with', () => {
+    // "fetch first": the remote has commits this clone has never seen, so a lease read here
+    // cannot be met. Forcing would only be refused again.
+    expect(
+      forceOffered('refs/heads/feature -> refs/heads/feature [rejected] (fetch first)', OWN),
+    ).toBe(false);
+  });
+
+  it('is not offered when the refused destination is not the branch the plan would force', () => {
+    // push.default=upstream sent feature to main: forcing feature would answer another refusal.
+    const elsewhere = 'refs/heads/feature -> refs/heads/main [rejected] (non-fast-forward)';
+    expect(forceOffered(elsewhere, OWN)).toBe(false);
+    const other = 'refs/heads/feature-2 -> refs/heads/feature-2 [rejected] (non-fast-forward)';
+    expect(forceOffered(other, OWN)).toBe(false);
+  });
+});
+
+describe('branchRefusal', () => {
+  it('leads with forcing, and lets no key choose, when only this clone pushed what it replaces', () => {
+    const r = branchRefusal(BEHIND, OWN, false, true);
+    expect(ids(r)).toEqual(['force', 'rebase', 'merge']);
+    expect(primary(r)).toEqual([]);
+    expect(r.choices[0]).toMatchObject({ danger: true });
+    expect(r.detail).toContain('2 commits');
+    expect(r.detail).toContain('rebased or amended');
+  });
+
+  it('says one commit as one', () => {
+    expect(branchRefusal(BEHIND, plan({ kind: 'ownOnly', commits: 1 }), false, true).detail).toContain(
+      'the commit this branch',
+    );
+  });
+
+  it('leads with pulling when the commits it would replace are not shown to be this clones own', () => {
+    const r = branchRefusal(BEHIND, UNPROVEN, false, true);
+    expect(ids(r)).toEqual(['rebase', 'merge', 'force']);
+    expect(primary(r)).toEqual(['rebase']);
+  });
+
+  it('leads with pulling from anywhere but the toolbar', () => {
+    const r = branchRefusal(BEHIND, OWN, false, false);
+    expect(ids(r)).toEqual(['rebase', 'merge', 'force']);
+    expect(primary(r)).toEqual(['rebase']);
+  });
+
+  it('puts the merging pull first when the branch has a merge the remote has not seen', () => {
+    const r = branchRefusal(BEHIND, UNPROVEN, true, true);
+    expect(ids(r)).toEqual(['merge', 'rebase', 'force']);
+    expect(primary(r)).toEqual(['merge']);
+    expect(r.detail).toContain('merging keeps it');
+  });
+
+  it('offers no force when there is nothing it could stand on', () => {
+    const r = branchRefusal(BEHIND, null, false, true);
+    expect(ids(r)).toEqual(['rebase', 'merge']);
+    expect(r.detail).not.toContain('Forcing');
+  });
+});
+
+describe('forceQuestion', () => {
+  it('says how many of its own commits a force replaces, when that is all it replaces', () => {
+    const q = forceQuestion(OWN);
+    expect(q.title).toBe('Force push feature?');
+    expect(q.detail).toContain('2 commits');
+  });
+
+  it('warns that commits on the remote are lost when it cannot say whose they are', () => {
+    expect(forceQuestion(UNPROVEN).detail).toContain('lost to anyone who has not already fetched');
+  });
+
+  it('says a branch the remote does not have is created only while it still does not', () => {
+    expect(forceQuestion(plan({ kind: 'unproven' }, null)).detail).toContain('does not have');
+  });
+});

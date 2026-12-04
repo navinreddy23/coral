@@ -181,9 +181,13 @@ rather than doing nothing.
 
 The push button's caret offers an ordinary push, a force push, and a push that carries the
 tags. A push git refuses is not the end of the road: the rejection is shown with git's own
-reason and the two ways out of it, pulling and rebasing or forcing. Forcing always asks first
-and is always `--force-with-lease`, so it refuses when the remote has moved since Coral last
-fetched and cannot overwrite a change it has not seen.
+reason and the ways out of it, pulling (rebasing or merging) or forcing. Forcing always asks
+first, says how much of the remote it replaces, and stands on what was read when it asked: it
+refuses if the remote has moved since, even by a fetch while the question was open. Force is
+offered only for a branch refused for being behind. It leads, for the toolbar's push, when
+every commit it would replace was pushed from this clone by this identity and replaced since,
+the branch rebased or amended after pushing; even then Enter answers nothing. Otherwise
+pulling leads.
 
 Context menus — local branch: checkout, rename, delete, push, pull, set upstream, stop tracking
 it, merge into current, rebase current onto, compare with another ref, create PR/MR, hide, solo,

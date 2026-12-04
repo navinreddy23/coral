@@ -253,6 +253,11 @@ export type Fold = "fixup" | "squash";
  */
 export type FoldInto = { how: Fold, target: string, };
 
+/**
+ * A forced push read and judged, for the window to ask about.
+ */
+export type ForcePlan = { lease: Lease, replaces: Replaces, };
+
 export type GitRef = { 
 /**
  * Full name, e.g. `refs/heads/main`.
@@ -357,6 +362,25 @@ export type Judged = { oid: string, verdict: Verdict, };
  * The key to try against a repository's ssh remotes.
  */
 export type KeyToTry = { "kind": "asConfigured" } | { "kind": "agent" } | { "kind": "key", path: string, } | { "kind": "command", command: string, };
+
+/**
+ * Where a forced push goes and what it stands on.
+ */
+export type Lease = { remote: string, 
+/**
+ * The branch, short name: the same on both sides.
+ */
+branch: string, 
+/**
+ * What the remote must still hold for the push to go through: the remote-tracking ref as
+ * it was read. `None` when there is none, which is the lease that the remote has no such
+ * branch.
+ */
+expect: string | null, 
+/**
+ * What is pushed: the branch as it was read, not as it is when the push runs.
+ */
+tip: string, };
 
 /**
  * A file locked on the LFS server.
@@ -559,6 +583,11 @@ export type Remote = { name: string, fetchUrl: string,
  * Differs from `fetch_url` when the user configured a separate push URL.
  */
 pushUrl: string, };
+
+/**
+ * Whose commits a force would take off the remote.
+ */
+export type Replaces = { "kind": "ownOnly", commits: number, } | { "kind": "unproven" };
 
 /**
  * What changed since the last notification. Never "nothing": an empty set is not emitted.

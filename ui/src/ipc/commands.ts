@@ -5,6 +5,8 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import type { GroupColour, Session, TabIcon } from '../state/tabs.svelte';
 import type {
   Ancestry,
+  ForcePlan,
+  Lease,
   AutoFetch,
   Blame,
   ListedCommits,
@@ -113,6 +115,18 @@ export function repoRefs(path: string): Promise<PlacedRef[]> {
  */
 export function revAncestry(path: string, rev: string): Promise<Ancestry> {
   return invoke<Ancestry>('rev_ancestry', { path, rev });
+}
+
+/**
+ * A forced push of `branch` to `remote`, or of the branch checked out where a push of it goes,
+ * read once: the force is then sent as it was read. Null when there is no such push to make.
+ */
+export function forcePlan(
+  path: string,
+  remote: string | null,
+  branch: string | null,
+): Promise<ForcePlan | null> {
+  return invoke<ForcePlan | null>('force_plan', { path, remote, branch });
 }
 
 /** Whether the branch has a merge its upstream lacks, which a rebase pull would flatten. */
@@ -405,13 +419,15 @@ export type Action =
       /** Send every tag as well. Tags travel only when they are asked for. */
       tags: boolean;
       /**
-       * Overwrite what is on the remote, provided nothing has moved it since it was last
-       * fetched. Always `--force-with-lease`; there is no bare force anywhere in Coral.
+       * Overwrite a tag on the remote, provided nothing has moved it since it was read there.
+       * A branch is forced only by `forcePush`, on a lease that was read and shown.
        */
       forceWithLease: boolean;
       /** Remove the named ref from the remote instead of updating it. */
       delete: boolean;
     }
+  /** Replace a branch on a remote with what it was when the plan was read, if nothing moved. */
+  | { kind: 'forcePush'; lease: Lease }
   | { kind: 'checkout'; rev: string }
   | { kind: 'branchCreate'; name: string; at: string | null; checkout: boolean }
   | { kind: 'branchDelete'; name: string; force: boolean }
