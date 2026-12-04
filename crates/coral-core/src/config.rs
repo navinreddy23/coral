@@ -80,11 +80,6 @@ pub(crate) async fn get_in(
     let mut cmd = GitCommand::read("config", dir)
         .arg("config")
         .args(scope.flags());
-    // One level read alone skips its `include.path` files unless asked, and git reads them.
-    // <https://git-scm.com/docs/git-config#Documentation/git-config.txt---no-includes>
-    if !matches!(scope, Scope::Effective(_)) {
-        cmd = cmd.arg("--includes");
-    }
     for (name, value) in scope.env().into_iter().flatten() {
         cmd = cmd.env(name, value);
     }
@@ -122,14 +117,18 @@ impl RepoLocation {
         for (name, value) in scope.env().into_iter().flatten() {
             base = base.env(name, value);
         }
-        let cmd = match value {
-            Some(value) => base.arg(key).arg(value),
-            None => base.args(["--unset-all", key]),
+        // Every value at the level: git refuses a plain set over a key given twice, with the
+        // same exit 5 an unset of nothing gives, and the old values went on being read.
+        let Some(value) = value else {
+            return match runner.output(base.args(["--unset-all", key])).await {
+                // 5 is "nothing was set", which for an unset is the state that was asked for.
+                Ok(_) | Err(CoralError::GitExit { code: 5, .. }) => Ok(()),
+                Err(e) => Err(e),
+            };
         };
-        match runner.output(cmd).await {
-            // 5 is "nothing was set", which for an unset is the state that was asked for.
-            Ok(_) | Err(CoralError::GitExit { code: 5, .. }) => Ok(()),
-            Err(e) => Err(e),
-        }
+        runner
+            .output(base.args(["--replace-all", key, value]))
+            .await
+            .map(|_| ())
     }
 }

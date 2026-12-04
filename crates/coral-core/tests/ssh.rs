@@ -1260,10 +1260,11 @@ fn a_command_changed_since_the_form_read_it_is_not_put_back() {
     }
 }
 
-/// A level read alone skips its `include.path` files unless asked, though git reads them: a
-/// command kept in one read as nothing set, and the pane named the agent.
+/// The app level is every repository's. Read with its includes, git took an `includeIf` for
+/// the repository open as the app level's own, and a save wrote that one repository's
+/// command into the file every other repository reads.
 #[test]
-fn a_command_in_an_included_file_is_read_at_its_level() {
+fn a_command_included_only_for_this_repository_is_not_the_app_levels() {
     let repo = fixture();
     let dir = tempfile::tempdir().unwrap();
     let included = dir.path().join("ssh.inc");
@@ -1273,28 +1274,21 @@ fn a_command_in_an_included_file_is_read_at_its_level() {
     )
     .unwrap();
     let app = dir.path().join("app.gitconfig");
+    // A pattern ending in `/` matches everything under it, `.git` included.
     std::fs::write(
         &app,
-        format!("[include]\n\tpath = {}\n", included.display()),
+        format!(
+            "[includeIf \"gitdir:{}/\"]\n\tpath = {}\n",
+            repo.path().display(),
+            included.display()
+        ),
     )
     .unwrap();
-    repo.git(["config", "include.path", &included.display().to_string()]);
     let at = AppConfig(Some(&app));
     run(async {
         let (runner, loc) = located(&repo).await;
         let scopes = loc.ssh_scopes(&runner, at).await.unwrap();
-        assert_eq!(
-            scopes.global.command.as_deref(),
-            Some("ssh -o ServerAliveInterval=30"),
-            "{:?}",
-            scopes.global
-        );
-        assert_eq!(
-            scopes.local.signs_in,
-            SignsIn::Command {
-                command: "ssh -o ServerAliveInterval=30".to_owned()
-            }
-        );
+        assert_eq!(scopes.global.command, None, "{:?}", scopes.global);
     });
 }
 

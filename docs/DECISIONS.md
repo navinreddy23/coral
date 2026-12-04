@@ -436,6 +436,13 @@ the app level, where the agent is said by saying nothing, a
 plain `ssh` written there by hand is kept when the agent is saved, and a key field cleared
 unpins the key rather than keeping the pin the form read.
 
+Each level is read as its own file, without the files it includes. Read with them, git also
+weighs an `includeIf` against the repository open, and the app level showed that one
+repository's command, or credential helper, as every repository's: a save wrote it there for
+all of them. The cost is that a command kept in an included file reads as nothing set at its
+level. A set replaces every value of the key at its level, since git turns away a plain set
+over a key given twice and kept reading the old ones.
+
 ## A forced push stands on what was read
 
 Until 2.0.1 the window forced a branch with a bare `--force-with-lease`, which compares the
