@@ -180,8 +180,16 @@ function wire() {
   });
 }
 
-async function shell() {
+/** The two tabs, with `answer` standing in front of the usual answers. */
+async function shell(answer?: (cmd: string, args: Record<string, unknown>) => unknown) {
   wire();
+  const answering = invoke.getMockImplementation();
+  if (answer && answering) {
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      const mine = await answer(cmd, args);
+      return mine === undefined ? answering(cmd, args) : mine;
+    });
+  }
   const view = render(App);
   await waitFor(() => {
     if (view.container.querySelectorAll('li.row').length === 0) throw new Error('no rows');
@@ -482,6 +490,102 @@ describe('two repositories in two tabs', () => {
     });
     expect(container.querySelectorAll('.term .pane')).toHaveLength(1);
   });
+  it('types into the new shell alone after one has exited and another started', async () => {
+    // Each start added a keystroke handler and none was taken away: every key went to the
+    // shell that had exited as well, and each was refused there.
+    let opened = 0;
+    const { container } = await shell((cmd) => {
+      if (cmd !== 'terminal_open') return undefined;
+      opened += 1;
+      return { id: opened === 1 ? 11 : 33, shell: '/bin/sh' };
+    });
+    await waitFor(() => {
+      if (!listeners.has('terminal://11/closed')) throw new Error('not listening yet');
+    });
+    listeners.get('terminal://11/closed')?.({ payload: null });
+    const toggle = () => fireEvent.keyDown(window, { key: '`', ctrlKey: true });
+    await toggle();
+    await toggle();
+    await waitFor(() => {
+      if (!listeners.has('terminal://33/closed')) throw new Error('no second shell yet');
+    });
+    invoke.mockClear();
+
+    const keys = container.querySelector('.term textarea') as HTMLTextAreaElement;
+    await fireEvent.keyDown(keys, { key: 'x', code: 'KeyX', keyCode: 88 });
+    await fireEvent.keyPress(keys, { key: 'x', charCode: 120, keyCode: 120 });
+
+    await waitFor(() => {
+      if (!invoke.mock.calls.some(([cmd]) => cmd === 'terminal_write')) throw new Error('nothing typed');
+    });
+    const to = invoke.mock.calls
+      .filter(([cmd]) => cmd === 'terminal_write')
+      .map(([, a]) => (a as { id: number }).id);
+    expect(new Set(to)).toEqual(new Set([33]));
+  });
+
+  it('leaves the keys with Preferences when a tab switch under it shows a terminal', async () => {
+    // Changing tab works over Preferences, and the next repository's pane, shown again, took
+    // the focus behind the settings: what was typed there went to its shell.
+    const agent = { useAgent: true, privateKey: '', publicKey: '', command: '', credentialHelper: '' };
+    const settings: Record<string, unknown> = {
+      experimental_git: { chosen: { kind: 'system' }, candidates: [], inUse: null, inUseVersion: null },
+      ssh_read: {
+        effective: agent,
+        global: agent,
+        local: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
+        inherited: null,
+        remotes: [],
+      },
+    };
+    const { container } = await shell((cmd) => settings[cmd]);
+    await switchTo(container, 'beta');
+    await waitFor(() => {
+      if (!listeners.has('terminal://22/closed')) throw new Error('no shell in beta yet');
+    });
+    await switchTo(container, 'alpha');
+    await waitFor(() => {
+      if (!container.textContent?.includes('alpha commit')) throw new Error('not alpha yet');
+    });
+    await fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+    await waitFor(() => {
+      if (!container.querySelector('.prefs')?.contains(document.activeElement)) {
+        throw new Error('Preferences did not take the keys');
+      }
+    });
+
+    await fireEvent.keyDown(document.activeElement ?? window, { key: 'Tab', ctrlKey: true });
+    await waitFor(() => {
+      if (!container.textContent?.includes('beta commit')) throw new Error('not beta yet');
+    });
+    await new Promise((r) => setTimeout(r, 100));
+
+    expect(container.querySelector('.prefs')?.contains(document.activeElement)).toBe(true);
+  });
+
+  it('starts a shell on the next showing when the last start failed', async () => {
+    // Only a shell's exit marked the pane as needing one, so a start that failed was never
+    // tried again until the tab was closed.
+    let opened = 0;
+    await shell((cmd) => {
+      if (cmd !== 'terminal_open') return undefined;
+      opened += 1;
+      if (opened === 1) throw { code: 'io', message: 'no pseudo-terminal' };
+      return { id: 44, shell: '/bin/sh' };
+    });
+    await waitFor(() => {
+      if (opened < 1) throw new Error('not tried yet');
+    });
+    const toggle = () => fireEvent.keyDown(window, { key: '`', ctrlKey: true });
+
+    await toggle();
+    await toggle();
+
+    await waitFor(() => {
+      if (!listeners.has('terminal://44/closed')) throw new Error('not started again');
+    });
+  });
+
   it('stops showing the last repository the moment its tab is left', async () => {
     // Opening a repository is a read, and on a kernel-sized one it is long enough to stand and
     // look at. The rows used to be dropped only when that read came back, so the tab, the

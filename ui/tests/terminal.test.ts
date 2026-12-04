@@ -29,6 +29,19 @@ describe('the terminal', () => {
     });
   });
 
+  it('starts one shell for two starts at once in the same repository', async () => {
+    // Two showings of a pane whose shell had exited, or a showing and the restart button,
+    // each started one before the other's answer came back; the first was left running with
+    // nothing showing it.
+    const terminal = new TerminalState(new ViewsState());
+    const [first, second] = await Promise.all([
+      terminal.start('/repo', 80, 24),
+      terminal.start('/repo', 80, 24),
+    ]);
+    expect(sent('terminal_open')).toHaveLength(1);
+    expect(second).toEqual(first);
+  });
+
   it('asks for whatever the machine would use when nothing is chosen', async () => {
     const views = new ViewsState();
     await new TerminalState(views).start('/repo', 80, 24);

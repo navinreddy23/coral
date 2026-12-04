@@ -8,6 +8,7 @@
   import '@xterm/xterm/css/xterm.css';
 
   import { openInBrowser } from '../ipc/commands';
+  import { topModal } from './modal';
   import {
     terminalListen,
     terminalResize,
@@ -41,6 +42,8 @@
   let term: Terminal | null = null;
   let fit: FitAddon | null = null;
   let stop: (() => void) | null = null;
+  /** What sends the keys typed here to the shell, taken away when that shell is. */
+  let typing: { dispose(): void } | null = null;
   let ended = false;
 
   /**
@@ -133,6 +136,7 @@
     return () => {
       observer.disconnect();
       stop?.();
+      typing?.dispose();
       term?.dispose();
       term = null;
     };
@@ -164,7 +168,13 @@
 
   async function showAgain() {
     if (ended) await restart();
-    else term?.focus();
+    else takeKeys();
+  }
+
+  // A dialog open over the window keeps them: the pane shown again by a tab switch under
+  // Preferences took the focus behind it, and what was typed next went to a shell nobody saw.
+  function takeKeys() {
+    if (topModal() === undefined) term?.focus();
   }
 
   /** A new size refits the grid and tells the shell how many columns it now has. */
@@ -184,6 +194,8 @@
    */
   async function begin() {
     const opened = await session.start(path, term?.cols ?? 80, term?.rows ?? 24);
+    // A start that failed is tried again at the next showing, as an exit is.
+    if (opened === null) ended = true;
     if (opened === null || !term) return;
     id = opened.id;
     shell = opened.shell;
@@ -206,8 +218,9 @@
       return;
     }
     stop = listening;
-    term.onData((data) => void terminalWrite(opened.id, data));
-    term.focus();
+    typing?.dispose();
+    typing = term.onData((data) => void terminalWrite(opened.id, data));
+    takeKeys();
   }
 
   /**
@@ -221,6 +234,8 @@
   async function restart() {
     stop?.();
     stop = null;
+    typing?.dispose();
+    typing = null;
     id = null;
     await session.stop(path);
     term?.clear();

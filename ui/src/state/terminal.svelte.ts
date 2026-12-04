@@ -36,6 +36,8 @@ export class TerminalState {
    * repository.
    */
   #shells = new Map<string, Opened>();
+  /** Starts under way: a second asked for before the first answers is the same start. */
+  #starting = new Map<string, Promise<Opened | null>>();
 
   /**
    * Where it sits and how big it is, held with the window's other view choices rather than in
@@ -76,9 +78,18 @@ export class TerminalState {
   }
 
   /** Starts a shell in `path`, or hands back the one already running there. */
-  async start(path: string, cols: number, rows: number): Promise<Opened | null> {
+  start(path: string, cols: number, rows: number): Promise<Opened | null> {
     const running = this.#shells.get(path);
-    if (running) return running;
+    if (running) return Promise.resolve(running);
+    let starting = this.#starting.get(path);
+    if (starting === undefined) {
+      starting = this.#open(path, cols, rows).finally(() => this.#starting.delete(path));
+      this.#starting.set(path, starting);
+    }
+    return starting;
+  }
+
+  async #open(path: string, cols: number, rows: number): Promise<Opened | null> {
     this.error = null;
     try {
       const opened = await terminalOpen(
