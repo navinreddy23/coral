@@ -622,6 +622,12 @@ impl RepoLocation {
         restore: Restore,
         label: &'static str,
     ) -> Result<Files, CoralError> {
+        // Before the first commit there is no commit to write the files from: HEAD comes back
+        // naming a branch and no file is touched, so there is nothing to refuse over. Refused,
+        // it said "commit or stash them first", and git stashes nothing before a first commit.
+        if target.head_oid.is_none() {
+            return Ok(Files::Soft);
+        }
         // Files that already hold where this lands are written by neither reset, and the hard
         // one leaves the index matching them too: soft, a commit redone after its change was
         // unstaged came back with that change staged against itself.
@@ -641,6 +647,23 @@ impl RepoLocation {
         }
     }
 
+    // A branch with no commit yet cannot be checked out: git answers "pathspec did not match".
+    // HEAD naming it is all there is to it, which is all `git checkout -b` changes before the
+    // first commit, and all that is left once the first commit is undone.
+    async fn point_head_at(&self, runner: &GitRunner, branch: &str) -> Result<(), CoralError> {
+        let full = format!("refs/heads/{branch}");
+        runner
+            .output(
+                GitCommand::write("symbolic-ref", self.display_path()).args([
+                    "symbolic-ref",
+                    "HEAD",
+                    &full,
+                ]),
+            )
+            .await
+            .map(|_| ())
+    }
+
     async fn put_head_back(
         &self,
         runner: &GitRunner,
@@ -649,7 +672,8 @@ impl RepoLocation {
     ) -> Result<(), CoralError> {
         // HEAD last, so the checkout lands on refs that are already correct.
         match (&target.head_branch, &target.head_oid) {
-            (Some(branch), _) => self.checkout(runner, branch).await?,
+            (Some(branch), Some(_)) => self.checkout(runner, branch).await?,
+            (Some(branch), None) => self.point_head_at(runner, branch).await?,
             (None, Some(oid)) => self.checkout(runner, oid).await?,
             (None, None) => {}
         }

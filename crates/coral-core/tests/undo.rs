@@ -1819,3 +1819,71 @@ async fn a_pull_stopped_on_a_conflict_is_still_refused_over_its_conflicts() {
     assert_eq!(refused.code(), "refused", "{refused}");
     assert_eq!(repo.git(["rev-parse", "refs/remotes/origin/main"]), theirs);
 }
+
+// Before the first commit HEAD names a branch with nothing in it, and there is no checking
+// out a branch that does not exist: undo answered "pathspec 'main' did not match any file(s)
+// known to git". With a file staged it said "commit or stash them first" instead, though it
+// writes no file, and git stashes nothing before a first commit.
+#[tokio::test]
+async fn a_branch_named_before_the_first_commit_can_be_undone_and_redone() {
+    let repo = TestRepo::new();
+    std::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
+    repo.git(["add", "a.txt"]);
+    std::fs::write(repo.path().join("b.txt"), "two\n").unwrap();
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["checkout", "--quiet", "-b", "dev"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("create branch dev", before, after, Restore::Worktree)
+        .unwrap();
+
+    let said = loc.undo_step(&runner, true).await.unwrap();
+    assert_eq!(said, "undid create branch dev");
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert_eq!(repo.git(["diff", "--cached", "--name-only"]), "a.txt");
+    assert!(repo.path().join("b.txt").exists());
+
+    loc.undo_step(&runner, false).await.unwrap();
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]), "refs/heads/dev");
+    assert_eq!(repo.git(["diff", "--cached", "--name-only"]), "a.txt");
+}
+
+#[tokio::test]
+async fn the_first_commit_can_be_undone_and_its_files_stay_staged() {
+    let repo = TestRepo::new();
+    std::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
+    repo.git(["add", "a.txt"]);
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    loc.commit(
+        &runner,
+        &CommitOpts {
+            message: "first".to_owned(),
+            ..CommitOpts::default()
+        },
+    )
+    .await
+    .unwrap();
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("commit", before, after, Restore::KeepChanges)
+        .unwrap();
+
+    let said = loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(said, "undid commit");
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]), "refs/heads/main");
+    let born = repo
+        .command(["rev-parse", "--verify", "--quiet", "HEAD"])
+        .status()
+        .unwrap();
+    assert!(!born.success(), "main has no commit again");
+    assert_eq!(repo.git(["diff", "--cached", "--name-only"]), "a.txt");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "one\n"
+    );
+
+    loc.undo_step(&runner, false).await.unwrap();
+    assert_eq!(repo.git(["log", "--format=%s"]), "first");
+    assert_eq!(repo.git(["status", "--porcelain"]), "");
+}
