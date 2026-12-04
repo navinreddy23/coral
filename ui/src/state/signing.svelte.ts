@@ -141,22 +141,32 @@ export class SigningState {
     this.done = null;
     try {
       const key = await signingGenerate(path, program, passphrase);
-      await this.refreshKeys();
       // The level as it is now, not as the pane read it: another window may have changed it
       // since. The app level, not this repository's own overrides, which are not what every
       // other one inherits. And openpgp, which the key is: named under an ssh or x509 format,
-      // git hands it to a program that cannot use it.
+      // git hands it to a program that cannot use it. With the program that made it, whose
+      // keyring has it: the one stored was the old format's, op-ssh-sign say, and it went
+      // into gpg.openpgp.program.
       const now = await signingRead(path);
       if (level === 'app') {
-        await signingSetApp(path, { ...now.global, format: 'openpgp', key: key.id });
+        await signingSetApp(path, { ...now.global, format: 'openpgp', program, key: key.id });
       } else {
         const local = now.local ?? emptyOverrides();
-        const format = now.effective.format === 'openpgp' ? local.format : 'openpgp';
-        await signingSetRepo(path, { ...local, format, key: key.id });
+        const switching = now.effective.format !== 'openpgp';
+        const keeps = !switching && now.effective.program === program;
+        await signingSetRepo(path, {
+          ...local,
+          format: switching ? 'openpgp' : local.format,
+          program: keeps ? local.program : program === '' ? null : program,
+          key: key.id,
+        });
       }
       const read = await signingRead(path);
       if (!current()) return;
       this.scopes = read;
+      // Under the format the key is set under: listed before it changed, the new key read as
+      // one the program could not see.
+      await this.refreshKeys();
       this.done = `Created ${key.label} and set it as the signing key`;
     } catch (e) {
       if (current()) this.error = message(e);

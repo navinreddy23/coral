@@ -335,6 +335,58 @@ describe('the commit signing pane', () => {
     expect(repo.overrides).toEqual({ ...scopes().local, format: 'openpgp', key: OLD });
   });
 
+  it('writes the program that made the key, not the one kept for ssh', async () => {
+    // Spread from the level as stored, op-ssh-sign went into gpg.openpgp.program, and every
+    // signed commit after it failed.
+    const ssh = { ...scopes().global, format: 'ssh' as const, program: 'op-ssh-sign', key: '~/.ssh/id_ed25519.pub' };
+    const local = { ...scopes().local, program: 'op-ssh-sign' };
+    const signing = new SigningState();
+    invoke.mockImplementation(async (command: string) => {
+      if (command === 'signing_keys') return KEYS;
+      if (command === 'signing_generate') return { id: OLD, label: 'New', expires: null, expired: false };
+      return scopes({ global: ssh, effective: ssh, local });
+    });
+    await signing.load('/work/one');
+
+    signing.level = 'app';
+    await signing.generate('gpg2', '');
+    signing.level = 'repo';
+    await signing.generate('', '');
+
+    const app = invoke.mock.calls.find(([cmd]) => cmd === 'signing_set_app')?.[1] as { config: { program: string } };
+    expect(app.config.program).toBe('gpg2');
+    const repo = invoke.mock.calls.find(([cmd]) => cmd === 'signing_set_repo')?.[1] as {
+      overrides: { program: string | null };
+    };
+    expect(repo.overrides.program).toBeNull();
+  });
+
+  it('lists the keys of the format the generated key is set under', async () => {
+    // Listed before the format changed, they were the ssh keys, and the new key read as one
+    // the program could not see.
+    const ssh = { ...scopes().global, format: 'ssh' as const, key: '~/.ssh/id_ed25519.pub' };
+    const openpgp = { ...ssh, format: 'openpgp' as const, key: OLD };
+    let generated = false;
+    const signing = new SigningState();
+    invoke.mockImplementation(async (command: string) => {
+      if (command === 'signing_keys') return KEYS;
+      if (command === 'signing_generate') {
+        generated = true;
+        return { id: OLD, label: 'New', expires: null, expired: false };
+      }
+      if (command === 'signing_set_app') return scopes({ global: openpgp, effective: openpgp });
+      const now = generated && invoke.mock.calls.some(([cmd]) => cmd === 'signing_set_app') ? openpgp : ssh;
+      return scopes({ global: now, effective: now });
+    });
+    await signing.load('/work/one');
+    signing.level = 'app';
+
+    await signing.generate('', '');
+
+    const listed = invoke.mock.calls.filter(([cmd]) => cmd === 'signing_keys').at(-1)?.[1] as { format: string };
+    expect(listed.format).toBe('openpgp');
+  });
+
   it('offers no key generation before the settings are read', async () => {
     const { container, signing } = pane();
     await waitFor(() => field(container, '#pass'));
