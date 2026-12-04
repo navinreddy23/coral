@@ -2455,3 +2455,154 @@ async fn a_commit_is_not_undone_from_another_branch() {
     assert_eq!(repo.git(["symbolic-ref", "HEAD"]), "refs/heads/side");
     assert_eq!(repo.git(["rev-parse", "main"]), tip);
 }
+
+/// A merge fast-forwarded, its undo stopped by a lock another git holds. The branch went back
+/// and the files stayed, and every undo after it said the branch had moved.
+#[tokio::test]
+async fn an_undo_stopped_by_a_lock_changes_nothing_and_can_be_tried_again() {
+    let repo = TestRepo::new().write("a.txt", "one\n").commit("one");
+    repo.git(["checkout", "-q", "-b", "feat"]);
+    let repo = repo.write("b.txt", "b\n").commit("b");
+    repo.git(["checkout", "-q", "main"]);
+    let (runner, loc) = open(&repo).await;
+    step(&repo, &loc, &runner, "merge feat", &["merge", "-q", "feat"]).await;
+    let merged = repo.git(["rev-parse", "main"]);
+    let lock = repo.path().join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+
+    assert!(
+        loc.undo_step(&runner, true).await.is_err(),
+        "the lock stops it"
+    );
+
+    assert_eq!(repo.git(["rev-parse", "main"]), merged, "nothing moved");
+    std::fs::remove_file(&lock).unwrap();
+    loc.undo_step(&runner, true)
+        .await
+        .expect("tried again, it applies");
+    assert_ne!(repo.git(["rev-parse", "main"]), merged);
+    assert_eq!(repo.git(["status", "--porcelain"]), "");
+}
+
+/// Undoing `checkout -b foo` deleted foo, then could not check main out, which another
+/// working tree had: HEAD was left on a branch that no longer existed.
+#[tokio::test]
+async fn a_branch_made_and_checked_out_is_not_undone_onto_one_another_tree_has() {
+    let repo = TestRepo::new().write("a.txt", "one\n").commit("one");
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "branch foo",
+        &["checkout", "-q", "-b", "foo"],
+    )
+    .await;
+    let elsewhere = tempfile::tempdir().unwrap();
+    let tree = elsewhere.path().join("wt");
+    repo.git(["worktree", "add", "-q", tree.to_str().unwrap(), "main"]);
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert!(
+        refused.to_string().contains("main is checked out"),
+        "{refused}"
+    );
+
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]), "refs/heads/foo");
+    assert_eq!(
+        repo.git(["rev-parse", "foo"]),
+        repo.git(["rev-parse", "main"])
+    );
+}
+
+/// Undoing a rename of foo to bar deleted bar, then could not make foo beside a foo/x made
+/// since: neither branch was left, and the commit only bar had was unreachable.
+#[tokio::test]
+async fn a_rename_that_cannot_be_put_back_leaves_the_branch_it_made() {
+    let repo = TestRepo::new().write("a.txt", "one\n").commit("one");
+    repo.git(["checkout", "-q", "-b", "foo"]);
+    let repo = repo.write("a.txt", "only on foo\n").commit("foo's own");
+    repo.git(["checkout", "-q", "main"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "rename foo",
+        &["branch", "-m", "foo", "bar"],
+    )
+    .await;
+    let tip = repo.git(["rev-parse", "bar"]);
+    repo.git(["branch", "foo/x"]);
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    assert_eq!(repo.git(["rev-parse", "bar"]), tip);
+}
+
+/// With `status.showUntrackedFiles=no` the guard saw no untracked file, and the undo wrote
+/// the commit's copy over the user's only one.
+#[tokio::test]
+async fn an_untracked_file_is_seen_whatever_status_is_set_to_show() {
+    let repo = TestRepo::new()
+        .write("notes.txt", "old notes\n")
+        .write("dir/n.txt", "old\n")
+        .commit("one");
+    repo.git(["checkout", "-q", "-b", "feat"]);
+    repo.git(["rm", "-q", "notes.txt", "dir/n.txt"]);
+    repo.git(["commit", "-q", "-m", "gone"]);
+    repo.git(["checkout", "-q", "main"]);
+    let (runner, loc) = open(&repo).await;
+    step(&repo, &loc, &runner, "merge feat", &["merge", "-q", "feat"]).await;
+    std::fs::write(repo.path().join("notes.txt"), "precious\n").unwrap();
+    std::fs::create_dir(repo.path().join("dir")).unwrap();
+    std::fs::write(repo.path().join("dir/n.txt"), "precious too\n").unwrap();
+    repo.git(["config", "status.showUntrackedFiles", "no"]);
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    assert_eq!(read(&repo, "notes.txt"), "precious\n");
+    assert_eq!(read(&repo, "dir/n.txt"), "precious too\n");
+}
+
+/// A commit's change put back by hand in the file, unstaged: the undo took the files as
+/// already holding the parent and reset hard, and the change was left only in the commit.
+#[tokio::test]
+async fn undoing_a_commit_keeps_its_change_staged_when_the_file_was_put_back() {
+    let repo = TestRepo::new().write("f.txt", "one\n").commit("one");
+    let (runner, loc) = open(&repo).await;
+    journaled_commit(&repo, &loc, &runner, &[("f.txt", "two\n")]).await;
+    std::fs::write(repo.path().join("f.txt"), "one\n").unwrap();
+
+    loc.undo_step(&runner, true).await.expect("undo applies");
+
+    assert_eq!(repo.git(["show", ":f.txt"]), "two");
+    assert_eq!(read(&repo, "f.txt"), "one\n");
+}
+
+/// A mixed reset, then `chmod +x`: the file's content was the commit's, so the undo took it
+/// as already there and reset hard over the mode.
+#[cfg(unix)]
+#[tokio::test]
+async fn undoing_a_reset_keeps_a_file_made_executable_since() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let repo = TestRepo::new()
+        .write("run.sh", "echo hi\n")
+        .commit("one")
+        .write("a.txt", "a\n")
+        .commit("two");
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["reset", "-q", "--mixed", "HEAD~1"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_reset("reset", before, after, ResetMode::Mixed)
+        .unwrap();
+    let script = repo.path().join("run.sh");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let _ = loc.undo_step(&runner, true).await;
+
+    let mode = std::fs::metadata(&script).unwrap().permissions().mode();
+    assert_eq!(mode & 0o111, 0o111, "still executable");
+}

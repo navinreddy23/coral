@@ -188,6 +188,24 @@ fn without_refetched(
     (from, target)
 }
 
+// `git diff --raw -z` as pairs of whether the two modes differ, where both sides have the
+// file, and its path. Each entry is `:<mode> <mode> <oid> <oid> <status>`, then the path.
+fn raw_entries(stdout: &[u8]) -> Vec<(bool, String)> {
+    let mut fields = stdout.split(|b| *b == 0);
+    let mut entries = Vec::new();
+    while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
+        let meta = String::from_utf8_lossy(meta);
+        let mut words = meta.trim_start_matches(':').split(' ');
+        let (old, new) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+        let both = old != "000000" && new != "000000";
+        entries.push((
+            both && old != new,
+            String::from_utf8_lossy(path).into_owned(),
+        ));
+    }
+    entries
+}
+
 // Whether a file the commit has and an untracked path are one place on disk, or one holds the
 // other. `reset --hard` writes a file over a folder of untracked files, and a folder over an
 // untracked file, as readily as a file over a file. Where `core.ignorecase` says the disk
@@ -239,6 +257,9 @@ pub enum Restore {
     /// unstaged changes. `git reset --mixed`, for redoing a mixed reset.
     KeepWorktree,
 }
+
+// A ref, where it is now and where the step puts it; `None` is no ref.
+type Move = (String, Option<String>, Option<String>);
 
 // How the files follow HEAD back, chosen once a step is known to lose nothing: a reset in one
 // of git's three modes, or `Carry` from the commit the index describes, which a `Worktree`
@@ -553,41 +574,23 @@ impl RepoLocation {
         Ok(parse_branch_settings(&out.stdout))
     }
 
-    // Moves one ref to where `target` had it, or deletes it when `target` had none.
-    async fn restore_ref(
+    // A branch's settings go with it: forgotten with a branch the step deletes, put back with
+    // one it brings back.
+    async fn settle_branch(
         &self,
         runner: &GitRunner,
         name: &str,
-        now: Option<String>,
-        then: Option<String>,
+        now: Option<&str>,
+        then: Option<&str>,
         target: &RefSnapshot,
-    ) -> Result<(), CoralError> {
-        let Some(oid) = then else {
-            runner
-                .output(GitCommand::write("update-ref", self.display_path()).args([
-                    "update-ref",
-                    "-d",
-                    name,
-                ]))
-                .await?;
+    ) {
+        match (now, then) {
             // A branch with no commit yet keeps its settings, as a clone of an empty
             // repository's does: undoing the first commit took its upstream with the ref.
-            if !target.has_settings_for(name) {
-                self.forget_branch(runner, name).await;
-            }
-            return Ok(());
-        };
-        let mut cmd =
-            GitCommand::write("update-ref", self.display_path()).args(["update-ref", name, &oid]);
-        // Only move the ref if it is still where we left it.
-        if let Some(expected) = &now {
-            cmd = cmd.arg(expected);
+            (_, None) if !target.has_settings_for(name) => self.forget_branch(runner, name).await,
+            (None, Some(_)) => self.follow_again(runner, name, target).await,
+            _ => {}
         }
-        runner.output(cmd).await?;
-        if now.is_none() {
-            self.follow_again(runner, name, target).await;
-        }
-        Ok(())
     }
 
     // Puts back what a branch brought back by an undo followed.
@@ -653,11 +656,18 @@ impl RepoLocation {
         from: &RefSnapshot,
         target: &RefSnapshot,
     ) -> Result<Option<(String, String)>, CoralError> {
-        let moving: Vec<String> = from
+        let mut moving: Vec<String> = from
             .diff(target)
             .into_iter()
             .filter_map(|(name, _, _)| name.strip_prefix("refs/heads/").map(str::to_owned))
             .collect();
+        // So does the branch HEAD goes back to, which git will not check out where another
+        // tree has it: the refs had moved by the time it said so.
+        if let Some(branch) = &target.head_branch
+            && from.head_branch.as_ref() != Some(branch)
+        {
+            moving.push(branch.clone());
+        }
         if moving.is_empty() {
             return Ok(None);
         }
@@ -761,17 +771,87 @@ impl RepoLocation {
         };
 
         // `diff` is called on the current state, so the second side is where to end up.
-        // Deletions first: undoing a rename of `foo` to `foo/bar` makes `foo` again, which
-        // cannot be while `foo/bar` stands where its directory has to go.
-        let mut moves = from.diff(target);
-        moves.sort_by_key(|(_, _, then)| then.is_some());
-        for (name, now, then) in moves {
-            self.restore_ref(runner, &name, now, then, target).await?;
+        let moves = from.diff(target);
+        self.move_refs(runner, &moves).await?;
+        if let Some(files) = files
+            && let Err(e) = self.put_head_back(runner, target, from, files).await
+        {
+            // The refs go back, so the step is undone whole or not at all and can be tried
+            // again: left moved, every undo after it said they had moved since. Only while
+            // HEAD is still where it was, which a failed checkout or reset leaves it.
+            if self.head_is(runner, from).await {
+                let back: Vec<Move> = moves
+                    .iter()
+                    .map(|(name, now, then)| (name.clone(), then.clone(), now.clone()))
+                    .collect();
+                let _ = self.move_refs(runner, &back).await;
+            }
+            return Err(e);
         }
-        if let Some(files) = files {
-            self.put_head_back(runner, target, from, files).await?;
+        for (name, now, then) in moves {
+            self.settle_branch(runner, &name, now.as_deref(), then.as_deref(), target)
+                .await;
         }
         Ok(())
+    }
+
+    // Whether HEAD is on the branch, or at the commit, `snapshot` had it.
+    async fn head_is(&self, runner: &GitRunner, snapshot: &RefSnapshot) -> bool {
+        match self.head(runner).await {
+            Ok(Head::Branch { name } | Head::Unborn { name }) => {
+                snapshot.head_branch.as_deref() == Some(name.as_str())
+            }
+            Ok(Head::Detached { oid }) => {
+                snapshot.head_branch.is_none() && snapshot.head_oid.as_deref() == Some(oid.as_str())
+            }
+            Err(_) => false,
+        }
+    }
+
+    // Moves the refs in two transactions, each whole or not at all: the deletions, then the
+    // rest. One would not do, as undoing a rename of `foo` to `foo/bar` makes `foo` again,
+    // which git refuses while `foo/bar` stands where its directory has to go, even when the
+    // same transaction deletes it. When the second fails, as on a `foo/x` made since, the
+    // first is put back: deleted one at a time, undoing a rename lost both names.
+    async fn move_refs(&self, runner: &GitRunner, moves: &[Move]) -> Result<(), CoralError> {
+        let (gone, kept): (Vec<&Move>, Vec<&Move>) =
+            moves.iter().partition(|(_, _, then)| then.is_none());
+        self.ref_transaction(runner, &gone).await?;
+        if let Err(e) = self.ref_transaction(runner, &kept).await {
+            let back: Vec<Move> = gone
+                .iter()
+                .map(|(name, now, then)| (name.clone(), then.clone(), now.clone()))
+                .collect();
+            let _ = self
+                .ref_transaction(runner, &back.iter().collect::<Vec<_>>())
+                .await;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    // Each ref is moved only from where it was read. See git-update-ref(1), "--stdin".
+    async fn ref_transaction(&self, runner: &GitRunner, moves: &[&Move]) -> Result<(), CoralError> {
+        let script: String = moves
+            .iter()
+            .filter_map(|(name, now, then)| match (now, then) {
+                (Some(now), Some(then)) => Some(format!("update {name} {then} {now}\n")),
+                (None, Some(then)) => Some(format!("create {name} {then}\n")),
+                (Some(now), None) => Some(format!("delete {name} {now}\n")),
+                (None, None) => None,
+            })
+            .collect();
+        if script.is_empty() {
+            return Ok(());
+        }
+        runner
+            .output(
+                GitCommand::write("update-ref", self.display_path())
+                    .args(["update-ref", "--stdin"])
+                    .stdin_bytes(script.into_bytes()),
+            )
+            .await
+            .map(|_| ())
     }
 
     // How the files come back for a step that moves HEAD, once it is known to lose nothing.
@@ -793,12 +873,16 @@ impl RepoLocation {
         // Files that already hold where this lands are written by neither reset, and the hard
         // one leaves the index matching them too: soft, a commit redone after its change was
         // unstaged came back with that change staged against itself.
-        let restore =
-            if restore == Restore::KeepChanges && self.already_holds(runner, target).await? {
-                Restore::Worktree
-            } else {
-                restore
-            };
+        // Not on an undo: right after a commit the index holds it, so a file put back by hand
+        // made the files "hold" the parent, and the reset was hard over the staged change.
+        let restore = if restore == Restore::KeepChanges
+            && follow
+            && self.already_holds(runner, target).await?
+        {
+            Restore::Worktree
+        } else {
+            restore
+        };
         // Only asked of a restore that will touch the files. Keeping the changes overwrites
         // nothing, so refusing over a dirty worktree there would refuse the one case where
         // undoing is always safe.
@@ -990,7 +1074,9 @@ impl RepoLocation {
         from: &RefSnapshot,
         label: &'static str,
     ) -> Result<Files, CoralError> {
-        let status = self.status(runner).await?;
+        // Every untracked file by name: with `status.showUntrackedFiles=no` the guard saw none,
+        // and a directory git does not track was one entry, `dir/`, matching no file in it.
+        let status = self.status_every_untracked(runner).await?;
         // A file git does not track is left alone by `reset --hard`, unless the commit it lands
         // on has something at that place: then it is written over, and that was its only copy.
         let (untracked, tracked): (Vec<&StatusEntry>, Vec<&StatusEntry>) = status
@@ -1156,24 +1242,21 @@ impl RepoLocation {
     async fn holds(&self, runner: &GitRunner, oid: &str, side: Side) -> Result<bool, CoralError> {
         // `--name-only` rather than `--quiet`, whose answer is the exit code: a non-zero exit
         // is an error to the runner, and this one is not an error.
-        let mut cmd = GitCommand::read("diff", self.display_path()).arg("diff");
+        // No renames: a rename is three fields to `--raw -z`, and two names to look at anyway.
+        let mut cmd = GitCommand::read("diff", self.display_path()).args(["diff", "--no-renames"]);
         if side == Side::Index {
             cmd = cmd.arg("--cached");
         }
-        let out = runner
-            .output(cmd.args(["-z", "--name-only", oid, "--"]))
-            .await?;
+        let out = runner.output(cmd.args(["-z", "--raw", oid, "--"])).await?;
         if side == Side::Index {
             return Ok(out.stdout.is_empty());
         }
         // `git diff` calls a file the commit has and the index does not deleted, whatever is on
         // disk: a mixed reset over a commit that added a file leaves exactly that, with the
-        // commit's own content, and undoing the reset was refused over it.
-        for path in out.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-            if !self
-                .on_disk_as(runner, oid, &String::from_utf8_lossy(path))
-                .await?
-            {
+        // commit's own content, and undoing the reset was refused over it. A file whose mode
+        // alone changed, made executable since, has the commit's content and is not its copy.
+        for (modes_differ, path) in raw_entries(&out.stdout) {
+            if modes_differ || !self.on_disk_as(runner, oid, &path).await? {
                 return Ok(false);
             }
         }

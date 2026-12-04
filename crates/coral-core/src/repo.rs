@@ -255,14 +255,33 @@ impl RepoLocation {
     /// # Errors
     /// Propagates git failures and [`CoralError::Protocol`] if the output does not parse.
     pub async fn status(&self, runner: &GitRunner) -> Result<crate::status::Status, CoralError> {
+        self.status_listing(runner, None).await
+    }
+
+    /// The working tree state with every untracked file named, one by one, whatever
+    /// `status.showUntrackedFiles` says: what a guard against writing over one has to see.
+    ///
+    /// # Errors
+    /// As [`Self::status`].
+    pub async fn status_every_untracked(
+        &self,
+        runner: &GitRunner,
+    ) -> Result<crate::status::Status, CoralError> {
+        self.status_listing(runner, Some("--untracked-files=all"))
+            .await
+    }
+
+    async fn status_listing(
+        &self,
+        runner: &GitRunner,
+        untracked: Option<&str>,
+    ) -> Result<crate::status::Status, CoralError> {
         let out = runner
-            .output(GitCommand::status("status", self.display_path()).args([
-                "status",
-                "--porcelain=v2",
-                "-z",
-                "--branch",
-                "--show-stash",
-            ]))
+            .output(
+                GitCommand::status("status", self.display_path())
+                    .args(["status", "--porcelain=v2", "-z", "--branch", "--show-stash"])
+                    .args(untracked),
+            )
             .await?;
         crate::status::Status::parse(&out.stdout)
     }
