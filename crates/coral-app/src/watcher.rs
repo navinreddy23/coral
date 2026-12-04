@@ -68,6 +68,11 @@ pub struct Turn {
 }
 
 impl Turn {
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        *self.current.borrow() == self.me
+    }
+
     /// Returns once another watch has taken over or watching has stopped.
     pub async fn ended(&mut self) {
         let me = self.me;
@@ -97,10 +102,17 @@ pub async fn watch_repo(
     watchers: tauri::State<'_, Watchers>,
     path: String,
 ) -> Result<Watching, IpcError> {
+    // The turn is taken before anything is awaited: a stop, or a newer watch, that comes
+    // while this one is still finding its repository has to end it, not be overtaken by it.
+    let mut turn = watchers.take_over();
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, std::path::Path::new(&path)).await?;
-
-    let mut turn = watchers.take_over();
+    if !turn.is_current() {
+        return Ok(Watching {
+            complete: true,
+            detail: None,
+        });
+    }
 
     let mut watcher = RepoWatcher::start(&loc)?;
     let degraded = watcher.degraded();
@@ -113,6 +125,8 @@ pub async fn watch_repo(
         // taken over, when the sender is dropped, or when the window has gone.
         loop {
             let change = tokio::select! {
+                // First, so a change already queued is not reported once the turn is over.
+                biased;
                 () = turn.ended() => return,
                 change = watcher.recv() => match change {
                     Some(change) => change,
@@ -136,7 +150,9 @@ pub async fn watch_repo(
             // Debug, not info: this is one line per real change and the activity log the
             // window shows keeps only the last few hundred entries.
             tracing::debug!(?change, "the repository changed");
-            if app.emit(EVENT, change).is_err() {
+            // The event names no repository, so one from a watch overtaken while it narrowed
+            // would reload whichever is on screen.
+            if !turn.is_current() || app.emit(EVENT, change).is_err() {
                 return;
             }
         }
