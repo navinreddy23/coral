@@ -160,6 +160,17 @@ pub enum Restore {
     KeepWorktree,
 }
 
+// How the files follow HEAD back, chosen once a step is known to lose nothing: a reset in one
+// of git's three modes, or `Carry` from the commit the index describes, which a `Worktree`
+// restore takes when other files hold work of their own.
+#[derive(Debug)]
+enum Files {
+    Hard,
+    Soft,
+    Mixed,
+    Carry { from: String },
+}
+
 impl Restore {
     /// How a reset left the files, which is how a redo of it has to leave them.
     #[must_use]
@@ -589,7 +600,7 @@ impl RepoLocation {
         let files = if head_stays {
             None
         } else {
-            Some(self.files_for(runner, target, restore, label).await?)
+            Some(self.files_for(runner, target, from, restore, label).await?)
         };
 
         // `diff` is called on the current state, so the second side is where to end up.
@@ -607,9 +618,10 @@ impl RepoLocation {
         &self,
         runner: &GitRunner,
         target: &RefSnapshot,
+        from: &RefSnapshot,
         restore: Restore,
         label: &'static str,
-    ) -> Result<Restore, CoralError> {
+    ) -> Result<Files, CoralError> {
         // Files that already hold where this lands are written by neither reset, and the hard
         // one leaves the index matching them too: soft, a commit redone after its change was
         // unstaged came back with that change staged against itself.
@@ -622,17 +634,18 @@ impl RepoLocation {
         // Only asked of a restore that will touch the files. Keeping the changes overwrites
         // nothing, so refusing over a dirty worktree there would refuse the one case where
         // undoing is always safe.
-        if restore == Restore::Worktree {
-            self.nothing_in_the_way(runner, target, label).await?;
+        match restore {
+            Restore::Worktree => self.nothing_in_the_way(runner, target, from, label).await,
+            Restore::KeepChanges => Ok(Files::Soft),
+            Restore::KeepWorktree => Ok(Files::Mixed),
         }
-        Ok(restore)
     }
 
     async fn put_head_back(
         &self,
         runner: &GitRunner,
         target: &RefSnapshot,
-        files: Restore,
+        files: Files,
     ) -> Result<(), CoralError> {
         // HEAD last, so the checkout lands on refs that are already correct.
         match (&target.head_branch, &target.head_oid) {
@@ -650,12 +663,38 @@ impl RepoLocation {
         // and where they can put it straight back.
         if let (Some(_), Some(oid)) = (&target.head_branch, &target.head_oid) {
             let mode = match files {
-                Restore::Worktree => crate::ops::ResetMode::Hard,
-                Restore::KeepChanges => crate::ops::ResetMode::Soft,
-                Restore::KeepWorktree => crate::ops::ResetMode::Mixed,
+                Files::Carry { from } => return self.carry(runner, &from, oid, false).await,
+                Files::Hard => crate::ops::ResetMode::Hard,
+                Files::Soft => crate::ops::ResetMode::Soft,
+                Files::Mixed => crate::ops::ResetMode::Mixed,
             };
             self.reset(runner, oid, mode).await?;
         }
+        Ok(())
+    }
+
+    // Changes in files the two commits share go along, as `git checkout` takes them: a two-way
+    // `read-tree` writes only the files that differ between the commits, keeps the index for
+    // the rest, and refuses, writing nothing, when a file it would write has changes of its
+    // own. `dry` asks that question alone. See git-read-tree(1), "Two Tree Merge".
+    async fn carry(
+        &self,
+        runner: &GitRunner,
+        from: &str,
+        to: &str,
+        dry: bool,
+    ) -> Result<(), CoralError> {
+        let cmd = if dry {
+            GitCommand::status("read-tree", self.display_path()).args([
+                "read-tree",
+                "-m",
+                "-u",
+                "-n",
+            ])
+        } else {
+            GitCommand::write("read-tree", self.display_path()).args(["read-tree", "-m", "-u"])
+        };
+        runner.output(cmd.args([from, to])).await?;
         Ok(())
     }
 
@@ -681,8 +720,9 @@ impl RepoLocation {
         &self,
         runner: &GitRunner,
         target: &RefSnapshot,
+        from: &RefSnapshot,
         label: &'static str,
-    ) -> Result<(), CoralError> {
+    ) -> Result<Files, CoralError> {
         let status = self.status(runner).await?;
         // A file git does not track is left alone by `reset --hard`, unless the commit it lands
         // on has something at that place: then it is written over, and that was its only copy.
@@ -690,12 +730,16 @@ impl RepoLocation {
             .entries
             .iter()
             .partition(|e| e.worktree == Change::Untracked);
-        if !tracked.is_empty() && !self.already_holds(runner, target).await? {
+        let files = if tracked.is_empty() || self.already_holds(runner, target).await? {
+            Files::Hard
+        } else if let Some(from) = self.carries(runner, target, from).await? {
+            Files::Carry { from }
+        } else {
             return Err(CoralError::Refused {
                 label,
                 detail: "the worktree has changes; commit or stash them first".to_owned(),
             });
-        }
+        };
         if self
             .overwrites_untracked(runner, target, &untracked)
             .await?
@@ -707,7 +751,32 @@ impl RepoLocation {
                     .to_owned(),
             });
         }
-        Ok(())
+        Ok(files)
+    }
+
+    // Only for a step that leaves HEAD on its branch, and not while an operation's conflicts
+    // fill the index. The commit returned is the one to carry from: by the time the files
+    // move, the branch already points at the other.
+    async fn carries(
+        &self,
+        runner: &GitRunner,
+        target: &RefSnapshot,
+        from: &RefSnapshot,
+    ) -> Result<Option<String>, CoralError> {
+        let (Some(was), Some(to)) = (&from.head_oid, &target.head_oid) else {
+            return Ok(None);
+        };
+        if target.head_branch.is_none()
+            || target.head_branch != from.head_branch
+            || self.op_state() != OpState::Clean
+        {
+            return Ok(None);
+        }
+        match self.carry(runner, was, to, true).await {
+            Ok(()) => Ok(Some(was.clone())),
+            Err(CoralError::GitExit { code: 128, .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// Whether the tracked worktree already holds exactly what `target` points at.

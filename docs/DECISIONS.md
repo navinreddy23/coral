@@ -586,6 +586,15 @@ left alone. Stepping the branch forward counts nothing twice when the index stil
 undo put there. When the files already hold the commit, as after unstaging its change, the sync
 is hard: that writes no file and leaves the index matching. Every other operation's redo syncs.
 
+The sync refused over any change anywhere in the worktree: a merge undone while another file was
+being edited said "commit or stash them first", though it writes none of that file. When other
+files hold work, the sync is a two-way `read-tree -m -u` from the commit the index describes to
+the one coming back, which is what `git checkout` does with local changes: it writes only the
+files that differ between the two, keeps the index for the rest, and refuses, writing nothing,
+when a file it would write has changes of its own. Its dry run (`-n`) decides before any ref
+moves. Only on the branch HEAD stays on, and never while an operation's conflicts fill the
+index; everything else still refuses.
+
 The field defaults to the old behaviour, so a journal written before this loads and behaves
 exactly as it did.
 

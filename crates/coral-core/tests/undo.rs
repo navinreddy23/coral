@@ -334,9 +334,11 @@ async fn a_redo_the_worktree_blocks_is_refused_as_a_redo() {
     assert!(!refused.to_string().contains("undo"), "{refused}");
 }
 
-/// And work the user actually wrote still stops it, which is the whole reason for the guard.
+/// Work written over what a soft reset left is not in the way of undoing it: the index already
+/// holds the commit that comes back, so no file is written and the work stays where it was.
+/// Work a step would overwrite still refuses it, above and below.
 #[tokio::test]
-async fn refuses_when_the_worktree_holds_something_the_undo_would_overwrite() {
+async fn work_written_after_a_soft_reset_stays_when_the_reset_is_undone() {
     let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
     let repo = repo.write("a.txt", "2\n").commit("second");
     let (runner, loc) = open(&repo).await;
@@ -351,15 +353,14 @@ async fn refuses_when_the_worktree_holds_something_the_undo_would_overwrite() {
     // Now something that is not the reset's own output.
     std::fs::write(repo.path().join("a.txt"), "written by hand\n").unwrap();
 
-    let refused = loc.undo_step(&runner, true).await.unwrap_err();
-    assert!(
-        refused.to_string().contains("worktree has changes"),
-        "{refused}"
-    );
+    loc.undo_step(&runner, true).await.unwrap();
+    assert_eq!(repo.git(["rev-list", "--count", "HEAD"]), "2");
     assert_eq!(
         std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
         "written by hand\n"
     );
+    assert_eq!(repo.git(["diff", "--cached", "--name-only"]), "");
+    assert_eq!(repo.git(["diff", "--name-only"]), "a.txt");
 }
 
 /// Work that exists only in the index, which the worktree comparison cannot see.
@@ -691,6 +692,64 @@ async fn undoing_a_merge_still_matches_the_files_to_the_commit() {
         !repo.path().join("only-on-side.txt").exists(),
         "a file the merge brought in must go back with it"
     );
+}
+
+/// A merge undone while other files had changes was refused with "commit or stash them first",
+/// though it writes none of them: the files go back the way `git checkout` carries changes.
+#[tokio::test]
+async fn a_merge_undone_beside_other_work_takes_its_files_and_leaves_the_work() {
+    let repo = TestRepo::new()
+        .write("a.txt", "1\n")
+        .write("w.txt", "w\n")
+        .write("s.txt", "s\n")
+        .commit("base");
+    let trunk = repo.git(["rev-parse", "--abbrev-ref", "HEAD"]);
+    repo.git(["checkout", "-q", "-b", "side"]);
+    std::fs::write(repo.path().join("only-on-side.txt"), "side\n").unwrap();
+    std::fs::write(repo.path().join("a.txt"), "1 from the side\n").unwrap();
+    repo.git(["add", "-A"]);
+    repo.git(["commit", "-qm", "a commit only on the side branch"]);
+    repo.git(["checkout", "-q", &trunk]);
+
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["merge", "-q", "--no-ff", "-m", "merge the side", "side"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+
+    std::fs::write(repo.path().join("w.txt"), "w edited\n").unwrap();
+    std::fs::write(repo.path().join("s.txt"), "s staged\n").unwrap();
+    repo.git(["add", "s.txt"]);
+    std::fs::write(repo.path().join("s.txt"), "s edited again\n").unwrap();
+    let work = |repo: &TestRepo| {
+        (
+            std::fs::read_to_string(repo.path().join("w.txt")).unwrap(),
+            std::fs::read_to_string(repo.path().join("s.txt")).unwrap(),
+            repo.git(["show", ":s.txt"]),
+        )
+    };
+    let left = work(&repo);
+
+    loc.restore_refs(&runner, &before, &after, Restore::Worktree, "undo")
+        .await
+        .unwrap();
+    assert_eq!(repo.git(["rev-list", "--count", "HEAD"]), "1");
+    assert!(!repo.path().join("only-on-side.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "1\n"
+    );
+    assert_eq!(
+        work(&repo),
+        left,
+        "the work is where it was, staged part too"
+    );
+
+    loc.restore_refs(&runner, &after, &before, Restore::Worktree, "redo")
+        .await
+        .unwrap();
+    assert_eq!(repo.git(["rev-list", "--count", "HEAD"]), "3");
+    assert!(repo.path().join("only-on-side.txt").exists());
+    assert_eq!(work(&repo), left);
 }
 
 #[test]
