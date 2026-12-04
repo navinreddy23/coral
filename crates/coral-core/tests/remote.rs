@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use coral_core::error::CoralError;
 use coral_core::process::GitRunner;
 use coral_core::remote::{PullMode, PushFlag, PushOpts, parse_progress, parse_push};
 use coral_core::repo::RepoLocation;
@@ -866,4 +867,39 @@ async fn a_shallow_clone_with_two_remotes_gets_deeper_when_none_is_named() {
         .unwrap();
     assert_eq!(count(), "5");
     assert!(!loc.info(&runner).await.unwrap().shallow);
+}
+
+/// A bare lease stands on wherever the remote-tracking ref is when the push runs, and a `+` in
+/// `remote.<name>.push` lifts it: a teammate's commit nobody here had fetched was forced away.
+#[tokio::test]
+async fn a_branch_is_not_forced_on_a_lease_git_would_read_as_it_runs() {
+    let (repo, _home, origin) = with_origin();
+    let (runner, loc) = open(&repo).await;
+    repo.git(["config", "remote.origin.push", "+refs/heads/*:refs/heads/*"]);
+    let there = repo.git(["--git-dir", origin.to_str().unwrap(), "rev-parse", "main"]);
+    let repo = repo.write("f.txt", "mine\n").commit("mine");
+
+    for refspec in [
+        None,
+        Some("refs/heads/main".to_owned()),
+        Some("main".to_owned()),
+    ] {
+        let (_, sink) = collector();
+        let refused = loc
+            .push(
+                &runner,
+                &PushOpts {
+                    remote: Some("origin".into()),
+                    refspec,
+                    force_with_lease: true,
+                    ..PushOpts::default()
+                },
+                sink,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(refused, CoralError::Refused { .. }), "{refused:?}");
+    }
+    let after = repo.git(["--git-dir", origin.to_str().unwrap(), "rev-parse", "main"]);
+    assert_eq!(after, there);
 }

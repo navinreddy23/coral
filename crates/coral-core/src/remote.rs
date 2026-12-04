@@ -203,11 +203,25 @@ pub struct PushOpts {
     /// Defaults to the current branch.
     pub refspec: Option<String>,
     pub set_upstream: bool,
-    /// Overwrite the remote branch, but only if it is where we last saw it.
+    /// Overwrite a remote tag, but only if it is where it was read just before the push. A
+    /// branch is forced through [`RepoLocation::force_push`], on a lease read beforehand.
     pub force_with_lease: bool,
     pub tags: bool,
     /// Remove the remote branch instead of updating it.
     pub delete: bool,
+}
+
+impl PushOpts {
+    /// Whether this forces something other than one named tag, which [`RepoLocation::push`]
+    /// refuses.
+    #[must_use]
+    pub fn forces_a_branch(&self) -> bool {
+        self.force_with_lease
+            && !self
+                .refspec
+                .as_deref()
+                .is_some_and(|r| r.starts_with("refs/tags/"))
+    }
 }
 
 impl RepoLocation {
@@ -481,8 +495,9 @@ impl RepoLocation {
     /// silently destroys someone else's work.
     ///
     /// # Errors
-    /// Propagates git failures. A rejected ref is reported in the results rather than as an
-    /// error, so the caller can show which refs failed and why.
+    /// [`CoralError::Refused`] for a forced push of anything but a named tag. Propagates git
+    /// failures. A rejected ref is reported in the results rather than as an error, so the
+    /// caller can show which refs failed and why.
     pub async fn push<F>(
         &self,
         runner: &GitRunner,
@@ -492,6 +507,17 @@ impl RepoLocation {
     where
         F: FnMut(Progress),
     {
+        // A bare lease stands on wherever the remote-tracking ref is when the push runs, and
+        // any fetch moves that; a `+` in `remote.<name>.push` lifts it altogether, and a name
+        // alone is mapped to another branch under `push.default=upstream`.
+        if opts.forces_a_branch() {
+            return Err(CoralError::Refused {
+                label: "force push",
+                detail: "a branch is forced only on a lease read beforehand, through a force \
+                         push of its own"
+                    .to_owned(),
+            });
+        }
         let mut cmd = GitCommand::network("push", self.display_path()).args([
             "push",
             "--porcelain",

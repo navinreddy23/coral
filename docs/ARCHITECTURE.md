@@ -240,7 +240,8 @@ back, and otherwise every undo of a pull would be refused within ten minutes.
 **Forcing is always `--force-with-lease`.** There is no bare `--force` in the engine or the
 CLI. The lease refuses when the remote branch has moved since we last saw it, which is exactly
 when a plain force would destroy someone else's work. A rejected ref is reported per-ref, not
-raised as an error. The window forces a branch only through `lease.rs`: the remote-tracking
+raised as an error. A branch is forced only through `lease.rs`, by the window and the CLI
+alike, and `push()` refuses any other forced branch: the remote-tracking
 value and the branch's tip are read once, shown, and pushed as read, `--force-with-lease=
 refs/heads/<b>:<read> <remote> <tip>:refs/heads/<b>`, so a fetch while the question is open
 turns the force into "stale info" rather than letting it through.

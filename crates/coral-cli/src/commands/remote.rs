@@ -277,7 +277,11 @@ pub async fn auto_fetch(
 pub async fn push(path: &Path, opts: PushOpts) -> Result<Transfer, CoralError> {
     let (runner, loc, trail) = trailed(path).await?;
     let mut phases = Phases::default();
-    let pushed = loc.push(&runner, &opts, |p| phases.record(&p)).await;
+    let pushed = if opts.forces_a_branch() {
+        force(&runner, &loc, &opts, &mut phases).await
+    } else {
+        loc.push(&runner, &opts, |p| phases.record(&p)).await
+    };
     let results = said_if_failed(pushed, trail.as_ref())?;
     Ok(Transfer {
         what: "pushed".to_owned(),
@@ -285,6 +289,38 @@ pub async fn push(path: &Path, opts: PushOpts) -> Result<Transfer, CoralError> {
         results,
         ssh: connections(trail.as_ref()),
     })
+}
+
+// A branch is forced on what is read here and now, as the window's force is on what it showed:
+// the remote must still hold the remote-tracking ref's value, and the branch is sent to its own
+// name there.
+async fn force(
+    runner: &GitRunner,
+    loc: &RepoLocation,
+    opts: &PushOpts,
+    phases: &mut Phases,
+) -> Result<Vec<PushResult>, CoralError> {
+    let refused = |detail: &str| CoralError::Refused {
+        label: "force push",
+        detail: detail.to_owned(),
+    };
+    if opts.tags || opts.delete || opts.set_upstream {
+        return Err(refused(
+            "a forced push sends one branch and nothing else: not with --tags, --delete or \
+             --set-upstream",
+        ));
+    }
+    let plan = loc
+        .force_plan(runner, opts.remote.as_deref(), opts.refspec.as_deref())
+        .await?
+        .ok_or_else(|| {
+            refused(
+                "nothing to force: name a remote and a branch, or check out a branch that git \
+                 pushes to the same name on its remote",
+            )
+        })?;
+    loc.force_push(runner, &plan.lease, |p| phases.record(&p))
+        .await
 }
 
 /// Fetches and integrates.

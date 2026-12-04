@@ -452,7 +452,9 @@ named with forty hex digits. A fetch in between makes
 it "stale info", and the branch having moved here is refused before git is asked. Not
 `--force-if-includes`: with an explicit expectation git ignores it (git-push(1)). The cost is
 that an object id cannot carry `--set-upstream`, so a force leaves the upstream as it was.
-A mirror is refused outright: git pushes one whole.
+`push()` itself refuses to force anything but a named tag, so neither the window nor
+`coral push --force-with-lease` can send a branch on a bare lease; the CLI's flag plans and
+forces as the window does, at once. A mirror is refused outright: git pushes one whole.
 
 The same-name destination is only sure where git's own push would have gone there. After a
 refusal, git's rejected line `refs/heads/<b> -> refs/heads/<b>` says so. Force from the push

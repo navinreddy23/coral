@@ -905,21 +905,6 @@ async fn run_remote(
             force_with_lease,
             delete,
         } => {
-            // A bare lease stands on wherever the remote-tracking ref is when the push runs,
-            // and any fetch moves that: one landing while the question was open forced a
-            // teammate's commit away. A tag's lease is read from the remote, so it stays.
-            if force_with_lease
-                && !refspec
-                    .as_deref()
-                    .is_some_and(|r| r.starts_with("refs/tags/"))
-            {
-                return Err(coral_core::CoralError::Refused {
-                    label: "force push",
-                    detail: "a branch is forced only on the lease that was read and shown, \
-                             through a force push of its own"
-                        .to_owned(),
-                });
-            }
             let opts = PushOpts {
                 remote,
                 set_upstream,
