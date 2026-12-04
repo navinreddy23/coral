@@ -597,7 +597,19 @@ fn what_git_runs_follows_git_s_own_order() {
         }),
         ..SshScopes::default()
     };
-    assert_eq!(program_alone.runs(), "/usr/bin/plink");
+    // A shell line, as every other answer is: git runs GIT_SSH without a shell, and the key
+    // test hands this to one, which split PuTTY's usual C:\Program Files path at the space.
+    assert_eq!(program_alone.runs(), "'/usr/bin/plink'");
+    let program_with_a_space = SshScopes {
+        inherited: Some(InheritedSsh::Program {
+            program: r"C:\Program Files\PuTTY\plink.exe".to_owned(),
+        }),
+        ..SshScopes::default()
+    };
+    assert_eq!(
+        program_with_a_space.runs(),
+        r"'C:\Program Files\PuTTY\plink.exe'"
+    );
     assert_eq!(SshScopes::default().runs(), "ssh");
 }
 
@@ -1111,4 +1123,32 @@ fn the_app_level_keeps_a_command_of_the_users_own() {
         assert_eq!(scopes.global.command, "ssh -o ServerAliveInterval=30");
         assert_eq!(scopes.global.credential_helper, "store");
     });
+}
+
+/// A URL is handed to `ls-remote` after `--end-of-options`: one that starts with a dash is
+/// otherwise an option, and `--upload-pack` runs what follows it through the shell.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_url_that_starts_with_a_dash_is_not_read_as_an_option() {
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    repo.git([
+        "config",
+        "remote.odd.url",
+        "--upload-pack=touch${IFS}ran;:x",
+    ]);
+    let (runner, loc) = located(&repo).await;
+    let remote = loc
+        .remotes(&runner)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.name == "odd")
+        .unwrap();
+
+    let _ = loc.test_ssh(&runner, &remote, &KeyToTry::Agent).await;
+
+    assert!(
+        !repo.path().join("ran").exists(),
+        "the URL ran as a command"
+    );
 }

@@ -153,18 +153,25 @@ pub struct SshScopes {
 }
 
 impl SshScopes {
-    /// What git will run to reach an ssh server here, in git's own order: `GIT_SSH_COMMAND`,
-    /// then `core.sshCommand`, then `GIT_SSH`, then `ssh`.
+    /// What git will run to reach an ssh server here, as a shell line, in git's own order:
+    /// `GIT_SSH_COMMAND`, then `core.sshCommand`, then `GIT_SSH`, then `ssh`.
+    ///
+    /// `GIT_SSH` is a program git runs without a shell, so it is quoted as one word here.
     #[must_use]
     pub fn runs(&self) -> String {
         match &self.inherited {
             Some(InheritedSsh::Command { command }) => command.clone(),
             _ if !self.effective.command.is_empty() => self.effective.command.clone(),
-            Some(InheritedSsh::Program { program }) => program.clone(),
+            Some(InheritedSsh::Program { program }) => crate::process::shell_word(program),
             None => "ssh".to_owned(),
         }
     }
 }
+
+/// How long a key test may take. A server that stalls while signing in, or a `ProxyCommand`
+/// that never returns, held the pane's test, and `coral ssh-test`, for ever: `ConnectTimeout`
+/// covers only reaching the server, and only OpenSSH reads it.
+const TEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The key to try against a repository's ssh remotes.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -743,6 +750,16 @@ impl RepoLocation {
         remote: &crate::remote::Remote,
         key: &KeyToTry,
     ) -> Result<SshTest, CoralError> {
+        self.test_ssh_within(runner, remote, key, TEST_LIMIT).await
+    }
+
+    async fn test_ssh_within(
+        &self,
+        runner: &GitRunner,
+        remote: &crate::remote::Remote,
+        key: &KeyToTry,
+        limit: std::time::Duration,
+    ) -> Result<SshTest, CoralError> {
         let url = [&remote.fetch_url, &remote.push_url]
             .into_iter()
             .find(|url| crate::remote::over_ssh(url));
@@ -765,18 +782,32 @@ impl RepoLocation {
         }
         let logs = tempfile::tempdir()?;
         let log = logs.path().join("ssh.log");
-        let listed = runner
-            .output(
+        // Dropping the run stops git and the ssh under it, which share a process group.
+        let listed = tokio::time::timeout(
+            limit,
+            runner.output(
                 GitCommand::network("ls-remote", self.display_path())
-                    .args(["ls-remote", "--symref"])
+                    // A URL that starts with a dash is otherwise an option: `--upload-pack=`
+                    // runs what follows it.
+                    .args(["ls-remote", "--symref", "--end-of-options"])
                     .arg(&test.url)
                     .arg("HEAD")
                     .env("GIT_SSH_COMMAND", logged(&test.command, &log)),
-            )
-            .await;
+            ),
+        )
+        .await;
         if let Ok(bytes) = std::fs::read(&log) {
             test.connections = crate::sshlog::parse(&String::from_utf8_lossy(&bytes));
         }
+        let Ok(listed) = listed else {
+            test.verdict = verdict_of(test.connections.last());
+            let secs = limit.as_secs();
+            test.detail = format!(
+                "no answer within {secs} second{}, so the test was stopped",
+                if secs == 1 { "" } else { "s" }
+            );
+            return Ok(test);
+        };
         match listed {
             Ok(out) => {
                 test.verdict = SshVerdict::Reads {
@@ -894,7 +925,45 @@ fn verdict_of(last: Option<&crate::sshlog::SshConnection>) -> SshVerdict {
 
 #[cfg(test)]
 mod tests {
-    use super::{Path, logged};
+    use super::{KeyToTry, Path, SshVerdict, logged};
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_key_test_that_gets_no_answer_is_stopped() {
+        // A server that stalls while signing in, a `ProxyCommand` that never returns: nothing
+        // bounded the test, and the pane waited on it for ever.
+        let repo = crate::testutil::TestRepo::new()
+            .write("a.txt", "a")
+            .commit("first");
+        repo.git([
+            "remote",
+            "add",
+            "origin",
+            "ssh://git@example.invalid/team/x.git",
+        ]);
+        let runner = crate::process::GitRunner::discover().await.unwrap();
+        let loc = crate::repo::RepoLocation::discover(&runner, repo.path())
+            .await
+            .unwrap();
+        let remote = loc.remotes(&runner).await.unwrap().remove(0);
+        let hangs = KeyToTry::Command {
+            command: "sleep 30 #".to_owned(),
+        };
+
+        let started = std::time::Instant::now();
+        let test = loc
+            .test_ssh_within(&runner, &remote, &hangs, std::time::Duration::from_secs(1))
+            .await
+            .unwrap();
+
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        assert_eq!(test.verdict, SshVerdict::Failed);
+        assert!(
+            test.detail.contains("no answer within 1 second"),
+            "{}",
+            test.detail
+        );
+    }
 
     #[test]
     fn a_key_test_logs_and_never_rides_on_a_shared_connection() {
