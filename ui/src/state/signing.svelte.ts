@@ -58,6 +58,9 @@ export class SigningState {
     if (!front.admits(path)) return;
     // A confirmation is of something done to one repository, and a save under way is too.
     if (path !== this.#path) {
+      // The form is seeded from these, and Save writes it to the path: kept until the new
+      // repository's arrived, the last one's choice was saved into it.
+      this.scopes = null;
       this.done = null;
       this.busy = false;
     }
@@ -128,32 +131,37 @@ export class SigningState {
 
   /** Creates a key and selects it at the level being edited. */
   async generate(program: string, passphrase: string): Promise<void> {
+    const scopes = this.scopes;
+    if (scopes === null) return;
+    // Read once: a tab changed while the key was being made set it in the other repository.
+    const path = this.#path;
+    const level = this.level;
+    const current = () => this.#path === path && front.admits(path);
     this.busy = true;
     this.error = null;
     this.done = null;
     try {
-      const key = await signingGenerate(this.#path, program, passphrase);
+      const key = await signingGenerate(path, program, passphrase);
       await this.refreshKeys();
-      const current = this.scopes?.effective;
-      if (this.level === 'app' && current) {
-        await signingSetApp(this.#path, { ...current, key: key.id });
+      if (level === 'app' && scopes.effective) {
+        await signingSetApp(path, { ...scopes.effective, key: key.id });
       } else {
-        await signingSetRepo(this.#path, {
-          ...(this.scopes?.local ?? emptyOverrides()),
-          key: key.id,
-        });
+        await signingSetRepo(path, { ...(scopes.local ?? emptyOverrides()), key: key.id });
       }
-      this.scopes = await signingRead(this.#path);
+      const read = await signingRead(path);
+      if (!current()) return;
+      this.scopes = read;
       this.done = `Created ${key.label} and set it as the signing key`;
     } catch (e) {
-      this.error = message(e);
+      if (current()) this.error = message(e);
     } finally {
-      this.busy = false;
+      if (current()) this.busy = false;
     }
   }
 
   /** Saves, and shows what came back only while the repository saved for is still open. */
   async #run(what: string, action: () => Promise<SigningScopes>): Promise<void> {
+    if (this.scopes === null) return;
     const path = this.#path;
     const current = () => this.#path === path && front.admits(path);
     this.busy = true;

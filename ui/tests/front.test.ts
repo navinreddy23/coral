@@ -238,3 +238,47 @@ describe('the graph', () => {
     expect(graph.loading).toBe(false);
   });
 });
+
+describe('the settings panes, changed to another repository', () => {
+  /** Read `/work`, then put `/personal` in front and start reading it, leaving that read out. */
+  async function changedTo<S extends { load: (path: string) => Promise<void> }>(s: S) {
+    front.set('/work');
+    const first = s.load('/work');
+    await answerEverything();
+    await first;
+    front.set('/personal');
+    const second = s.load('/personal');
+    invoke.mockClear();
+    // Wrapped: an async function returning the read itself would wait for it.
+    return { reading: second };
+  }
+
+  it('saves no ssh setting to a repository whose own settings are not read yet', async () => {
+    // The form still showed work's choice, a hand-written command among them, and Save wrote
+    // it into personal.
+    const s = new SshState();
+    const { reading } = await changedTo(s);
+    expect(s.scopes).toBeNull();
+
+    const saving = s.saveRepo({ signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null });
+    await Promise.resolve();
+
+    expect(invoke.mock.calls.map(([c]) => c)).not.toContain('ssh_set_repo');
+    await answerEverything();
+    await Promise.all([saving, reading]);
+    expect(s.scopes).not.toBeNull();
+  });
+
+  it('saves no signing setting to a repository whose own settings are not read yet', async () => {
+    const s = new SigningState();
+    const { reading } = await changedTo(s);
+    expect(s.scopes).toBeNull();
+
+    const saving = s.saveRepo({ format: null, program: null, key: null, signCommits: null, signTags: null });
+    await Promise.resolve();
+
+    expect(invoke.mock.calls.map(([c]) => c)).not.toContain('signing_set_repo');
+    await answerEverything();
+    await Promise.all([saving, reading]);
+  });
+});

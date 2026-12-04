@@ -91,6 +91,9 @@ export class SshState {
     // A result says what a key did against one repository's remotes, and no other's; a
     // confirmation is of something done to one repository.
     if (path !== this.#path) {
+      // The form is seeded from these, and Save writes it to the path: kept until the new
+      // repository's arrived, the last one's choice was saved into it.
+      this.scopes = null;
       this.tested = null;
       this.testedWith = null;
       this.done = null;
@@ -282,6 +285,7 @@ export class SshState {
    * one open: another's settings shown here would be saved into this one with the next Save.
    */
   async #run(action: () => Promise<SshScopes>, said: string): Promise<void> {
+    if (this.scopes === null) return;
     const path = this.#path;
     const current = () => this.#path === path && front.admits(path);
     this.busy = true;

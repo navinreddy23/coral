@@ -378,11 +378,11 @@
   {#if ssh.done}<p class="ok">{ssh.done}</p>{/if}
 
   <div class="buttons">
-    <button class="primary" disabled={ssh.busy} onclick={save}>
+    <button class="primary" disabled={ssh.busy || ssh.scopes === null} onclick={save}>
       {ssh.level === 'app' ? 'Save for every repository' : 'Save for this repository'}
     </button>
     {#if ssh.level === 'repo' && !ssh.inheriting}
-      <button disabled={ssh.busy} onclick={() => ssh.inherit()}>
+      <button disabled={ssh.busy || ssh.scopes === null} onclick={() => ssh.inherit()}>
         Clear the overrides and inherit
       </button>
     {/if}

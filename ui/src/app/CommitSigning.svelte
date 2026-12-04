@@ -229,7 +229,7 @@
         </span>
       {/if}
       <span class="spacer"></span>
-      <button class="primary" disabled={signing.busy} onclick={save}>Save</button>
+      <button class="primary" disabled={signing.busy || signing.scopes === null} onclick={save}>Save</button>
     </footer>
   {:else}
     <p class="muted">Reading the settings…</p>
