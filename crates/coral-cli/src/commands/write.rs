@@ -4,7 +4,7 @@ use coral_core::CoralError;
 use coral_core::ops::{CommitOpts, MergeMode, OpAction, OpOutcome, ResetMode};
 use coral_core::process::GitRunner;
 use coral_core::repo::RepoLocation;
-use coral_core::undo::Journal;
+use coral_core::undo::{Journal, Restore};
 
 /// CLI mirrors of the engine enums. The engine deliberately does not depend on clap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -116,6 +116,21 @@ where
     F: FnOnce(GitRunner, RepoLocation) -> Fut,
     Fut: Future<Output = Result<T, CoralError>>,
 {
+    journaled_as(path, label, Restore::Worktree, f).await
+}
+
+// `restore` is how an undo leaves the files. A commit keeps its change, staged, as the window
+// journals it: undone as any other write, it wrote the parent over what had been committed.
+async fn journaled_as<T, F, Fut>(
+    path: &Path,
+    label: &str,
+    restore: Restore,
+    f: F,
+) -> Result<T, CoralError>
+where
+    F: FnOnce(GitRunner, RepoLocation) -> Fut,
+    Fut: Future<Output = Result<T, CoralError>>,
+{
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
     let before = loc.snapshot_refs(&runner).await?;
@@ -123,7 +138,7 @@ where
     let result = f(runner.clone(), loc.clone()).await?;
 
     let after = loc.snapshot_refs(&runner).await?;
-    loc.journal_change(label, before, after, coral_core::undo::Restore::Worktree)?;
+    loc.journal_change(label, before, after, restore)?;
     Ok(result)
 }
 
@@ -132,11 +147,9 @@ where
 /// # Errors
 /// Propagates git failures.
 pub async fn commit(path: &Path, opts: CommitOpts) -> Result<Done, CoralError> {
-    let oid = journaled(
-        path,
-        "commit",
-        |r, l| async move { l.commit(&r, &opts).await },
-    )
+    let oid = journaled_as(path, "commit", Restore::KeepChanges, |r, l| async move {
+        l.commit(&r, &opts).await
+    })
     .await?;
     Ok(Done {
         what: "committed".into(),
