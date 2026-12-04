@@ -312,3 +312,34 @@ fn a_login_shell_is_the_default_only_where_it_has_to_be() {
         cfg!(target_os = "macos")
     );
 }
+
+/// Hands out its chunks one read at a time, as a pseudo-terminal does when a character
+/// straddles the end of what it had.
+struct Chunks(std::collections::VecDeque<Vec<u8>>);
+
+impl std::io::Read for Chunks {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let Some(chunk) = self.0.pop_front() else {
+            return Ok(0);
+        };
+        buffer[..chunk.len()].copy_from_slice(&chunk);
+        Ok(chunk.len())
+    }
+}
+
+#[test]
+fn a_character_split_between_two_reads_is_sent_whole() {
+    // Each read was decoded alone, and both halves of the é became U+FFFD.
+    let (listening, heard) = std::sync::mpsc::channel();
+    listening.send(()).unwrap();
+    let mut reader =
+        Chunks(vec![b"caf\xc3".to_vec(), b"\xa9!".to_vec(), b"\xe2\x82".to_vec()].into());
+    let mut sent = Vec::new();
+
+    pump(&mut reader, &heard, |text| {
+        sent.push(text);
+        true
+    });
+
+    assert_eq!(sent.concat(), "café!\u{fffd}", "{sent:?}");
+}

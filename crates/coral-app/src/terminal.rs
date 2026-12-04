@@ -269,18 +269,45 @@ pub async fn terminal_open(
 pub fn pump(reader: &mut dyn Read, heard: &Receiver<()>, mut emit: impl FnMut(String) -> bool) {
     let _ = heard.recv();
     let mut buffer = [0_u8; 8192];
+    // The start of a character the read ended inside, kept for the next: each read decoded
+    // alone turned both halves of it into U+FFFD.
+    let mut held: Vec<u8> = Vec::new();
     loop {
         match reader.read(&mut buffer) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                // Lossy, because a read can land in the middle of a multi-byte character and
-                // the alternative is holding bytes back until the next one arrives.
-                if !emit(String::from_utf8_lossy(&buffer[..n]).into_owned()) {
-                    break;
+                held.extend_from_slice(&buffer[..n]);
+                let rest = held.split_off(held.len() - unfinished(&held));
+                let text = String::from_utf8_lossy(&held).into_owned();
+                held = rest;
+                if !text.is_empty() && !emit(text) {
+                    return;
                 }
             }
         }
     }
+    if !held.is_empty() {
+        let _ = emit(String::from_utf8_lossy(&held).into_owned());
+    }
+}
+
+// How many bytes at the end of `bytes` begin a UTF-8 character that has not ended yet.
+fn unfinished(bytes: &[u8]) -> usize {
+    for back in 1..=bytes.len().min(3) {
+        let byte = bytes[bytes.len() - back];
+        // A continuation byte: the character starts further back.
+        if byte & 0xC0 == 0x80 {
+            continue;
+        }
+        let length = match byte {
+            0xF0.. => 4,
+            0xE0.. => 3,
+            0xC0.. => 2,
+            _ => 1,
+        };
+        return if length > back { back } else { 0 };
+    }
+    0
 }
 
 /// Tells a terminal the window is listening, so its output can start.
