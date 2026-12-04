@@ -44,7 +44,6 @@ export function keysOf(id: string): string | null {
   return BINDINGS.find((binding) => binding.id === id)?.keys ?? null;
 }
 
-/** True when the primary modifier is held, and no other. Ctrl on Linux and Windows. */
 /**
  * A browser key event as the bindings read it.
  *
@@ -68,6 +67,7 @@ export function keyEventOf(event: {
   };
 }
 
+/** True when the primary modifier is held, and no other. Ctrl on Linux and Windows. */
 function primary(e: KeyEvent): boolean {
   return (e.ctrl || e.meta) && !e.alt;
 }

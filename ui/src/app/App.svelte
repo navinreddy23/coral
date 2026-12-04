@@ -605,12 +605,6 @@
   });
 
   /**
-   * The repository's commit template, read again whenever another repository is open.
-   *
-   * Read on opening rather than once: it is per repository, and a template written while the
-   * window is open is picked up the next time the repository is.
-   */
-  /**
    * Git LFS: whether the program is here at all, and the locks of the repository open.
    *
    * Locks are read when a repository opens and after each fetch, and only for one that keeps
@@ -629,6 +623,12 @@
     if (path !== null) void lfs.load(path);
   });
 
+  /**
+   * The repository's commit template, read again whenever another repository is open.
+   *
+   * Read on opening rather than once: it is per repository, and a template written while the
+   * window is open is picked up the next time the repository is.
+   */
   let templateFor: string | null = null;
   $effect(() => {
     const path = info?.path ?? null;
@@ -1001,12 +1001,6 @@
   });
 
   /**
-   * Selects a commit, or compares it with the one already selected.
-   *
-   * Ctrl or Shift, as the reference takes either: what the modifier means here is "and this
-   * one too", not a range, so both do the same thing.
-   */
-  /**
    * How the selected row's files are listed.
    *
    * A stash keeps what was untracked in a third parent, which the ordinary reader never sees:
@@ -1017,6 +1011,12 @@
     return stashes.list.some((s) => s.oid === oid) ? 'stash' : 'commit';
   }
 
+  /**
+   * Selects a commit, or compares it with the one already selected.
+   *
+   * Ctrl or Shift, as the reference takes either: what the modifier means here is "and this
+   * one too", not a range, so both do the same thing.
+   */
   function pick(row: number, event?: MouseEvent) {
     const local = localRow(graph.frame, row);
     if (local === null || !graph.frame || !info) return;
@@ -2575,15 +2575,6 @@
     ];
   }
 
-  /** The branch name a remote-tracking ref checks out as: `origin/topic` becomes `topic`. */
-  /**
-   * Goes to a ref, asking first when a remote branch already has a local branch of its name.
-   *
-   * `git checkout topic` for `origin/topic` lands on the existing local `topic`, wherever that
-   * happens to be. When the two have diverged that is not what asking for the remote one looks
-   * like it does, and the local branch quietly wins. So the choice is put to the user, as
-   * GitKraken does: go to the local branch as it stands, or move it onto the remote first.
-   */
   /**
    * Double-clicking a branch pill checks it out, which `docs/ui-spec.md` promised and nothing
    * did: the second click only landed on the row the first had already selected.
@@ -2662,6 +2653,14 @@
     await Promise.all([refs.load(path), worktree.load(path)]);
   }
 
+  /**
+   * Goes to a ref, asking first when a remote branch already has a local branch of its name.
+   *
+   * `git checkout topic` for `origin/topic` lands on the existing local `topic`, wherever that
+   * happens to be. When the two have diverged that is not what asking for the remote one looks
+   * like it does, and the local branch quietly wins. So the choice is put to the user, as
+   * GitKraken does: go to the local branch as it stands, or move it onto the remote first.
+   */
   async function goTo(ref: PlacedRef) {
     const at = info?.path ?? null;
     const name = withoutRemote(ref.short);
@@ -2738,13 +2737,6 @@
   }
 
   /**
-   * Cherry picking, and whether to record it straight away.
-   *
-   * Two different things, and the reference asks rather than choosing: committing lands it on
-   * this branch now, while stopping short leaves it staged so it can be changed, split, or
-   * folded into something else first.
-   */
-  /**
    * Which of a merge's parents to treat as the mainline, or null when the user backed out.
    *
    * A merge has two sides, so undoing or replaying one means saying which side to keep. git
@@ -2789,6 +2781,13 @@
     await act({ kind: 'revert', revs: [oid], mainline }, at);
   }
 
+  /**
+   * Cherry picking, and whether to record it straight away.
+   *
+   * Two different things, and the reference asks rather than choosing: committing lands it on
+   * this branch now, while stopping short leaves it staged so it can be changed, split, or
+   * folded into something else first.
+   */
   async function cherryPick(oid: string) {
     const at = info?.path ?? null;
     const mainline = await mainlineFor(oid, 'cherry pick');
@@ -3086,6 +3085,11 @@
     };
   }
 
+  /** What git said about the last refused name, for the dialog that asks again. */
+  function refusal(): string | null {
+    return actions.report?.text ?? null;
+  }
+
   /**
    * Whether a name dialog is finished with, given how the work it asked for went.
    *
@@ -3093,11 +3097,6 @@
    * to it, so it can fail over a file in the way — and the dialog reopening on that said the
    * name was wrong and left no name that would work.
    */
-  /** What git said about the last refused name, for the dialog that asks again. */
-  function refusal(): string | null {
-    return actions.report?.text ?? null;
-  }
-
   function settled(ok: boolean): boolean {
     return ok || !nameWasRefused(actions.report?.text);
   }
@@ -3235,6 +3234,12 @@
     await act({ kind: 'applyPatch', files, commit: choice === 'yes' }, at);
   }
 
+  /** Past this many, exporting a range is worth confirming rather than just doing. */
+  const MANY_PATCHES = 50;
+
+  /** How much more history one press fetches into a shallow clone. */
+  const DEEPEN_BY = 100;
+
   /**
    * What the P button does, which depends on what is selected.
    *
@@ -3242,12 +3247,6 @@
    * request to take a patch in. One button because they are the two halves of the same
    * exchange, and the selection says plainly which half is meant.
    */
-  /** Past this many, exporting a range is worth confirming rather than just doing. */
-  const MANY_PATCHES = 50;
-
-  /** How much more history one press fetches into a shallow clone. */
-  const DEEPEN_BY = 100;
-
   async function patchButton() {
     if (!info) return;
     const pair = selection.pair;
@@ -3798,7 +3797,6 @@
     await experimental.chooseGit({ kind: 'custom', path });
   }
 
-  /** How a pull should integrate, offered at the caret beside the Pull button. */
   /** What the current branch tracks, or null while it tracks nothing. */
   const upstreamOfHead = $derived(
     refs.groups.local.find((r) => r.short === headName)?.upstream ?? null,
@@ -3894,6 +3892,7 @@
     await act({ kind: 'forcePush', lease: plan.lease }, at);
   }
 
+  /** How a pull should integrate, offered at the caret beside the Pull button. */
   function pullMenu(event: MouseEvent) {
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
     menu = {
@@ -4205,7 +4204,6 @@
     if (choice === 'force') await lfsStep(lfs.unlock(file, true), `${file} is unlocked.`);
   }
 
-  /** A file in a commit's list: copy its path, or stop tracking it at the checked-out commit. */
   /** Runs one of the user's own actions and says how it went. */
   async function runAction(action: CustomAction, context: ActionContext) {
     const path = info?.path ?? null;
@@ -4264,6 +4262,7 @@
     return items;
   }
 
+  /** A file in a commit's list: copy its path, or stop tracking it at the checked-out commit. */
   async function commitFileMenu(event: MouseEvent, file: string) {
     event.preventDefault();
     // Read before the await, as every other menu does: the event is recycled.
@@ -4478,12 +4477,6 @@
   }
 
   /**
-   * Stages, unstages or discards part of the file on screen.
-   *
-   * Discarding asks first: it is the only one of the three that throws work away, and a hunk
-   * is small enough to click by accident.
-   */
-  /**
    * Stages one hunk as rewritten, not as the working tree has it: drop a debugging line, fix a
    * typo in what is about to be recorded, keep the file on disk as it is.
    */
@@ -4512,6 +4505,12 @@
     await reloadDiff(info.path);
   }
 
+  /**
+   * Stages, unstages or discards part of the file on screen.
+   *
+   * Discarding asks first: it is the only one of the three that throws work away, and a hunk
+   * is small enough to click by accident.
+   */
   async function applyPart(
     part: 'stage' | 'unstage' | 'discard',
     hunk: number,
@@ -5053,7 +5052,6 @@
     return { edits, adds };
   });
 
-  /** Scrolls a row into view, used when a ref is picked in the sidebar. */
   /**
    * Scrolls a row into view and selects it.
    *
@@ -5367,12 +5365,6 @@
   void profiles.load();
 
   /**
-   * The menu on the profile chip: every profile, then the way to manage them.
-   *
-   * Built here rather than inside the chip so it goes through the window's own `Menu`, which
-   * already dismisses on an outside click and already knows to stay inside the window.
-   */
-  /**
    * What the gear in the title strip offers: settings, and the theme.
    *
    * The theme is named here rather than drawn as a sun or a moon, and the choice in force is
@@ -5401,6 +5393,12 @@
     };
   }
 
+  /**
+   * The menu on the profile chip: every profile, then the way to manage them.
+   *
+   * Built here rather than inside the chip so it goes through the window's own `Menu`, which
+   * already dismisses on an outside click and already knows to stay inside the window.
+   */
   function profileMenu(event: MouseEvent) {
     event.preventDefault();
     event.stopPropagation();
@@ -6275,16 +6273,6 @@
   });
 
   /**
-   * What is known about each row on screen.
-   *
-   * The engine's map is keyed by object id, because a row is a position in one walk and the
-   * walk is replaced whenever the repository moves. This turns it back into rows for the frame
-   * in hand, which is the only frame those rows mean anything in.
-   *
-   * Derived rather than looked up per use, so a row's object id is built once per repaint
-   * instead of once for its initials and again for its summary.
-   */
-  /**
    * The lanes canvas's height: a pane's worth, or the whole history when that is shorter.
    *
    * A full pane under the WIP row reached that row's height past the end of a short history,
@@ -6295,6 +6283,16 @@
     Math.min(rowsViewport, spacerHeight(graph.totalRows, metrics, rowsViewport)),
   );
 
+  /**
+   * What is known about each row on screen.
+   *
+   * The engine's map is keyed by object id, because a row is a position in one walk and the
+   * walk is replaced whenever the repository moves. This turns it back into rows for the frame
+   * in hand, which is the only frame those rows mean anything in.
+   *
+   * Derived rather than looked up per use, so a row's object id is built once per repaint
+   * instead of once for its initials and again for its summary.
+   */
   const visibleMeta = $derived.by(() => {
     const frame = graph.frame;
     const meta = graph.meta;
@@ -6366,6 +6364,10 @@
     void graph.loadMetadata(first, rows.length);
   });
 
+  function laneGap(row: number): number {
+    return bandWidth(graph.frame, row, columns.graph, metrics, rows);
+  }
+
   /**
    * How wide the lane column has to be for the lanes on screen.
    *
@@ -6373,24 +6375,8 @@
    * the corridor of empty pixels the wide setting left between a commit's node and its message
    * is what made the two read as unrelated.
    */
-  /**
-   * The metrics the canvas is drawing with, so anything placed beside a lane agrees with it.
-   *
-   * The canvas draws tighter than the shipped pitch once a merge region needs more lanes than
-   * the column has room for, and a strip measured against the shipped pitch would then start
-   * somewhere in the middle of the lanes.
-   */
-  function laneGap(row: number): number {
-    return bandWidth(graph.frame, row, columns.graph, metrics, rows);
-  }
-
   const laneFit = $derived(columnWidth(graph.frame, rows, paneWidth, metrics));
 
-  /*
-   * Applied untracked, because `fitGraph` reads the width before deciding to widen it: tracked,
-   * the effect would depend on the very state it writes and re-run itself until Svelte gave up,
-   * which shows as a window that renders nothing at all.
-   */
   /*
    * Whether the column was last fitted to provisional rows. Commit-time order tangles commits
    * that share a timestamp into lanes the real walk does not have, and the column only grows:
@@ -6398,6 +6384,11 @@
    * the messages pushed away from the one lane it drew.
    */
   let fittedToProvisional = false;
+  /*
+   * Applied untracked, because `fitGraph` reads the width before deciding to widen it: tracked,
+   * the effect would depend on the very state it writes and re-run itself until Svelte gave up,
+   * which shows as a window that renders nothing at all.
+   */
   $effect(() => {
     const px = laneFit;
     const provisional = graph.provisional;

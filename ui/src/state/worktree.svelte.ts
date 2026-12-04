@@ -89,8 +89,11 @@ export class WorktreeState {
     await this.#run(() => stagePaths(this.#path, paths, stage));
   }
 
-  /** Stages, unstages or discards one hunk of a file, or only some of its lines. */
-  /** `options` are the ones the hunks were read with, so both sides count them alike. */
+  /**
+   * Stages, unstages or discards one hunk of a file, or only some of its lines.
+   *
+   * `options` are the ones the hunks were read with, so both sides count them alike.
+   */
   async applyPart(
     file: string,
     part: Part,

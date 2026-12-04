@@ -102,8 +102,9 @@
      *
      * The window draws the menu rather than this panel: the message box is a sticky surface
      * with a stacking context of its own, and a menu inside it would sit under the graph.
+     *
+     * `keyed` when the Menu key or Shift+F10 opened it rather than the pointer.
      */
-    /** `keyed` when the Menu key or Shift+F10 opened it rather than the pointer. */
     onWordMenu?: ((at: { x: number; y: number }, items: MenuItem[], keyed: boolean) => void) | null;
     /** The branch has no commit yet, so there is none to amend. */
     unborn?: boolean;

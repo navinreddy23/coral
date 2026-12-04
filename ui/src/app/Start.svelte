@@ -40,8 +40,11 @@
     onChooseSshKey: () => Promise<KeyChoice | null>;
     /** Asks before something that cannot be undone. Returns whether to go ahead. */
     onConfirm: (title: string, detail: string) => Promise<boolean>;
-    /** Opens a repository at a path, in a tab. */
-    /** `notes` is anything git said about a clone that was not progress and not a failure. */
+    /**
+     * Opens a repository at a path, in a tab.
+     *
+     * `notes` is anything git said about a clone that was not progress and not a failure.
+     */
     onOpen: (path: string, notes?: string) => void;
     /** Asks for a directory, since the file picker belongs to the window. */
     onPickDirectory: (title: string) => Promise<string | null>;
