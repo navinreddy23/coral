@@ -163,6 +163,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync +
         graph::repo_stashes,
         graph::graph_row_of,
         graph::graph_rewalk,
+        graph::set_graph_order,
         scope::graph_scope,
         scope::set_graph_scope,
         profile::profile_list,
