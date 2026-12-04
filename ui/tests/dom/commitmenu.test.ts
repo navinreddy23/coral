@@ -471,6 +471,20 @@ describe('the commit menu', () => {
     });
   });
 
+  it('drops nothing on Enter, which is pressed to dismiss things', async () => {
+    const { container } = await shell({ rev_ancestry: 'same' });
+    await openMenu(container);
+    await fireEvent.click(itemNamed(container, 'Drop commit'));
+    await waitFor(() => {
+      if (!container.querySelector('[role="dialog"]')) throw new Error('no question yet');
+    });
+
+    await fireEvent.keyDown(window, { key: 'Enter' });
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect(lastAction()).toBeUndefined();
+  });
+
   it('offers no rewrite of a commit the checked-out branch does not hold', async () => {
     // Rewording one replays the branch from that commit up, and the engine refuses a commit
     // that is not on it, but only once a new message had been typed for it.

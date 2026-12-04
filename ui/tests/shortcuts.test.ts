@@ -1,6 +1,7 @@
+// @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
 
-import { BINDINGS, keyEventOf, resolve, tabJump, type KeyEvent } from '../src/state/shortcuts';
+import { BINDINGS, isTextTarget, keyEventOf, resolve, tabJump, type KeyEvent } from '../src/state/shortcuts';
 
 function key(k: string, mods: Partial<KeyEvent> = {}): KeyEvent {
   return { key: k, ctrl: false, shift: false, alt: false, meta: false, ...mods };
@@ -138,5 +139,13 @@ describe('shortcuts', () => {
     expect(tabJump(key('0', { ctrl: true }))).toBeNull();
     expect(tabJump(key('1', { ctrl: true }))).toBe(1);
     expect(resolve(key('='), 'global')).toBeNull();
+  });
+});
+
+describe('isTextTarget', () => {
+  it('counts a select as a field, whose arrows and letters choose an option', () => {
+    expect(isTextTarget(document.createElement('select'))).toBe(true);
+    expect(isTextTarget(document.createElement('input'))).toBe(true);
+    expect(isTextTarget(document.createElement('button'))).toBe(false);
   });
 });

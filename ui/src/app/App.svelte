@@ -184,7 +184,7 @@
   import { UpdateState } from '../state/update.svelte';
   import { AutoFetchState } from '../state/autofetch.svelte';
   import { isTextTarget, keyEventOf, resolve, tabJump } from '../state/shortcuts';
-  import { land, placeOf } from './rows';
+  import { land, landOn, placeOf, stayOn } from './rows';
   import { cycleRegion } from './region';
   import Shortcuts from './Shortcuts.svelte';
   import TabBar from './TabBar.svelte';
@@ -330,10 +330,22 @@
     );
   }
 
+  /**
+   * The window's keys that still mean something with a modal over it: the ones that open one,
+   * and changing tab, which puts a question away rather than answering it.
+   */
+  const OVER_MODALS = new Set(['palette', 'preferences', 'help', 'tab.next', 'tab.previous']);
+
   function onKey(event: KeyboardEvent) {
     // An open menu has the keys: the arrows that step through it moved the graph beneath.
     if (event.target instanceof Element && event.target.closest('[role="menu"]')) return;
     const e = keyEventOf(event);
+    // So does a modal question or sheet. Ctrl+Z under "Delete this branch?" undid the last
+    // operation behind it, and the arrows and the letters moved and staged under the scrim.
+    if (event.target instanceof Element && event.target.closest('[aria-modal="true"]')) {
+      const binding = resolve(e, isTextTarget(event.target) ? 'message' : 'global');
+      if (tabJump(e) === null && (binding === null || !OVER_MODALS.has(binding.id))) return;
+    }
     const jump = tabJump(e);
     if (jump !== null) {
       const target = tabs.session.tabs[jump - 1];
@@ -1339,13 +1351,17 @@
     const open = diff.source === 'staged' || diff.source === 'unstaged' ? diff.path : null;
     const paths = row !== null ? pathsOf(row, stage) : open !== null ? [open] : [];
     if (!info || paths.length === 0) return;
+    const repo = info.path;
     const place = list !== null && row !== null ? placeOf(list, row) : -1;
+    const next = list !== null && row !== null ? stayOn(list, row, paths) : null;
     await worktree.stage(paths, stage);
     if (list !== null && place >= 0) {
       await tick();
+      if (next !== null && landOn(list, next) !== null) return;
       if (land(list, place) !== null) return;
     }
-    await reloadDiff(info.path);
+    if (!inFront(repo)) return;
+    await reloadDiff(repo);
     if (place < 0) return;
     await tick();
     openRow()?.focus();
@@ -2607,20 +2623,25 @@
    */
   async function openCleanup() {
     if (!info || headName === null) return;
+    const repo = info.path;
+    const into = headName;
     let merged: string[];
     try {
-      merged = await branchesMerged(info.path, headName);
+      merged = await branchesMerged(repo, into);
     } catch (e) {
-      toasts.push('error', 'Could not tell which branches are merged', messageOf(e));
+      toasts.push('error', 'Could not tell which branches are merged', messageOf(e), repo);
       return;
     }
+    // The sheet deletes in whatever repository is in front: opened over another tab, it listed
+    // this one's branches and deleted that one's of the same names.
+    if (!inFront(repo)) return;
     // The branches a repository lives on are merged into whatever grew from them, which makes
     // deleting them lossless and still nothing anybody means by cleaning up.
     const kept = (name: string) => LONG_LIVED.includes(name);
     const gone = refs.groups.local
       .filter((r) => r.gone && r.short !== headName && !merged.includes(r.short) && !kept(r.short))
       .map((r) => r.short);
-    cleanup = { into: headName, merged: merged.filter((b) => !kept(b)), gone };
+    cleanup = { into, merged: merged.filter((b) => !kept(b)), gone };
   }
 
   async function deleteBranches(merged: string[], unmerged: string[]) {
@@ -2887,6 +2908,7 @@
       if (choice !== 'everything') return;
       await showEverything();
       row = await graphRowOf(path, oid).catch(() => null);
+      if (!inFront(path)) return;
     }
     if (row !== null) await revealAt(row, oid);
     else toasts.push('info', 'That commit is not in the graph', 'It is not reachable from any branch or tag shown.');
@@ -3425,7 +3447,7 @@
       asksText: false,
       placeholder: '',
       initial: '',
-      choices: [{ id: 'drop', label: 'Drop the commit', primary: true, danger: true }],
+      choices: [{ id: 'drop', label: 'Drop the commit', danger: true }],
     });
     if (choice === null) return;
     await act({ kind: 'rewrite', rev: oid, how: 'drop', message: null });
@@ -3989,7 +4011,7 @@
       asksText: false,
       placeholder: '',
       initial: '',
-      choices: [{ id: 'remove', label: 'Remove it', primary: true, danger: true }],
+      choices: [{ id: 'remove', label: 'Remove it', danger: true }],
     });
     if (choice === null) return;
     if (await remotes.edit({ kind: 'remove', name: remote })) {
@@ -4248,6 +4270,7 @@
     const at = { x: event.clientX, y: event.clientY };
     const atHead = selection.detail !== null && selection.detail.commit.oid === headOid;
     const rev = selection.detail?.commit.oid ?? null;
+    const repo = info?.path;
     const items: MenuItem[] = [
       {
         kind: 'item',
@@ -4275,6 +4298,9 @@
         },
         ...(await lfsItems(file)),
       );
+      // Another tab came to the front while LFS was asked: this menu's items act on whatever
+      // repository is in front, and untracking or taking a file there is not what was opened.
+      if (!inFront(repo)) return;
     }
     menu = { ...at, items };
   }
@@ -5566,8 +5592,10 @@
       // No ref names it, so the row has to be looked up by object id. Picking some branch
       // instead — which is what this used to do — moved the view to a commit that was not the
       // one just checked out.
-      const row = await graphRowOf(info.path, info.head.oid).catch(() => null);
-      if (row !== null) await revealAt(row, info.head.oid);
+      const { path, head } = info;
+      const row = await graphRowOf(path, head.oid).catch(() => null);
+      // Another tab may be in front by now, whose graph that row number means nothing in.
+      if (row !== null && inFront(path)) await revealAt(row, head.oid);
       return;
     }
     const name = info.head.name;

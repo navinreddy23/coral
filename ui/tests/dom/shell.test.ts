@@ -1522,6 +1522,20 @@ describe('the shell', () => {
       });
     });
 
+    it('leaves the history alone when Ctrl+Z is pressed with the question open', async () => {
+      const { container } = await shell(refusedThenForced({ kind: 'ownOnly', commits: 2 }));
+      const dialog = await refusal(container);
+      const focused = document.activeElement ?? dialog;
+      expect(dialog.contains(focused), 'the question has the focus').toBe(true);
+
+      await fireEvent.keyDown(focused, { key: 'z', ctrlKey: true });
+      await fireEvent.keyDown(focused, { key: 'ArrowDown' });
+
+      await new Promise((r) => setTimeout(r, 50));
+      expect(sent().map((a) => a.kind)).toEqual(['push']);
+      expect(container.querySelector('[role="dialog"]')).toBe(dialog);
+    });
+
     it('leads with pulling when the commits it would replace are not shown to be this clones own', async () => {
       const { container } = await shell(refusedThenForced({ kind: 'unproven' }));
       const dialog = await refusal(container);
