@@ -489,12 +489,63 @@ impl RepoLocation {
             remove = remove.arg("--force");
         }
         runner.output(remove.literal_paths([path])).await?;
+        self.undeclare(runner, path).await?;
 
         // The clone itself, which neither of the above touches.
         let modules = self.git_path("modules");
         if let Some(module) = module_dir(&modules, path).filter(|m| m.exists()) {
             std::fs::remove_dir_all(&module)?;
         }
+        Ok(())
+    }
+
+    // `rm` drops the stanza through a section matcher that stops at the first `]`, inside the
+    // quotes too, so it left `[submodule "lib[1]"]` behind and the deleted submodule was listed
+    // as one not yet cloned. Unsetting the keys goes through git's full parser, and a section
+    // with no keys declares nothing. `rm` has already refused over unstaged changes to the
+    // file, so staging it takes this edit alone.
+    async fn undeclare(&self, runner: &GitRunner, path: &str) -> Result<(), CoralError> {
+        let list = GitCommand::read("submodule-config", self.display_path()).args([
+            "config",
+            "-f",
+            ".gitmodules",
+            "-z",
+            "--list",
+        ]);
+        let out = match runner.output(list).await {
+            Ok(out) => out,
+            Err(CoralError::GitExit { code: 1 | 128, .. }) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let Some(declared) = parse_gitmodules(&out.stdout)
+            .into_iter()
+            .find(|s| s.path == path)
+        else {
+            return Ok(());
+        };
+        let prefix = format!("submodule.{}.", declared.name);
+        let keys: HashSet<&str> = out
+            .stdout
+            .split_str("\0")
+            .filter_map(|record| record.split_str("\n").next()?.to_str().ok())
+            .filter(|key| {
+                key.strip_prefix(&prefix)
+                    .is_some_and(|variable| !variable.is_empty() && !variable.contains('.'))
+            })
+            .collect();
+        for key in keys {
+            let unset = GitCommand::write("submodule-config", self.display_path()).args([
+                "config",
+                "-f",
+                ".gitmodules",
+                "--unset-all",
+                key,
+            ]);
+            runner.output(unset).await?;
+        }
+        let stage =
+            GitCommand::write("add", self.display_path()).args(["add", "--", ".gitmodules"]);
+        runner.output(stage).await?;
         Ok(())
     }
 

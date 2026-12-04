@@ -392,6 +392,44 @@ fn removing_a_submodule_named_like_a_pattern_removes_nothing_the_pattern_also_ma
     assert_eq!(repo.git(["ls-files", "--", ":(literal)lib1"]), "lib1");
 }
 
+/// git's `rm` drops a submodule's `.gitmodules` stanza through a section matcher that stops at
+/// the first `]`, quoted or not, so the stanza of `lib[1]` stayed and the deleted submodule was
+/// listed again as one not yet cloned.
+#[test]
+fn removing_a_submodule_with_a_bracket_in_its_name_leaves_it_undeclared() {
+    let inner = TestRepo::new().write("lib.txt", "v1").commit("inner one");
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    for path in ["lib[1]", "other"] {
+        repo.git([
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            inner.path().to_str().unwrap(),
+            path,
+        ]);
+    }
+    let repo = repo.commit("add two submodules");
+
+    let listed = run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_remove(&runner, "lib[1]", true).await.unwrap();
+        loc.submodules(&runner).await.unwrap()
+    });
+
+    let paths: Vec<&str> = listed.iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(paths, ["other"]);
+    assert_eq!(
+        repo.git(["config", "-f", ".gitmodules", "--get-regexp", r"\.path$"]),
+        "submodule.other.path other"
+    );
+    assert_eq!(repo.git(["diff", "--name-only", "--", ".gitmodules"]), "");
+    assert_eq!(
+        repo.git(["diff", "--cached", "--name-only", "--", ".gitmodules"]),
+        ".gitmodules"
+    );
+}
+
 #[test]
 fn an_update_to_the_branch_tip_is_a_different_operation_from_one_to_the_recorded_commit() {
     // Without --remote git checks out what the superproject records; with it, git fetches the
