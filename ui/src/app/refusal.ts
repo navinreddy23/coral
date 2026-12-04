@@ -52,8 +52,9 @@ export function branchRefusal(
   const why =
     replaces?.kind === 'ownOnly' && leads
       ? `The remote still has ${commits(replaces.commits)} before it was rebased or amended ` +
-        'here, pushed from here and by you. Forcing puts the branch as it is now in their ' +
-        'place. Pulling would bring the old ones back beside their replacements.'
+        `here, pushed from here and by you. Forcing puts the branch as it is now in ` +
+        `${replaces.commits === 1 ? 'its' : 'their'} place. Pulling would bring ` +
+        `${replaces.commits === 1 ? 'the old one back beside its replacement' : 'the old ones back beside their replacements'}.`
       : 'The remote has commits this branch does not. Pulling brings them in and keeps them.' +
         (offered ? ' Forcing replaces them with what is here.' : '');
   const lease = offered

@@ -54,10 +54,11 @@ describe('branchRefusal', () => {
     expect(r.detail).toContain('rebased or amended');
   });
 
-  it('says one commit as one', () => {
-    expect(branchRefusal(BEHIND, plan({ kind: 'ownOnly', commits: 1 }), false, true).detail).toContain(
-      'the commit this branch',
-    );
+  it('says one commit as one, all the way through', () => {
+    const { detail } = branchRefusal(BEHIND, plan({ kind: 'ownOnly', commits: 1 }), false, true);
+    expect(detail).toContain('the commit this branch');
+    expect(detail).toContain('bring the old one back beside its replacement');
+    expect(detail).not.toContain('old ones');
   });
 
   it('leads with pulling when the commits it would replace are not shown to be this clones own', () => {
