@@ -395,8 +395,8 @@
     <div class="generate">
       <h3>New key pair</h3>
       <p class="hint">
-        An ed25519 key, written into your ssh directory. A passphrase is optional and cannot be
-        added afterwards without regenerating.
+        An ed25519 key, written into your ssh directory. A passphrase is optional:
+        <code>ssh-keygen -p</code> adds or changes one later, on the same key.
       </p>
       <label>
         File name
