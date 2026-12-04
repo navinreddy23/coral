@@ -579,6 +579,15 @@ impl RepoLocation {
         restore: Restore,
         label: &'static str,
     ) -> Result<(), CoralError> {
+        // Files that already hold where this lands are written by neither reset, and the hard
+        // one leaves the index matching them too: soft, a commit redone after its change was
+        // unstaged came back with that change staged against itself.
+        let restore =
+            if restore == Restore::KeepChanges && self.already_holds(runner, target).await? {
+                Restore::Worktree
+            } else {
+                restore
+            };
         // Only asked of a restore that will touch the files. Keeping the changes overwrites
         // nothing, so refusing over a dirty worktree there would refuse the one case where
         // undoing is always safe.
@@ -813,6 +822,9 @@ impl RepoLocation {
     /// Snapshots are taken either side of the mutation rather than the operation describing
     /// what it changed, so undo works for operations the journal knows nothing about.
     ///
+    /// `restore` serves both directions. A commit redone with the files made to match it was
+    /// refused over any other work in the worktree, which undoing it had left alone.
+    ///
     /// # Errors
     /// Propagates a failure to write the journal file.
     pub fn journal_change(
@@ -822,7 +834,7 @@ impl RepoLocation {
         after: RefSnapshot,
         restore: Restore,
     ) -> Result<(), CoralError> {
-        self.record_change(label, before, after, restore, Restore::Worktree)
+        self.record_change(label, before, after, restore, restore)
     }
 
     /// Records a reset, which a redo has to repeat in the same mode.

@@ -1635,3 +1635,72 @@ async fn undoing_an_update_refs_rebase_that_stopped_is_one_clean_step() {
     );
     assert_eq!(repo.git(["status", "--short"]), "");
 }
+
+/// Commits `a.txt` alone with `b.txt` edited beside it, journaled as the window journals a
+/// commit. Returns the base and the commit.
+async fn commit_beside_other_work(
+    repo: &TestRepo,
+    runner: &GitRunner,
+    loc: &RepoLocation,
+) -> (String, String) {
+    let base = repo.git(["rev-parse", "HEAD"]);
+    std::fs::write(repo.path().join("a.txt"), "committed\n").unwrap();
+    std::fs::write(repo.path().join("b.txt"), "still being written\n").unwrap();
+    repo.git(["add", "a.txt"]);
+    let before = loc.snapshot_refs(runner).await.unwrap();
+    repo.git(["commit", "--quiet", "-m", "a alone"]);
+    let after = loc.snapshot_refs(runner).await.unwrap();
+    loc.journal_change("commit", before, after, Restore::KeepChanges)
+        .unwrap();
+    (base, repo.git(["rev-parse", "HEAD"]))
+}
+
+/// A commit made with other work about, undone and redone. Undoing it left that work alone,
+/// and redoing it was refused over the same work: a hard reset would have written over it.
+#[tokio::test]
+async fn a_commit_undone_beside_other_work_is_redone_and_the_work_is_left() {
+    let repo = TestRepo::new()
+        .write("a.txt", "1\n")
+        .write("b.txt", "1\n")
+        .commit("base");
+    let (runner, loc) = open(&repo).await;
+    let (base, commit) = commit_beside_other_work(&repo, &runner, &loc).await;
+
+    loc.undo_step(&runner, true).await.expect("undo applies");
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), base);
+    assert_eq!(repo.git(["status", "--porcelain"]), "M  a.txt\n M b.txt");
+
+    let said = loc.undo_step(&runner, false).await.expect("redo applies");
+    assert!(said.contains("redid"), "{said}");
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), commit);
+    assert_eq!(repo.git(["status", "--porcelain"]), "M b.txt");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("b.txt")).unwrap(),
+        "still being written\n"
+    );
+}
+
+/// Unstaged after the undo, the commit's change is on disk and nowhere in the index. Redone,
+/// it is the commit again and nothing is left over, staged or not.
+#[tokio::test]
+async fn a_commit_undone_and_unstaged_is_redone_clean() {
+    let repo = TestRepo::new()
+        .write("a.txt", "1\n")
+        .write("b.txt", "1\n")
+        .commit("base");
+    let (runner, loc) = open(&repo).await;
+    std::fs::write(repo.path().join("a.txt"), "committed\n").unwrap();
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["commit", "--quiet", "-am", "a"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("commit", before, after, Restore::KeepChanges)
+        .unwrap();
+    let commit = repo.git(["rev-parse", "HEAD"]);
+
+    loc.undo_step(&runner, true).await.unwrap();
+    repo.git(["reset", "--quiet"]);
+    loc.undo_step(&runner, false).await.expect("redo applies");
+
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), commit);
+    assert_eq!(repo.git(["status", "--porcelain"]), "");
+}

@@ -578,8 +578,13 @@ So an entry says how the working copy comes back. History rewrites keep the hard
 gets a soft one, which is what `git reset --soft HEAD~1` does and what every client that offers
 this means by it: the branch steps back and the change lands in the index, where it was a
 moment earlier. The dirty-worktree guard is skipped for that case alone, because a soft reset
-overwrites nothing and refusing would refuse the one undo that is always safe. Redo puts the
-operation back and therefore always syncs, or the change would be counted twice.
+overwrites nothing and refusing would refuse the one undo that is always safe.
+
+Redo of a commit is soft as well. It used to sync, so that the change would not be counted
+twice, and that refused the redo over any other work in the worktree: the work the undo had just
+left alone. Stepping the branch forward counts nothing twice when the index still holds what the
+undo put there. When the files already hold the commit, as after unstaging its change, the sync
+is hard: that writes no file and leaves the index matching. Every other operation's redo syncs.
 
 The field defaults to the old behaviour, so a journal written before this loads and behaves
 exactly as it did.
