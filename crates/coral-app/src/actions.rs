@@ -814,12 +814,8 @@ fn short(oid: &str) -> &str {
     oid.get(..8).unwrap_or(oid)
 }
 
-/// Performs the action, reporting whether it stopped and what git said.
-///
-/// Split by what the action is about rather than by size: the three groups below touch the
-/// network, the refs, and the working tree respectively, and nothing crosses between them.
-/// git's per-ref answers, which are the only place "Everything up-to-date" and a rejection
-/// are told apart.
+// Read from git's per-ref answers, which are the only place "Everything up-to-date" and a
+// rejection are told apart.
 fn pushed(results: &[coral_core::remote::PushResult]) -> Done {
     Done {
         conflicted: results.iter().any(|r| r.flag.is_failure()),
@@ -832,6 +828,10 @@ fn pushed(results: &[coral_core::remote::PushResult]) -> Done {
     }
 }
 
+// Performs the action, reporting whether it stopped and what git said.
+//
+// Split by what the action is about rather than by size: the three groups below touch the
+// network, the refs, and the working tree respectively, and nothing crosses between them.
 async fn run(
     loc: &RepoLocation,
     runner: &GitRunner,

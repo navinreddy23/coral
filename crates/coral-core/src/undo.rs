@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::error::CoralError;
 use crate::process::{GitCommand, GitRunner};
@@ -50,14 +50,18 @@ impl RefSnapshot {
             .collect()
     }
 
-    /// True when the two differ in nothing a step can put back. A branch's settings ride
-    /// along with its ref; changed on their own they are configuration, which the journal
-    /// does not keep.
+    // True when the two differ in nothing a step can put back. A branch's settings ride
+    // along with its ref; changed on their own they are configuration, which the journal
+    // does not keep.
     fn moves_nothing(&self, other: &Self) -> bool {
         self.refs == other.refs
             && self.head_branch == other.head_branch
             && self.head_oid == other.head_oid
             && self.upstreams == other.upstreams
+    }
+
+    fn has_settings_for(&self, name: &str) -> bool {
+        self.branch_settings.contains_key(name) || self.upstreams.contains_key(name)
     }
 
     fn without(mut self, names: &[String]) -> Self {
@@ -209,9 +213,14 @@ pub struct JournalEntry {
 
 impl JournalEntry {
     // A fetch on the timer can move the remote's branches between two steps, and a step taken
-    // at a stop is journaled without them, so those are left out of the comparison.
+    // at a stop is journaled without them, so those are left out of the comparison. So are
+    // the branches' settings, which an editor can write at the stop.
     fn leads_to(&self, next: &RefSnapshot) -> bool {
-        self.after.clone().without_remote_tracking() == next.clone().without_remote_tracking()
+        let refs_of = |snapshot: &RefSnapshot| RefSnapshot {
+            branch_settings: BTreeMap::new(),
+            ..snapshot.clone().without_remote_tracking()
+        };
+        refs_of(&self.after) == refs_of(next)
     }
 
     fn moved_local_refs(&self) -> Vec<String> {
@@ -366,9 +375,9 @@ impl Journal {
     }
 }
 
-/// Reads `git config --null --get-regexp ^branch\.`: records end in NUL, the key is split from
-/// its value by a newline, and a key with no value at all (a bare `rebase`) has no newline.
-/// A branch name may hold dots, so the setting is what follows the last one.
+// Reads `git config --null --get-regexp ^branch\.`: records end in NUL, the key is split from
+// its value by a newline, and a key with no value at all (a bare `rebase`) has no newline.
+// A branch name may hold dots, so the setting is what follows the last one.
 fn parse_branch_settings(stdout: &[u8]) -> BTreeMap<String, Vec<(String, Option<String>)>> {
     let mut out: BTreeMap<String, Vec<(String, Option<String>)>> = BTreeMap::new();
     for record in stdout.split(|b| *b == 0).filter(|r| !r.is_empty()) {
@@ -448,7 +457,7 @@ impl RepoLocation {
         })
     }
 
-    /// Every `branch.<name>.*` in the repository's own config, by the branch's full name.
+    // Every `branch.<name>.*` in the repository's own config, by the branch's full name.
     async fn branch_settings(
         &self,
         runner: &GitRunner,
@@ -482,7 +491,11 @@ impl RepoLocation {
                     name,
                 ]))
                 .await?;
-            self.forget_branch(runner, name).await;
+            // A branch with no commit yet keeps its settings, as a clone of an empty
+            // repository's does: undoing the first commit took its upstream with the ref.
+            if !target.has_settings_for(name) {
+                self.forget_branch(runner, name).await;
+            }
             return Ok(());
         };
         let mut cmd =
@@ -519,6 +532,12 @@ impl RepoLocation {
                 })
                 .unwrap_or_default(),
         };
+        if settings.is_empty() {
+            return;
+        }
+        // In their place, not beside them: a branch whose settings outlived its ref, as an
+        // unborn one's do, had each of them twice once its first commit was redone.
+        self.forget_branch(runner, name).await;
         for (key, value) in settings {
             // `--add`, because a key may hold several values (a merge of two branches does).
             let cmd = GitCommand::write("config", self.display_path())
@@ -544,11 +563,11 @@ impl RepoLocation {
         let _ = runner.output_allowing(cmd, &[128]).await;
     }
 
-    /// A branch the step would move or delete that another working tree has checked out, and
-    /// that tree's path.
-    ///
-    /// `update-ref` moves a branch wherever it is checked out, unlike `git branch`, so without
-    /// this an undo in one tree pulled the branch out from under another.
+    // A branch the step would move or delete that another working tree has checked out, and
+    // that tree's path.
+    //
+    // `update-ref` moves a branch wherever it is checked out, unlike `git branch`, so without
+    // this an undo in one tree pulled the branch out from under another.
     async fn checked_out_elsewhere(
         &self,
         runner: &GitRunner,
@@ -567,11 +586,37 @@ impl RepoLocation {
             Head::Branch { name } | Head::Unborn { name } => Some(name),
             Head::Detached { .. } => None,
         };
-        Ok(self.worktrees(runner).await?.into_iter().find_map(|tree| {
-            let branch = tree.branch?;
-            (moving.contains(&branch) && here.as_deref() != Some(branch.as_str()))
-                .then_some((branch, tree.path))
-        }))
+        for tree in self.worktrees(runner).await? {
+            let branch = match tree.branch {
+                Some(branch) => branch,
+                None if tree.bare || tree.head.is_empty() => continue,
+                None => match self.being_worked_on(runner, &tree.path).await {
+                    Some(branch) => branch,
+                    None => continue,
+                },
+            };
+            if moving.contains(&branch) && here.as_deref() != Some(branch.as_str()) {
+                return Ok(Some((branch, tree.path)));
+            }
+        }
+        Ok(None)
+    }
+
+    // A tree part way through a rebase or a bisect shows as detached, but the branch is still
+    // its: the rebase writes it at the end, and git's own `branch -f` refuses to move it
+    // meanwhile. This tree's own stop is the journal's to step through, so it is left out.
+    async fn being_worked_on(&self, runner: &GitRunner, tree: &str) -> Option<String> {
+        let there = RepoLocation::discover(runner, Path::new(tree)).await.ok()?;
+        if there.git_dir == self.git_dir {
+            return None;
+        }
+        let read = |name: &str| std::fs::read_to_string(there.git_dir.join(name)).ok();
+        let rebased = read("rebase-merge/head-name").or_else(|| read("rebase-apply/head-name"));
+        match rebased {
+            Some(name) => name.trim().strip_prefix("refs/heads/").map(str::to_owned),
+            // The branch the bisect started on, or a commit when it started detached.
+            None => read("BISECT_START").map(|name| name.trim().to_owned()),
+        }
     }
 
     /// Restores refs to a snapshot.
@@ -594,6 +639,21 @@ impl RepoLocation {
         restore: Restore,
         label: &'static str,
     ) -> Result<(), CoralError> {
+        self.restore_refs_following(runner, target, from, restore, false, label)
+            .await
+    }
+
+    // `follow` is for redoing a commit: its files come back with it where nothing of the
+    // user's is in their way, as `git checkout` brings them, rather than staying as they are.
+    async fn restore_refs_following(
+        &self,
+        runner: &GitRunner,
+        target: &RefSnapshot,
+        from: &RefSnapshot,
+        restore: Restore,
+        follow: bool,
+        label: &'static str,
+    ) -> Result<(), CoralError> {
         // A step that leaves HEAD on the same branch at the same commit puts refs back and
         // nothing else: the files describe that commit before and after. Restoring a deleted
         // branch nobody had checked out was refused over work it never touches. Not while an
@@ -604,7 +664,10 @@ impl RepoLocation {
         let files = if head_stays {
             None
         } else {
-            Some(self.files_for(runner, target, from, restore, label).await?)
+            Some(
+                self.files_for(runner, target, from, restore, follow, label)
+                    .await?,
+            )
         };
 
         // `diff` is called on the current state, so the second side is where to end up.
@@ -617,13 +680,14 @@ impl RepoLocation {
         Ok(())
     }
 
-    /// How the files come back for a step that moves HEAD, once it is known to lose nothing.
+    // How the files come back for a step that moves HEAD, once it is known to lose nothing.
     async fn files_for(
         &self,
         runner: &GitRunner,
         target: &RefSnapshot,
         from: &RefSnapshot,
         restore: Restore,
+        follow: bool,
         label: &'static str,
     ) -> Result<Files, CoralError> {
         // Before the first commit there is no commit to write the files from: HEAD comes back
@@ -646,6 +710,12 @@ impl RepoLocation {
         // undoing is always safe.
         match restore {
             Restore::Worktree => self.nothing_in_the_way(runner, target, from, label).await,
+            // A soft reset alone left a commit redone after its change was discarded with that
+            // change staged in reverse, and the next commit took it out again.
+            Restore::KeepChanges if follow => Ok(self
+                .carries(runner, target, from)
+                .await?
+                .map_or(Files::Soft, |from| Files::Carry { from })),
             Restore::KeepChanges => Ok(Files::Soft),
             Restore::KeepWorktree => Ok(Files::Mixed),
         }
@@ -713,7 +783,9 @@ impl RepoLocation {
         dry: bool,
     ) -> Result<(), CoralError> {
         let cmd = if dry {
-            GitCommand::status("read-tree", self.display_path()).args([
+            // It takes the index lock as writing does, so it waits out a `git status` the
+            // same way: refused, that moment read as work in the way.
+            GitCommand::write("read-tree", self.display_path()).args([
                 "read-tree",
                 "-m",
                 "-u",
@@ -1074,7 +1146,9 @@ impl RepoLocation {
             });
         }
         let restore = if backwards { entry.restore } else { entry.redo };
-        self.restore_refs(runner, &target, &from, restore, verb)
+        // Only a commit keeps the changes when it is undone; a soft reset keeps them both ways.
+        let follow = !backwards && entry.restore == Restore::KeepChanges;
+        self.restore_refs_following(runner, &target, &from, restore, follow, verb)
             .await?;
 
         if backwards {

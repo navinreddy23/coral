@@ -1913,3 +1913,199 @@ async fn an_older_entry_that_names_the_stash_leaves_the_stash_alone() {
     assert_eq!(repo.git(["rev-parse", "HEAD"]), base);
     assert_eq!(repo.git(["stash", "list"]).lines().count(), 1);
 }
+
+/// Discarded after the undo, the commit's change is in neither the index nor the files, which
+/// hold the commit before it again. Redone, the commit came back with its own change staged in
+/// reverse, and the next commit would have quietly taken it out. Its files come back with it,
+/// and work in the others stays as it was, staged and not.
+#[tokio::test]
+async fn a_commit_undone_and_discarded_is_redone_with_its_files() {
+    let repo = TestRepo::new()
+        .write("a.txt", "1\n")
+        .write("b.txt", "1\n")
+        .commit("base");
+    let (runner, loc) = open(&repo).await;
+    std::fs::write(repo.path().join("a.txt"), "committed\n").unwrap();
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["commit", "--quiet", "-am", "a"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("commit", before, after, Restore::KeepChanges)
+        .unwrap();
+    let commit = repo.git(["rev-parse", "HEAD"]);
+
+    loc.undo_step(&runner, true).await.unwrap();
+    repo.git(["checkout", "HEAD", "--", "a.txt"]);
+    std::fs::write(repo.path().join("b.txt"), "b staged\n").unwrap();
+    repo.git(["add", "b.txt"]);
+    std::fs::write(repo.path().join("b.txt"), "b edited\n").unwrap();
+    loc.undo_step(&runner, false).await.expect("redo applies");
+
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), commit);
+    assert_eq!(repo.git(["status", "--porcelain"]), "MM b.txt");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "committed\n"
+    );
+    assert_eq!(repo.git(["show", ":b.txt"]), "b staged");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("b.txt")).unwrap(),
+        "b edited\n"
+    );
+}
+
+/// Asking whether the files can be carried takes the index lock as writing them does, and a
+/// `git status` from the window's watcher holds it for a moment. That moment was read as work
+/// in the way, and the undo was refused with "commit or stash them first".
+#[tokio::test]
+async fn an_index_held_for_a_moment_does_not_refuse_the_carry() {
+    let repo = TestRepo::new()
+        .write("a.txt", "1\n")
+        .write("w.txt", "w\n")
+        .commit("base");
+    let trunk = repo.git(["rev-parse", "--abbrev-ref", "HEAD"]);
+    repo.git(["checkout", "-q", "-b", "side"]);
+    let repo = repo.write("a.txt", "1 from the side\n").commit("side");
+    repo.git(["checkout", "-q", &trunk]);
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["merge", "-q", "--no-ff", "-m", "merge the side", "side"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    std::fs::write(repo.path().join("w.txt"), "w edited\n").unwrap();
+
+    let lock = repo.path().join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    let held = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        std::fs::remove_file(lock).unwrap();
+    });
+    let undone = loc
+        .restore_refs(&runner, &before, &after, Restore::Worktree, "undo")
+        .await;
+    held.join().unwrap();
+
+    undone.expect("the undo waits out the lock");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "1\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("w.txt")).unwrap(),
+        "w edited\n"
+    );
+}
+
+/// A clone of an empty repository already follows the remote's branch before it has a commit:
+/// git writes `branch.main.remote` and `.merge` for it. Undoing the first commit deleted the
+/// ref and every setting with it, so the next push answered "has no upstream branch". Redone,
+/// the settings are the ones it had, once each.
+#[tokio::test]
+async fn the_first_commit_undone_in_a_clone_still_follows_the_remote() {
+    let repo = TestRepo::new();
+    repo.git(["config", "branch.main.remote", "origin"]);
+    repo.git(["config", "branch.main.merge", "refs/heads/main"]);
+    std::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
+    repo.git(["add", "a.txt"]);
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["commit", "--quiet", "-m", "first"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("commit", before, after, Restore::KeepChanges)
+        .unwrap();
+    let settings = |repo: &TestRepo| repo.git(["config", "--get-regexp", r"^branch\.main\."]);
+    let followed = settings(&repo);
+
+    loc.undo_step(&runner, true).await.expect("undo applies");
+    assert_eq!(settings(&repo), followed);
+    loc.undo_step(&runner, false).await.expect("redo applies");
+    assert_eq!(settings(&repo), followed);
+}
+
+/// A working tree rebasing a branch shows as detached in `git worktree list`, but the branch is
+/// its: `rebase --continue` writes it at the end. Undo deleted it from under the rebase, which
+/// then failed on the ref and left its commits on a detached HEAD. git's own `branch -f`
+/// refuses the same move.
+#[tokio::test]
+async fn undo_refuses_to_take_away_a_branch_another_working_tree_is_rebasing() {
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    repo.git(["checkout", "-q", "-b", "scratch"]);
+    let repo = repo.write("a.txt", "on spike\n").commit("spike");
+    let spike = repo.git(["rev-parse", "HEAD"]);
+    repo.git(["checkout", "-q", "main"]);
+    repo.git(["branch", "-D", "scratch"]);
+    let repo = repo.write("a.txt", "on main\n").commit("main");
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["branch", "spike", &spike]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("create branch spike", before, after, Restore::Worktree)
+        .unwrap();
+    let holder = tempfile::tempdir().unwrap();
+    let tree = holder.path().join("spike");
+    repo.git(["worktree", "add", "-q", tree.to_str().unwrap(), "spike"]);
+    let stopped = repo
+        .command(["-C", tree.to_str().unwrap(), "rebase", "main"])
+        .output()
+        .unwrap();
+    assert!(
+        !stopped.status.success(),
+        "the rebase stops on its conflict"
+    );
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err().to_string();
+
+    assert!(refused.contains("spike"), "says which branch: {refused}");
+    assert_eq!(repo.git(["rev-parse", "spike"]), spike);
+}
+
+/// Another program can write a branch's settings while a rebase is stopped, as an editor
+/// remembering what the branch was based on does. The stop and the Continue no longer met,
+/// and Undo stepped back through the rebase one half at a time again.
+#[tokio::test]
+async fn a_setting_written_at_the_stop_still_undoes_the_rebase_in_one_step() {
+    let (repo, trunk, tip) = rebase_that_stops();
+    let (runner, loc) = open(&repo).await;
+    start_rebase(&repo, &loc, &runner, &trunk).await;
+    repo.git(["config", "branch.feature.vscode-merge-base", &trunk]);
+    std::fs::write(repo.path().join("a.txt"), "both\n").unwrap();
+    repo.git(["add", "a.txt"]);
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "finish the rebase",
+        &["-c", "core.editor=true", "rebase", "--continue"],
+    )
+    .await;
+
+    let said = loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(said, format!("undid rebase onto {trunk}"));
+    assert_eq!(repo.git(["rev-parse", "HEAD"]).trim(), tip);
+}
+
+/// A stash popped into a conflict leaves unmerged files and no operation under way. Bringing
+/// back a deleted branch touches none of them, and comes back without asking for them to be
+/// resolved first.
+#[tokio::test]
+async fn a_deleted_branch_comes_back_beside_a_stash_that_stopped_on_a_conflict() {
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    repo.git(["branch", "doomed"]);
+    let doomed = repo.git(["rev-parse", "doomed"]);
+    std::fs::write(repo.path().join("a.txt"), "stashed\n").unwrap();
+    repo.git(["stash", "push", "--quiet"]);
+    let repo = repo.write("a.txt", "committed\n").commit("meanwhile");
+    let popped = repo.command(["stash", "pop"]).output().unwrap();
+    assert!(!popped.status.success(), "the pop stops on its conflict");
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    loc.branch_delete(&runner, "doomed", true).await.unwrap();
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("delete doomed", before, after, Restore::Worktree)
+        .unwrap();
+    let conflicted = repo.git(["status", "--porcelain"]);
+
+    loc.undo_step(&runner, true).await.expect("undo applies");
+
+    assert_eq!(repo.git(["rev-parse", "doomed"]), doomed);
+    assert_eq!(repo.git(["status", "--porcelain"]), conflicted);
+}
