@@ -372,9 +372,11 @@ describe('the shell', () => {
     const { container } = await shell();
     await preferencesOpen(container);
 
-    await fireEvent.keyDown(document.activeElement ?? window, { key: '/', ctrlKey: true });
+    const left = await fireEvent.keyDown(document.activeElement ?? window, { key: '/', ctrlKey: true });
     await new Promise((r) => setTimeout(r, 30));
 
+    // Taken all the same: left to the web view, Ctrl+/ selected every word on the page.
+    expect(left, 'left to the web view').toBe(false);
     expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
     expect(document.querySelector('.prefs')?.contains(document.activeElement)).toBe(true);
   });

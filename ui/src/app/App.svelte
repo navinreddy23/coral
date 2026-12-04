@@ -341,6 +341,8 @@
    * the shortcuts key closes its own sheet.
    */
 
+  const OPENERS = new Set(['palette', 'preferences', 'help']);
+
   /** Whether a key may reach the window with `top` open over it. */
   function passesOver(top: HTMLElement, e: ReturnType<typeof keyEventOf>, target: EventTarget | null): boolean {
     if (tabJump(e) !== null) return true;
@@ -362,7 +364,13 @@
     // branch?" undid the last operation behind it, and the arrows and the letters moved and
     // staged under the scrim.
     const top = topModal();
-    if (top !== undefined && !passesOver(top, e, event.target)) return;
+    if (top !== undefined && !passesOver(top, e, event.target)) {
+      // A key that opens a sheet is taken and dropped: left to the web view, Ctrl+/ selected
+      // every word on the page.
+      const binding = resolve(e, isTextTarget(event.target) ? 'message' : 'global');
+      if (binding !== null && OPENERS.has(binding.id)) event.preventDefault();
+      return;
+    }
     const jump = tabJump(e);
     if (jump !== null) {
       const target = tabs.session.tabs[jump - 1];
