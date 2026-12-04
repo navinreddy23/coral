@@ -396,18 +396,16 @@ fn a_branch_holds_its_lane_to_a_fork_a_few_screens_down() {
     );
 }
 
-/// Further than that its line runs a few rows on and stops: on the kernel, held lines to
-/// forks thousands of rows down filled every lane of the column.
+/// Further than that it is held too while the column has room, as `GitKraken` draws it;
+/// among more lines than the column holds it runs a few rows on and stops instead, which
+/// `lanes.rs` pins.
 #[test]
-fn a_branch_runs_a_short_tail_towards_a_fork_too_far_down_to_hold_a_line_to() {
+fn a_branch_holds_its_lane_to_a_far_fork_while_the_column_has_room() {
     let store = two_branches_off_one_commit(400);
     assert_eq!(store.lane(1), Some(1));
     assert_eq!(store.parent_lanes(1), &[1], "down its own lane");
-    let run = (2..401)
-        .take_while(|&row| store.open(row) & 0b10 != 0)
-        .count();
-    assert_eq!(run, 8, "for eight rows");
-    assert_eq!(store.joins(401), 0);
+    assert!((2..401).all(|row| store.open(row) & 0b10 != 0));
+    assert_ne!(store.joins(401) & 0b10, 0, "and into the fork");
 }
 
 /// A walk cut off above a commit that two branches leave from draws them as the whole walk

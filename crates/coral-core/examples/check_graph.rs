@@ -31,15 +31,18 @@ struct Tally {
     stopped: u64,
     /// Of those, edges leaving a row in the first [`TOP`].
     stopped_top: u64,
+    /// Where each of those stopped and where it was going, for `STOPS=1`.
+    stops_top: Vec<(u32, u32, u32)>,
     dropped: u64,
     faults: Vec<String>,
 }
 
 impl Tally {
-    fn stop(&mut self, row: u32) {
+    fn stop(&mut self, row: u32, at: u32, parent: u32) {
         self.stopped += 1;
         if row < TOP {
             self.stopped_top += 1;
+            self.stops_top.push((row, at, parent));
         }
     }
 
@@ -128,9 +131,12 @@ fn check_lane(store: &RowStore, lane: u16, tally: &mut Tally) {
             let parent = store.parents(row).get(k).copied().unwrap_or(NO_ROW);
             match next {
                 Some((at, true)) if at == parent => tally.ended += 1,
-                Some((at, false)) if parent != NO_ROW && at <= parent => tally.stop(row),
+                Some((at, false)) if parent != NO_ROW && at <= parent => {
+                    tally.stop(row, at, parent);
+                }
                 // A parent outside the walk: its line may only stop or run off the bottom.
-                Some((_, false)) | None if parent == NO_ROW => tally.stop(row),
+                Some((at, false)) if parent == NO_ROW => tally.stop(row, at, parent),
+                None if parent == NO_ROW => tally.stop(row, store.len(), parent),
                 other => tally.fault(format!(
                     "row {row}: the line to row {parent} in lane {lane} goes to {other:?} \
                      (row, ends there)"
@@ -212,6 +218,44 @@ fn report_width(store: &RowStore) {
             lanes.last()
         );
     }
+    let mut wanted = wanted_lines(store, TOP.min(store.len()));
+    wanted.sort_unstable();
+    let at = |percent: usize| wanted.get(wanted.len().saturating_sub(1) * percent / 100);
+    println!(
+        "lines wanted per row, first 4096 rows: median {:?}, p90 {:?}, max {:?}",
+        at(50),
+        at(90),
+        wanted.last()
+    );
+}
+
+/// How many lines would cross each of the first `end` rows with every edge drawn whole: a
+/// row's lines plus the edges passing it, which no lane rule can make fewer.
+fn wanted_lines(store: &RowStore, end: u32) -> Vec<u32> {
+    let mut delta = vec![0_i64; end as usize + 1];
+    for row in 0..end {
+        let mut targets: Vec<u32> = store.parents(row).to_vec();
+        targets.sort_unstable();
+        targets.dedup();
+        for parent in targets {
+            let last = if parent == NO_ROW {
+                end
+            } else {
+                parent.min(end)
+            };
+            if last > row + 1 {
+                delta[row as usize + 1] += 1;
+                delta[last as usize] -= 1;
+            }
+        }
+    }
+    let mut live = 0_i64;
+    (0..end)
+        .map(|row| {
+            live += delta[row as usize];
+            u32::try_from(live).unwrap_or(0) + 1
+        })
+        .collect()
 }
 
 fn same_rows(full: &RowStore, first: &RowStore) -> Option<u32> {
@@ -275,6 +319,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
          rows), {} dropped in a full column",
         tally.edges, tally.ended, tally.stopped, tally.stopped_top, tally.dropped
     );
+    if std::env::var_os("STOPS").is_some() {
+        tally.stops_top.sort_unstable();
+        for (row, at, parent) in &tally.stops_top {
+            println!("  row {row}: line to row {parent} stops above row {at}");
+        }
+    }
     if order == Order::Date {
         prove_date_order(&full, &mut tally);
     }
@@ -293,7 +343,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 first.len()
             ),
             Some(row) => tally.fault(format!(
-                "first paint differs from the full walk at row {row}"
+                "first paint differs from the full walk at row {row}: lane {:?}/{:?}, open \
+                 {:b}/{:b}, joins {:b}/{:b}, parent lanes {:?}/{:?}",
+                first.lane(row),
+                full.lane(row),
+                first.open(row),
+                full.open(row),
+                first.joins(row),
+                full.joins(row),
+                first.parent_lanes(row),
+                full.parent_lanes(row)
             )),
         }
     } else {

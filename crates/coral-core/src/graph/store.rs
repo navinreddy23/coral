@@ -245,6 +245,9 @@ const HEAD_WITHIN: u64 = StreamOpts::FIRST_PAINT_ROWS;
 /// this, a branch's line runs a few rows on under its oldest commit and stops.
 const HOLD_ROWS: u32 = 100;
 
+// A first paint lays out `HOLD_ROWS` past its last row, so it has to see as far as any line.
+const _: () = assert!(super::lanes::SIGHT <= HOLD_ROWS as u64);
+
 impl RowStoreBuilder {
     #[must_use]
     pub fn new(provisional: bool) -> Self {
