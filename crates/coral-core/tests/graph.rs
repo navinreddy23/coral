@@ -148,7 +148,7 @@ async fn a_stopping_sink_ends_the_walk_early() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn first_paint_order_returns_the_same_commit_set_as_topological() {
+async fn first_paint_order_returns_the_same_commit_set_as_the_full_walk() {
     let repo = gnarly_repo();
     let (gix, _) = streams(repo.path()).await;
 

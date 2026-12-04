@@ -1,0 +1,18 @@
+---
+source: crates/coral-core/tests/shapes.rs
+assertion_line: 249
+expression: "h.picture(Order::Date)"
+---
+●    main: three
+│
+│ ●  pages: three
+│ │
+● │  main: two
+│ │
+│ ●  pages: two
+│ │
+│ ●  pages: root
+│
+●    main: one
+│
+●    base

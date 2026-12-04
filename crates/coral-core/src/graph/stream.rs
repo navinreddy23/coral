@@ -17,16 +17,31 @@ pub struct CommitNode {
 
 /// Emission order.
 ///
-/// Without a commit-graph, [`Order::Topological`] must count children over the entire graph
-/// before it can emit one row (1.5 s on the kernel), while [`Order::CommitTime`] emits
-/// immediately (6 ms for a screenful) but can place a child before its parent when committer
-/// clocks disagree. With one, a topological screenful is as cheap; see
+/// [`Order::Date`] and [`Order::Topological`] both never emit a parent before its children, and
+/// without a commit-graph must count children over the entire graph before they can emit one
+/// row (1.5 s on the kernel), while [`Order::CommitTime`] emits immediately (6 ms for a
+/// screenful) but can place a child before its parent when committer clocks disagree. With one,
+/// either of the first two is as cheap for a screenful; see
 /// [`super::GixCommitStream::first_paint_order`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Order {
+    /// Newest first across every branch, as `git log --date-order` and `GitKraken` show it: a
+    /// branch worked on this week is near the top whatever else was merged since.
     #[default]
+    Date,
+    /// Each line followed down until something else leads to it, as `git log --topo-order`: a
+    /// branch's commits in one run, but a long one pushes every other branch pages down.
     Topological,
+    /// The quick stand-in for a first paint without a commit-graph, replaced by a final order.
     CommitTime,
+}
+
+impl Order {
+    /// Whether rows in this order are where the full walk will put them.
+    #[must_use]
+    pub const fn is_final(self) -> bool {
+        !matches!(self, Self::CommitTime)
+    }
 }
 
 /// Where a walk starts.

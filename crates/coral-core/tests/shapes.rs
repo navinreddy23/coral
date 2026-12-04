@@ -3,15 +3,18 @@
 //! `lanes.rs` feeds the assigner DAGs written out by hand; these go through git, the walk and
 //! the row store, so the order the walk really emits — a merged branch before the mainline it
 //! joined, a stash on its commit, an orphan beside the history it does not share — is the one
-//! laid out. Every picture is checked against the repository's own parents before it is
-//! compared.
+//! laid out. Every history is drawn in both orders, and every picture is checked against the
+//! repository's own parents before it is compared: the date order's rows against git's own
+//! `--date-order` as well, which the hour between commits makes exact.
 
 mod common;
 
 use std::collections::HashMap;
 
 use common::{assert_branches_hold, assert_drawable};
-use coral_core::graph::{GixCommitStream, NO_ROW, RowStore, RowTopology, StreamOpts, art, build};
+use coral_core::graph::{
+    GixCommitStream, NO_ROW, Order, RowStore, RowTopology, StreamOpts, art, build,
+};
 use coral_core::testutil::TestRepo;
 
 /// A repository whose commits are an hour apart, as a real one's are, so the walk's order is
@@ -34,19 +37,7 @@ impl History {
     /// Runs git at the next hour.
     fn at(&mut self, args: &[&str]) -> &mut Self {
         self.hour += 1;
-        let when = format!("@{} +0000", 1_700_000_000 + u64::from(self.hour) * 3600);
-        let out = self
-            .repo
-            .command(args)
-            .env("GIT_AUTHOR_DATE", &when)
-            .env("GIT_COMMITTER_DATE", &when)
-            .output()
-            .expect("spawn git");
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        self.repo.git_at(self.hour, args);
         self
     }
 
@@ -70,11 +61,18 @@ impl History {
         self
     }
 
-    /// The graph as the window would lay it out, as a picture labelled with each commit's
-    /// subject, after checking every line in it ends at the commit it was drawn for.
-    fn picture(&self) -> String {
+    /// The graph as the window would lay it out in `order`, as a picture labelled with each
+    /// commit's subject, after checking every line in it ends at the commit it was drawn for.
+    fn picture(&self, order: Order) -> String {
         let stream = GixCommitStream::open(self.repo.path()).expect("open");
-        let store = build(&stream, &StreamOpts::default()).expect("walk");
+        let opts = StreamOpts {
+            order,
+            ..StreamOpts::default()
+        };
+        let store = build(&stream, &opts).expect("walk");
+        if order == Order::Date {
+            self.assert_as_git_dates(&store);
+        }
         let (rows, dag) = topology(&store);
         assert_drawable(&dag, &rows, true);
         assert_branches_hold(&rows);
@@ -91,6 +89,22 @@ impl History {
             .collect();
         let drawn: Vec<art::Row<'_>> = rows.iter().map(art::Row::from).collect();
         common::labelled(&art::draw(&drawn), labels.iter().map(String::as_str))
+    }
+
+    /// The rows are git's own `--date-order`, leaving out the commits git keeps for a stash
+    /// that the graph does not draw.
+    fn assert_as_git_dates(&self, store: &RowStore) {
+        let drawn: Vec<String> = (0..store.len())
+            .map(|row| store.oid(row).expect("oid").to_string())
+            .collect();
+        let git: Vec<String> = self
+            .repo
+            .git(["rev-list", "--all", "--date-order"])
+            .lines()
+            .filter(|oid| drawn.iter().any(|d| d == oid))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(drawn, git, "the rows are not in git's date order");
     }
 
     fn subjects(&self) -> HashMap<String, String> {
@@ -144,7 +158,11 @@ fn branches_merged_one_after_another_keep_main_straight() {
     h.switch("main")
         .branch("feature/d")
         .commit("d: one, not merged");
-    insta::assert_snapshot!(h.picture());
+    insta::assert_snapshot!(h.picture(Order::Topological));
+    insta::assert_snapshot!(
+        "branches_merged_one_after_another_keep_main_straight_by_date",
+        h.picture(Order::Date)
+    );
 }
 
 #[test]
@@ -160,7 +178,11 @@ fn a_branch_off_a_branch_turns_into_the_branch_it_left() {
     h.merge("merge sub into feature", &["feature-sub"]);
     h.switch("main").commit("main: one");
     h.merge("merge feature", &["feature"]);
-    insta::assert_snapshot!(h.picture());
+    insta::assert_snapshot!(h.picture(Order::Topological));
+    insta::assert_snapshot!(
+        "a_branch_off_a_branch_turns_into_the_branch_it_left_by_date",
+        h.picture(Order::Date)
+    );
 }
 
 #[test]
@@ -173,7 +195,11 @@ fn main_merged_into_a_feature_and_the_feature_back() {
     h.commit("feature: two");
     h.switch("main").commit("main: three");
     h.merge("merge feature", &["feature"]);
-    insta::assert_snapshot!(h.picture());
+    insta::assert_snapshot!(h.picture(Order::Topological));
+    insta::assert_snapshot!(
+        "main_merged_into_a_feature_and_the_feature_back_by_date",
+        h.picture(Order::Date)
+    );
 }
 
 #[test]
@@ -186,7 +212,11 @@ fn an_octopus_merge_fans_in_from_the_right() {
     }
     h.switch("main").commit("main: one");
     h.merge("octopus", &["x", "y", "z"]);
-    insta::assert_snapshot!(h.picture());
+    insta::assert_snapshot!(h.picture(Order::Topological));
+    insta::assert_snapshot!(
+        "an_octopus_merge_fans_in_from_the_right_by_date",
+        h.picture(Order::Date)
+    );
 }
 
 #[test]
@@ -200,11 +230,16 @@ fn a_criss_cross_merge_joins_the_lines_already_running() {
     h.switch("main")
         .merge("main takes x", &["x"])
         .merge("main takes y", &["y"]);
-    insta::assert_snapshot!(h.picture());
+    insta::assert_snapshot!(h.picture(Order::Topological));
+    insta::assert_snapshot!(
+        "a_criss_cross_merge_joins_the_lines_already_running_by_date",
+        h.picture(Order::Date)
+    );
 }
 
 /// An orphan is walked after the history it does not share, as `git log --topo-order` walks it:
-/// below main's root, in the lane main's root left free, with nothing joining the two.
+/// below main's root, in the lane main's root left free, with nothing joining the two. In date
+/// order it is beside main at its own dates instead, in a lane of its own.
 #[test]
 fn an_orphan_branch_is_drawn_after_the_history_it_does_not_share() {
     let mut h = History::new();
@@ -214,7 +249,11 @@ fn an_orphan_branch_is_drawn_after_the_history_it_does_not_share() {
     h.switch("main").commit("main: two");
     h.switch("gh-pages").commit("pages: three");
     h.switch("main").commit("main: three");
-    insta::assert_snapshot!(h.picture());
+    insta::assert_snapshot!(h.picture(Order::Topological));
+    insta::assert_snapshot!(
+        "an_orphan_branch_is_drawn_after_the_history_it_does_not_share_by_date",
+        h.picture(Order::Date)
+    );
 }
 
 #[test]
@@ -233,7 +272,11 @@ fn an_unrelated_history_merged_in_ends_at_its_own_root() {
         "merge imported",
         "imported",
     ]);
-    insta::assert_snapshot!(h.picture());
+    insta::assert_snapshot!(h.picture(Order::Topological));
+    insta::assert_snapshot!(
+        "an_unrelated_history_merged_in_ends_at_its_own_root_by_date",
+        h.picture(Order::Date)
+    );
 }
 
 #[test]
@@ -246,7 +289,11 @@ fn a_stash_and_a_tag_sit_on_the_lines_they_belong_to() {
     h.repo = h.repo.write("notes.txt", "half written\n");
     h.repo.git(["add", "notes.txt"]);
     h.at(&["stash", "push", "--quiet", "-m", "notes"]);
-    insta::assert_snapshot!(h.picture());
+    insta::assert_snapshot!(h.picture(Order::Topological));
+    insta::assert_snapshot!(
+        "a_stash_and_a_tag_sit_on_the_lines_they_belong_to_by_date",
+        h.picture(Order::Date)
+    );
 }
 
 #[test]
@@ -276,5 +323,9 @@ fn the_branch_checked_out_stays_left_of_newer_branches_and_under_its_upstream() 
     // The newest commit of all is on a branch left long ago.
     h.switch("wip/old").commit("old: two");
     h.switch("main");
-    insta::assert_snapshot!(h.picture());
+    insta::assert_snapshot!(h.picture(Order::Topological));
+    insta::assert_snapshot!(
+        "the_branch_checked_out_stays_left_of_newer_branches_and_under_its_upstream_by_date",
+        h.picture(Order::Date)
+    );
 }

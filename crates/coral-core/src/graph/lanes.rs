@@ -85,8 +85,8 @@ pub struct RowTopology {
 /// the commit is drawn in the leftmost of them, so the trunk keeps its lane and every branch
 /// joins it from the right.
 ///
-/// Requires that children are emitted before their parents, which is what
-/// [`super::Order::Topological`] guarantees.
+/// Requires that children are emitted before their parents, which both final orders,
+/// [`super::Order::Date`] and [`super::Order::Topological`], guarantee.
 /// Keyed by whatever identifies a commit to the caller: an object id in the engine, a plain
 /// index in the tests. A parent's row number is not known when its child is emitted, so the
 /// key cannot be the row.

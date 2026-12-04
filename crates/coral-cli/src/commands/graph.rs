@@ -30,7 +30,7 @@ pub struct Graph {
     /// Rows in the whole walk, which exceeds `rows.len()` when a limit was applied.
     pub total: u32,
     pub lanes: u16,
-    /// True when the rows came from a commit-time walk and are not yet topologically sound.
+    /// True when the rows came from a commit-time walk and are not yet in their final order.
     pub provisional: bool,
 }
 
@@ -42,6 +42,7 @@ pub async fn run(
     path: &Path,
     limit: Option<u64>,
     from: u32,
+    order: Order,
     first_paint: bool,
     solo: Option<String>,
     hidden: Vec<String>,
@@ -50,9 +51,9 @@ pub async fn run(
     let opts = StreamOpts {
         tips: tips_from(solo, hidden),
         order: if first_paint {
-            stream.first_paint_order()
+            stream.first_paint_order(order)
         } else {
-            Order::Topological
+            order
         },
         max_count: limit,
         ..StreamOpts::default()

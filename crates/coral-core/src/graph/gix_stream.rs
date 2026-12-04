@@ -30,17 +30,17 @@ impl GixCommitStream {
         Ok(Self { repo })
     }
 
-    /// The order a first paint can afford.
+    /// The order a first paint can afford when the full walk will be in `wanted`.
     ///
-    /// Topological when the repository has a commit-graph and is not shallow, because then a
-    /// walk stopped after a screenful costs only that screenful and is the start of the full
-    /// walk; see `topo.rs`. Without one, a topological screenful costs the whole history, and
-    /// the first paint has to settle for commit-time order and be re-ordered later.
+    /// `wanted` itself when the repository has a commit-graph and is not shallow, because then
+    /// a walk stopped after a screenful costs only that screenful and is the start of the full
+    /// walk; see `topo.rs`. Without one, such a screenful costs the whole history, and the
+    /// first paint has to settle for commit-time order and be re-ordered later.
     #[must_use]
-    pub fn first_paint_order(&self) -> Order {
+    pub fn first_paint_order(&self, wanted: Order) -> Order {
         let repo = self.repo.to_thread_local();
         if boundary(&repo).is_empty() && repo.commit_graph_if_enabled().ok().flatten().is_some() {
-            Order::Topological
+            wanted
         } else {
             Order::CommitTime
         }
@@ -260,15 +260,17 @@ impl GixCommitStream {
         Ok(tips)
     }
 
-    fn walk_topological(
+    /// A walk in either order that emits no parent before its children.
+    ///
+    /// The one walk with a commit-graph or without, so a repository's rows come out in the
+    /// same order whether git has written it one yet or not.
+    fn walk_children_first(
         repo: &gix::Repository,
-        tips: Vec<ObjectId>,
+        tips: &[ObjectId],
         opts: &StreamOpts,
         plumbing: &(HashSet<ObjectId>, HashSet<ObjectId>),
         sink: &mut dyn FnMut(CommitNode) -> WalkControl,
     ) -> Result<WalkStats, CoralError> {
-        use gix::traverse::commit::{Parents, topo};
-
         let edge = boundary(repo);
         // A commit-graph records the true parents, which for a boundary commit are the ones
         // the clone does not have; reading them from there would step straight past the graft.
@@ -278,44 +280,15 @@ impl GixCommitStream {
         } else {
             None
         };
-        if let Some(graph) = &commit_graph {
-            let mut stats = WalkStats::default();
-            super::topo::walk(
-                repo,
-                graph,
-                &tips,
-                opts.first_parent,
-                &mut |id, parents, time| emit(&mut stats, opts, plumbing, sink, id, parents, time),
-            )?;
-            return Ok(stats);
-        }
-        let find = Grafted::new(&repo.objects, edge);
-        let walk = topo::Builder::from_iters(&find, tips, None::<Vec<ObjectId>>)
-            .with_commit_graph(commit_graph)
-            .sorting(topo::Sorting::TopoOrder)
-            .parents(if opts.first_parent {
-                Parents::First
-            } else {
-                Parents::All
-            })
-            .build()
-            .map_err(graph_err)?;
-
         let mut stats = WalkStats::default();
-        for info in walk {
-            let info = info.map_err(graph_err)?;
-            if !emit(
-                &mut stats,
-                opts,
-                plumbing,
-                sink,
-                info.id,
-                &info.parent_ids,
-                info.commit_time.unwrap_or_default(),
-            ) {
-                break;
-            }
-        }
+        super::topo::walk(
+            repo,
+            (commit_graph.as_ref(), &edge),
+            tips,
+            opts.first_parent,
+            opts.order,
+            &mut |id, parents, time| emit(&mut stats, opts, plumbing, sink, id, parents, time),
+        )?;
         Ok(stats)
     }
 
@@ -429,7 +402,9 @@ impl CommitStream for GixCommitStream {
         }
         let plumbing = Self::stash_plumbing(&repo);
         match opts.order {
-            Order::Topological => Self::walk_topological(&repo, tips, opts, &plumbing, sink),
+            Order::Date | Order::Topological => {
+                Self::walk_children_first(&repo, &tips, opts, &plumbing, sink)
+            }
             Order::CommitTime => Self::walk_by_commit_time(&repo, tips, opts, &plumbing, sink),
         }
     }

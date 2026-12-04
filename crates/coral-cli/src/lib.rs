@@ -618,17 +618,22 @@ pub enum Command {
     },
     /// Walk the commit graph and report rows with their lanes.
     Graph {
-        /// Stop after this many commits. Note that this does not make a topological walk
-        /// cheap: the order requires prepainting the whole graph before the first row, so a
-        /// small limit costs about as much as no limit. Use --first-paint for a fast screen.
+        /// Stop after this many commits. Without a commit-graph this does not make the walk
+        /// cheap: either order counts the whole graph before the first row, so a small limit
+        /// costs about as much as no limit. Use --first-paint for a fast screen.
         #[arg(long)]
         limit: Option<u64>,
         /// First row to print; the walk still covers everything before it.
         #[arg(long, default_value_t = 0)]
         from: u32,
-        /// Use the fast commit-time order the UI paints first, rather than topological order.
+        /// The rows the window paints first: the final order with a commit-graph, the fast
+        /// commit-time order without one.
         #[arg(long)]
         first_paint: bool,
+        /// Each branch's commits in one run, as `git log --topo-order`, rather than newest
+        /// first across every branch, as `git log --date-order`.
+        #[arg(long)]
+        topo_order: bool,
         /// Walk only this ref, by full name. The window calls this soloing a branch.
         #[arg(long)]
         solo: Option<String>,
@@ -872,19 +877,32 @@ async fn dispatch(command: Command, repo: &std::path::Path) -> output::Rendered 
         Command::HostKind { hostname, kind } => {
             output::render(&commands::hosting::declare(&hostname, &kind))
         }
-        Command::Graph {
-            limit,
-            from,
-            first_paint,
-            solo,
-            hidden,
-        } => output::render(
-            &commands::graph::run(repo, limit, from, first_paint, solo, hidden).await,
-        ),
+        command @ Command::Graph { .. } => dispatch_graph(command, repo).await,
         Command::Version => output::render(&commands::version::run().await),
         command @ Command::Spell { .. } => dispatch_spell(command),
         other => dispatch_write(other, repo).await,
     }
+}
+
+/// The graph, in the order asked for.
+async fn dispatch_graph(command: Command, repo: &std::path::Path) -> output::Rendered {
+    let Command::Graph {
+        limit,
+        from,
+        first_paint,
+        topo_order,
+        solo,
+        hidden,
+    } = command
+    else {
+        unreachable!("routed by `dispatch`")
+    };
+    let order = if topo_order {
+        coral_core::graph::Order::Topological
+    } else {
+        coral_core::graph::Order::Date
+    };
+    output::render(&commands::graph::run(repo, limit, from, order, first_paint, solo, hidden).await)
 }
 
 /// The spelling check, which needs no repository.

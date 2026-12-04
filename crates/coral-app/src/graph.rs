@@ -70,7 +70,7 @@ impl Slot {
 }
 
 struct Cached {
-    /// True when this store came from a commit-time walk and is not topologically sound.
+    /// True when this store came from a commit-time walk and is not yet in its final order.
     provisional: bool,
     store: Arc<RowStore>,
 }
@@ -170,8 +170,8 @@ impl GraphCache {
             *held = None;
             slot.set_quick(None);
         }
-        // Serving a provisional store to the request that wants topological rows would mean the
-        // real walk never ran and the user stayed on commit-time order for good.
+        // Serving a provisional store to the request that wants the full walk would mean it
+        // never ran and the user stayed on commit-time order for good.
         if let Some(cached) = held.as_ref()
             && (cached.provisional == first_paint || !cached.provisional)
         {
@@ -187,7 +187,7 @@ impl GraphCache {
                     tips,
                     ..StreamOpts::first_paint(
                         StreamOpts::FIRST_PAINT_ROWS,
-                        stream.first_paint_order(),
+                        stream.first_paint_order(Order::Date),
                     )
                 }
             } else {
@@ -201,7 +201,7 @@ impl GraphCache {
             // the scroll range and the commit count do not jump when the full walk lands: that
             // jump was the last thing still moving on the kernel's first screen.
             if first_paint
-                && opts.order == Order::Topological
+                && opts.order.is_final()
                 && let Some(total) = stream.count(&opts)?
             {
                 store.claim_total(u32::try_from(total).unwrap_or(u32::MAX));

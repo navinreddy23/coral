@@ -81,6 +81,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     time_walk(
         &gix,
+        "gix, date, 4096",
+        &StreamOpts::first_paint(4096, Order::Date),
+    );
+    time_walk(
+        &gix,
         "gix, topological, 4096",
         &StreamOpts::first_paint(4096, Order::Topological),
     );
@@ -91,15 +96,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     println!("walk, full graph (budget 5000 ms):");
-    time_walk(&gix, "gix, topological", &StreamOpts::default());
-    time_walk(&sub, "rev-list, topological", &StreamOpts::default());
+    let topo = StreamOpts {
+        order: Order::Topological,
+        ..StreamOpts::default()
+    };
+    time_walk(&gix, "gix, date", &StreamOpts::default());
+    time_walk(&sub, "rev-list, date", &StreamOpts::default());
+    time_walk(&gix, "gix, topological", &topo);
+    time_walk(&sub, "rev-list, topological", &topo);
 
     println!("build into the row store (budget 5000 ms, < 600 MB):");
     time_build(
         &gix,
         "gix, first paint",
-        &StreamOpts::first_paint(4096, gix.first_paint_order()),
+        &StreamOpts::first_paint(4096, gix.first_paint_order(Order::Date)),
     );
     time_build(&gix, "gix, full graph", &StreamOpts::default());
+    time_build(&gix, "gix, full graph, topological", &topo);
     Ok(())
 }

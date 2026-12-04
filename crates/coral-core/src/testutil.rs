@@ -72,6 +72,35 @@ impl TestRepo {
             .to_owned()
     }
 
+    /// As [`git`](Self::git), with the author and committer dated `hours` after a fixed
+    /// moment instead of at the one every other fixture commit shares.
+    ///
+    /// For histories whose order is decided by when things were committed, as a history made
+    /// by people's is: with one timestamp for everything, every choice the date order makes is
+    /// a tie.
+    ///
+    /// # Panics
+    /// If the command cannot be spawned or exits non-zero.
+    pub fn git_at<I, S>(&self, hours: u32, args: I) -> String
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        let when = format!("@{} +0000", 1_700_000_000 + u64::from(hours) * 3600);
+        let out = self
+            .command(args)
+            .env("GIT_AUTHOR_DATE", &when)
+            .env("GIT_COMMITTER_DATE", &when)
+            .output()
+            .expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
     /// Raw stdout, for NUL-delimited output that must not be trimmed or lossily decoded.
     ///
     /// # Panics

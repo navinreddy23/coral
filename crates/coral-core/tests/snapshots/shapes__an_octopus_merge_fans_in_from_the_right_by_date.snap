@@ -1,0 +1,16 @@
+---
+source: crates/coral-core/tests/shapes.rs
+assertion_line: 219
+expression: "h.picture(Order::Date)"
+---
+●─┬─┬─╮  octopus
+│ │ │ │
+● │ │ │  main: one
+│ │ │ │
+│ │ │ ●  z: one
+│ │ │ │
+│ │ ● │  y: one
+│ │ │ │
+│ ● │ │  x: one
+│ │ │ │
+●─┴─┴─╯  base

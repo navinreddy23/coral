@@ -15,8 +15,8 @@ pub mod flags {
     pub const ROOT: u8 = 1 << 1;
     /// At least one parent lies outside the loaded rows.
     pub const BOUNDARY: u8 = 1 << 2;
-    /// Placed by a commit-time walk, so its position is provisional until the topological
-    /// walk replaces it.
+    /// Placed by a commit-time walk, so its position is provisional until the full walk
+    /// replaces it.
     pub const PROVISIONAL: u8 = 1 << 3;
 }
 
@@ -168,8 +168,8 @@ impl RowStore {
 
 /// Accumulates rows as a [`CommitStream`] emits them.
 ///
-/// Parent *rows* cannot be known while walking: topological order guarantees a parent comes
-/// after its child, so the child is written before the parent has a row number. Parent object
+/// Parent *rows* cannot be known while walking: both final orders put a parent after its
+/// child, so the child is written before the parent has a row number. Parent object
 /// ids are therefore buffered and resolved in one pass at the end — and lanes are laid out
 /// after that, because where a branch's line goes depends on how far below it its fork is.
 pub struct RowStoreBuilder {
@@ -509,7 +509,7 @@ impl Edges<'_> {
 /// # Errors
 /// Propagates walk failures.
 pub fn build(stream: &dyn CommitStream, opts: &StreamOpts) -> Result<RowStore, CoralError> {
-    let mut builder = RowStoreBuilder::new(opts.order == super::Order::CommitTime);
+    let mut builder = RowStoreBuilder::new(!opts.order.is_final());
     builder.keep_left(stream.trunk());
     if let Some(n) = opts.max_count {
         builder.reserve(usize::try_from(n).unwrap_or(0));

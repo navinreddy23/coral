@@ -1,0 +1,32 @@
+---
+source: crates/coral-core/tests/shapes.rs
+assertion_line: 174
+expression: "h.picture(Order::Date)"
+---
+●      d: one, not merged
+│
+●─╮    merge c
+│ │
+● │    main: three
+│ │
+●─┼─╮  merge b
+│ │ │
+│ │ ●  b: two
+│ │ │
+│ ● │  c: two
+│ │ │
+│ ● │  c: one
+│ │ │
+●─┤ │  merge a
+│ │ │
+│ │ ●  b: one
+│ │ │
+●─┼─╯  main: two
+│ │
+│ ●    a: two
+│ │
+│ ●    a: one
+│ │
+●─╯    main: one
+│
+●      base
