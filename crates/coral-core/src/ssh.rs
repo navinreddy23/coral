@@ -930,11 +930,12 @@ fn verdict_of(last: Option<&crate::sshlog::SshConnection>) -> SshVerdict {
 
 #[cfg(test)]
 mod tests {
-    use super::{KeyToTry, Path, SshVerdict, logged};
+    use super::{Path, logged};
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_key_test_that_gets_no_answer_is_stopped() {
+        use super::{KeyToTry, SshVerdict};
         // A server that stalls while signing in, a `ProxyCommand` that never returns: nothing
         // bounded the test, and the pane waited on it for ever.
         let repo = crate::testutil::TestRepo::new()
