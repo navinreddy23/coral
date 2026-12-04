@@ -800,7 +800,12 @@ impl RepoLocation {
             test.connections = crate::sshlog::parse(&String::from_utf8_lossy(&bytes));
         }
         let Ok(listed) = listed else {
-            test.verdict = verdict_of(test.connections.last());
+            // Nothing logged by the limit is ssh that never reached the point of offering a key,
+            // not a program that hides which key it offered.
+            test.verdict = test
+                .connections
+                .last()
+                .map_or(SshVerdict::NoConnection, |c| verdict_of(Some(c)));
             let secs = limit.as_secs();
             test.detail = format!(
                 "no answer within {secs} second{}, so the test was stopped",
@@ -957,7 +962,9 @@ mod tests {
             .unwrap();
 
         assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
-        assert_eq!(test.verdict, SshVerdict::Failed);
+        // Nothing logged: ssh never got as far as offering a key, which says "Could not
+        // connect", not that a program hid which key it offered.
+        assert_eq!(test.verdict, SshVerdict::NoConnection);
         assert!(
             test.detail.contains("no answer within 1 second"),
             "{}",
