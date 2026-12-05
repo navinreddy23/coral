@@ -228,12 +228,13 @@ impl RepoLocation {
                 &[1],
             )
             .await?;
-        Ok(out
+        // Each value ends in a NUL, so one ahead of the last ends a second value. An empty one
+        // is an upstream as git counts them, and its own push refused the branch it followed
+        // beside another.
+        Ok(!out
             .stdout
-            .split(|b| *b == 0)
-            .filter(|v| !v.is_empty())
-            .count()
-            <= 1)
+            .split_last()
+            .is_some_and(|(_, ahead)| ahead.contains(&0)))
     }
 
     async fn maps_pushes(&self, runner: &GitRunner, remote: &str) -> Result<bool, CoralError> {

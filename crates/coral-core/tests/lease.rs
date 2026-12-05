@@ -992,12 +992,20 @@ async fn a_tracking_ref_another_remote_also_fills_is_not_planned() {
 /// not have sent.
 #[tokio::test]
 async fn a_branch_with_two_upstreams_is_not_planned() {
-    let (repo, _home, _origin) = pushed_feature();
-    repo.git(["config", "--add", "branch.feature.merge", "refs/heads/main"]);
-    amend(&repo, "b, as reviewed\n");
-    let (runner, loc) = open(&repo).await;
+    // An empty value is an upstream as git counts them: skipped, the plan forced a push git
+    // refused.
+    for second in ["refs/heads/main", ""] {
+        let (repo, _home, _origin) = pushed_feature();
+        repo.git(["config", "--add", "branch.feature.merge", second]);
+        amend(&repo, "b, as reviewed\n");
+        let (runner, loc) = open(&repo).await;
 
-    assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
+        assert_eq!(
+            loc.force_plan(&runner, None, None).await.unwrap(),
+            None,
+            "{second:?}"
+        );
+    }
 }
 
 /// git also reads a remote from a file in `.git/remotes`, which the configuration does not
