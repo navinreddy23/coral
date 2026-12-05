@@ -46,6 +46,18 @@ export function refusedRefs(message: string): string[] {
   });
 }
 
+/**
+ * The refs git turned away because the remote has commits they lack, the one refusal a pull
+ * answers. A hook's `[remote rejected]` is the remote's own reason, and a tag that already
+ * exists is not behind anything: asking about either offered a pull that brought nothing.
+ */
+export function behindRefs(message: string): string[] {
+  return message.split('\n').flatMap((line) => {
+    const said = /^\S+ -> (\S+) \[rejected\] \((?:non-fast-forward|fetch first)\)$/u.exec(line.trim());
+    return said?.[1] === undefined ? [] : [said[1]];
+  });
+}
+
 /** A branch on a remote: `origin` and `main` for `origin/main`. */
 export interface RemoteBranch {
   remote: string;
@@ -59,7 +71,9 @@ export interface RemoteBranch {
  * remote's branch of the same name. It answers only a refusal of that branch. A push of every
  * matching branch can be turned away for another one, and a branch can follow one name and be
  * pushed to another: the pull rebased it onto its upstream and called the refusal settled.
- * A toolbar plan is of git's own push, so when there is one it says where the push went.
+ * A toolbar plan is of git's own push, so when there is one it says where the push went; with
+ * none, nothing here does, and a fork's branch following `upstream` and pushed to `origin` was
+ * pulled from `upstream`, which brought nothing, and the refusal called settled.
  */
 export function pullAnswering(
   message: string,
@@ -70,8 +84,8 @@ export function pullAnswering(
   upstream: RemoteBranch | null,
 ): { remote: string | null } | null {
   if (from.kind === 'elsewhere' || head === null) return null;
-  const refused = refusedRefs(message);
-  const turnedAway = (branch: string) => refused.includes(`refs/heads/${branch}`);
+  const behind = behindRefs(message);
+  const turnedAway = (branch: string) => behind.includes(`refs/heads/${branch}`);
   if (from.kind === 'checkedOut' && pushedTo !== null) {
     return turnedAway(head) ? { remote: pushedTo } : null;
   }
@@ -81,7 +95,7 @@ export function pullAnswering(
     const follows = upstream?.remote === remote && upstream.branch === branch;
     return { remote: follows ? null : remote };
   }
-  return upstream !== null && turnedAway(upstream.branch) ? { remote: null } : null;
+  return null;
 }
 
 function noLongerHas(n: number): string {

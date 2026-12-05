@@ -159,9 +159,14 @@ describe('pullAnswering', () => {
     expect(pullAnswering(main, OWN, CHECKED_OUT, 'origin', 'feature', FEATURE)).toBeNull();
   });
 
-  it('with no plan, pulls the upstream only when it is the branch turned away', () => {
-    expect(pullAnswering(BEHIND, null, TOOLBAR, null, 'feature', FEATURE)).toEqual({ remote: null });
-    expect(pullAnswering(BEHIND, null, TOOLBAR, null, 'feature', null)).toBeNull();
+  it('with no plan, offers none: nothing says where the push went', () => {
+    // A fork's branch following upstream and pushed to origin was pulled from upstream.
+    expect(pullAnswering(BEHIND, null, TOOLBAR, null, 'feature', FEATURE)).toBeNull();
+  });
+
+  it('offers none for a branch a hook turned away', () => {
+    const declined = 'refs/heads/feature -> refs/heads/feature [remote rejected] (pre-receive hook declined)';
+    expect(pullAnswering(declined, OWN, TOOLBAR, null, 'feature', FEATURE)).toBeNull();
   });
 
   it('pulls from the remote named for the branch checked out', () => {

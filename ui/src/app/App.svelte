@@ -2051,15 +2051,33 @@
     // the one record of what did not land.
     const settled = refused.length === 1;
     if ((choice === 'rebase' || choice === 'merge') && pull !== null) {
+      // A pull goes into whatever is checked out when it runs, and a checkout in the terminal
+      // while the question was open rebased that branch instead.
+      if (!inFront(at)) return;
+      if (headName !== head) {
+        const now = headName ?? 'a detached HEAD';
+        toasts.push('info', 'Nothing pulled', `${now} is checked out now, not ${head}. Check ${head} out to pull into it.`, at);
+        return;
+      }
       const pulled = await act({ kind: 'pull', remote: pull.remote, mode: choice }, at);
       // A pull that stopped on conflicts has not settled anything yet, and the notice is the
       // record of what still did not land.
       if (pulled && settled && inFront(at) && !merge.inProgress) toasts.dismiss(notice);
       return;
     }
-    if (choice === 'force' && plan !== null && (await act({ kind: 'forcePush', lease: plan.lease }, at)) && settled) {
+    if (choice !== 'force' || plan === null) return;
+    const { remote, branch } = plan.lease;
+    // `act` says the push ran, and one refused as stale ran too: only the branch landing where
+    // it was sent settles what the notice says did not.
+    if ((await act({ kind: 'forcePush', lease: plan.lease }, at)) && settled && inFront(at) && holdsBranch(refs.all, remote, branch)) {
       toasts.dismiss(notice);
     }
+  }
+
+  /** A remote branch by its short name, split at its remote's own name, which may hold a slash. */
+  function remoteBranchOf(name: string): RemoteBranch | null {
+    const kind = refs.groups.remote.find((r) => r.short === name)?.kind;
+    return kind?.kind === 'remote_branch' ? { remote: kind.remote, branch: name.slice(kind.remote.length + 1) } : null;
   }
 
   /** The remote branch `branch` follows, split at the remote's own name, which may hold a slash. */
@@ -2498,8 +2516,9 @@
   function unpushedTo(branch: string | null): string | null {
     const remote = remotes.list.find((r) => r.name === 'origin') ?? remotes.list[0];
     if (branch === null || remote === undefined) return null;
-    const there = refs.groups.remote.some((r) => r.short === `${remote.name}/${branch}`);
-    return there ? null : remote.name;
+    // As it is here, not by name: a refused push answered with a pull fetched the remote's
+    // branch of that name, and the request opened from it without this one's commits.
+    return holdsBranch(refs.all, remote.name, branch) ? null : remote.name;
   }
 
   /**
@@ -5035,15 +5054,19 @@
     const at = info?.path ?? null;
     // Read before the question: after it, another tab may be the one in front.
     const head = headName;
-    // The same pair of names in the opposite order, which is the whole of the gesture.
-    const sameBranch = withoutRemote(source) === withoutRemote(target);
+    const from = remoteBranchOf(source);
+    const onto = remoteBranchOf(target);
+    // The same branch in the opposite order, which is the whole of the gesture. A local
+    // branch's slashes are its own name: `wip/login` read as `login` and was pushed beside
+    // `origin/login`, and `fix/login` was not taken for the branch of `origin/fix/login`.
+    const sameBranch = (from?.branch ?? source) === (onto?.branch ?? target);
     // The branch dropped, to the remote dropped on. Sent as the toolbar's push, it pushed
     // whatever was checked out, to origin, whichever pill was dragged onto which.
-    if (sameBranch && !isRemoteRef(source) && isRemoteRef(target)) {
+    if (sameBranch && from === null && onto !== null) {
       await act(
         {
           kind: 'push',
-          remote: remoteOf(target),
+          remote: onto.remote,
           setUpstream: true,
           refspec: `refs/heads/${source}`,
           tags: false,
@@ -5054,9 +5077,10 @@
       );
       return;
     }
-    if (sameBranch && isRemoteRef(source) && !isRemoteRef(target)) {
+    // From the remote dragged, which the branch need not follow.
+    if (sameBranch && from !== null && onto === null) {
       if (target !== head && !(await act({ kind: 'checkout', rev: target }, at))) return;
-      await act({ kind: 'pull', remote: null, mode: 'ffOnly' }, at);
+      await act({ kind: 'pull', remote: from.remote, mode: 'ffOnly' }, at);
       return;
     }
 
