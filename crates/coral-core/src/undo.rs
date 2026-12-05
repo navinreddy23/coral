@@ -318,6 +318,46 @@ fn on_disk(name: &[u8]) -> std::ffi::OsString {
     String::from_utf8_lossy(name).into_owned().into()
 }
 
+// The two modes of a `diff-index --raw` line, ":<tree mode> <index mode> ...".
+fn raw_modes(meta: &[u8]) -> (&[u8], &[u8]) {
+    let mut parts = meta
+        .strip_prefix(b":")
+        .unwrap_or(meta)
+        .split(|b| *b == b' ');
+    (
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+    )
+}
+
+// The submodules in the index a tree puts a file in place of, at their path or a folder above
+// it, read from `diff-index --cached -z <tree>`, which gives the tree's mode first.
+fn covered_submodules(raw: &[u8]) -> Vec<&[u8]> {
+    let fields: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
+    let (pairs, _) = fields.as_chunks::<2>();
+    let files: Vec<&[u8]> = pairs
+        .iter()
+        .filter(|[meta, _]| matches!(raw_modes(meta).0, b"100644" | b"100755" | b"120000"))
+        .map(|[_, path]| *path)
+        .collect();
+    pairs
+        .iter()
+        .filter(|[meta, _]| {
+            let (tree, index) = raw_modes(meta);
+            index == b"160000" && tree != b"160000"
+        })
+        .map(|[_, path]| *path)
+        .filter(|path| {
+            files.iter().any(|file| {
+                path == file
+                    || path
+                        .strip_prefix(*file)
+                        .is_some_and(|rest| rest.starts_with(b"/"))
+            })
+        })
+        .collect()
+}
+
 // A pathspec that matches `path` and nothing else, whatever characters it holds.
 fn literal(path: &[u8]) -> std::ffi::OsString {
     let mut spec = std::ffi::OsString::from(":(literal)");
@@ -1241,7 +1281,68 @@ impl RepoLocation {
                     .to_owned(),
             });
         }
+        if let Some(path) = self.submodule_in_the_way(runner, target).await? {
+            return Err(CoralError::Refused {
+                label,
+                detail: format!(
+                    "this puts a file where the submodule {path} is, and it has work of its own                      that would go with it; commit or stash it there first"
+                ),
+            });
+        }
         Ok(files)
+    }
+
+    // A submodule the step puts a file in place of, at its path or a folder above it, holding
+    // anything its commits cannot bring back: git takes the folder and everything in it,
+    // whatever `submodule.<name>.ignore` keeps out of `status`. One only taken out of the index
+    // keeps its folder.
+    async fn submodule_in_the_way(
+        &self,
+        runner: &GitRunner,
+        target: &RefSnapshot,
+    ) -> Result<Option<String>, CoralError> {
+        let (Some(oid), Some(root)) = (target.head_oid.as_deref(), &self.workdir) else {
+            return Ok(None);
+        };
+        let out = runner
+            .output(GitCommand::read("diff-index", self.display_path()).args([
+                "diff-index",
+                "--cached",
+                "--no-renames",
+                "-z",
+                oid,
+                "--",
+            ]))
+            .await?;
+        for path in covered_submodules(&out.stdout) {
+            if self.holds_work(runner, &root.join(on_disk(path))).await? {
+                return Ok(Some(String::from_utf8_lossy(path).into_owned()));
+            }
+        }
+        Ok(None)
+    }
+
+    // Whether a submodule's folder holds anything its commits cannot bring back.
+    async fn holds_work(&self, runner: &GitRunner, folder: &Path) -> Result<bool, CoralError> {
+        let git = folder.join(".git");
+        // A repository kept in the folder, rather than in `.git/modules`, goes with it.
+        if git.is_dir() {
+            return Ok(true);
+        }
+        if !git.exists() {
+            return Ok(std::fs::read_dir(folder).is_ok_and(|mut inside| inside.next().is_some()));
+        }
+        let out = runner
+            .output(GitCommand::status("status", folder).args([
+                "status",
+                "--porcelain",
+                "-z",
+                "--ignored",
+                "--untracked-files=all",
+                "--ignore-submodules=none",
+            ]))
+            .await?;
+        Ok(!out.stdout.is_empty())
     }
 
     // Whether a file marked `--assume-unchanged` has been edited. `status` and `diff` take such
