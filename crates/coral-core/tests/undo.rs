@@ -2547,6 +2547,66 @@ async fn an_undo_that_switches_branches_under_a_stale_head_lock_changes_nothing(
     assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]), "main");
 }
 
+/// The same in a reftable repository, where HEAD is locked with every other ref by the
+/// table list's lock: the check for `HEAD.lock` saw nothing, and the undo wrote main's files
+/// and index under a HEAD left on feature.
+#[tokio::test]
+async fn an_undo_that_switches_branches_under_a_stale_reftable_lock_changes_nothing() {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    repo.git(["checkout", "-q", "-b", "feature"]);
+    let repo = repo
+        .write("a.txt", "feature\n")
+        .write("b.txt", "b\n")
+        .commit("feature");
+    repo.git(["checkout", "-q", "main"]);
+    repo.git(["refs", "migrate", "--ref-format=reftable"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "checkout feature",
+        &["checkout", "-q", "feature"],
+    )
+    .await;
+    let lock = repo.path().join(".git/reftable/tables.list.lock");
+    std::fs::write(&lock, "").unwrap();
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]), "feature");
+    assert_eq!(repo.git(["status", "--porcelain"]), "", "nothing changed");
+}
+
+/// Undoing a branch's deletion under a stale `config.lock` brought the branch back and said
+/// so, and what it followed, put back after the ref, stayed lost.
+#[tokio::test]
+async fn an_undo_that_brings_a_branch_back_under_a_stale_config_lock_changes_nothing() {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    repo.git(["branch", "feat"]);
+    repo.git(["config", "branch.feat.description", "my notes"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "delete feat",
+        &["branch", "-q", "-D", "feat"],
+    )
+    .await;
+    let lock = repo.path().join(".git/config.lock");
+    std::fs::write(&lock, "").unwrap();
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    assert_eq!(repo.git(["branch", "--list", "feat"]), "");
+    std::fs::remove_file(&lock).unwrap();
+    loc.undo_step(&runner, true)
+        .await
+        .expect("tried again, it applies");
+    assert_eq!(repo.git(["config", "branch.feat.description"]), "my notes");
+}
+
 /// Undoing `checkout -b foo` deleted foo, then could not check main out, which another
 /// working tree had: HEAD was left on a branch that no longer existed.
 #[tokio::test]

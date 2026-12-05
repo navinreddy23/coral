@@ -94,6 +94,25 @@ fn moved_since(now: &RefSnapshot, from: &RefSnapshot, target: &RefSnapshot) -> O
 }
 
 impl RepoLocation {
+    // git's word that something the step changes is being changed, or was by a git that
+    // stopped. HEAD's: `checkout` writes the other branch's files and only then fails on it,
+    // past where a step is put back. In a reftable repository the table list's lock is every
+    // ref's, HEAD's among them. The configuration's, for a step that deletes or brings back a
+    // branch: its settings go or come back after the ref has moved.
+    fn held_lock(&self, from: &RefSnapshot, target: &RefSnapshot) -> Option<std::path::PathBuf> {
+        let mut locks = vec![
+            self.git_path("HEAD.lock"),
+            self.common_dir.join("reftable").join("tables.list.lock"),
+        ];
+        let branch_comes_or_goes = from.diff(target).iter().any(|(name, now, then)| {
+            name.starts_with("refs/heads/") && (now.is_none() || then.is_none())
+        });
+        if branch_comes_or_goes {
+            locks.push(self.common_dir.join("config.lock"));
+        }
+        locks.into_iter().find(|lock| lock.exists())
+    }
+
     // The two sides of a step as they stand now, or why it cannot be taken from here.
     //
     // Checked here rather than left to `update-ref`, which refuses with its own message:
@@ -107,16 +126,13 @@ impl RepoLocation {
         label: &str,
         verb: &'static str,
     ) -> Result<(RefSnapshot, RefSnapshot), CoralError> {
-        // git's word that HEAD is being changed, or was by a git that stopped: `checkout` writes
-        // the other branch's files and only then fails on it, past where a step is put back.
-        let head_lock = self.git_path("HEAD.lock");
-        if head_lock.exists() {
+        if let Some(lock) = self.held_lock(from, target) {
             return Err(CoralError::Refused {
                 label: verb,
                 detail: format!(
-                    "another git is changing HEAD here, or one that stopped left {} behind; \
-                     delete it if no git is running",
-                    head_lock.display()
+                    "another git is at work here, or one that stopped left {} behind; delete it \
+                     if no git is running",
+                    lock.display()
                 ),
             });
         }

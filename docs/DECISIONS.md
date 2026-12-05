@@ -835,7 +835,10 @@ already where a step puts it is that much of the step done, not moved since: the
 undo could not delete on a lock after its checkout made every redo refuse. A branch brought
 back is in place only with its settings; made again by hand without them, it is refused as
 moved. A `HEAD.lock` refuses the step before anything moves: `checkout` writes the other
-branch's files and only then fails on it, and the refs went back over those files.
+branch's files and only then fails on it, and the refs went back over those files. So does a
+reftable repository's `tables.list.lock`, which is every ref's, and for a step that deletes or
+brings back a branch `config.lock`: the branch's settings follow the ref, and were lost while
+the undo said it was done.
 
 A step that puts a file where a submodule is checked out, at its path, a folder above it or
 inside it, is refused until the submodule is deinitialised; git takes the folder and
