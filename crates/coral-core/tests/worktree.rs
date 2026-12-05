@@ -49,8 +49,8 @@ fn two_commits() -> TestRepo {
 fn the_porcelain_listing_survives_a_path_with_spaces_in_it() {
     // Which is the whole reason for using it rather than the plain listing, where the fields
     // are separated by whitespace and a path like this splits into three.
-    let out = b"worktree /home/dev/my repo\nHEAD abc123\nbranch refs/heads/main\n\n\
-                worktree /tmp/wt\nHEAD def456\ndetached\n\n";
+    let out = b"worktree /home/dev/my repo\0HEAD abc123\0branch refs/heads/main\0\0\
+                worktree /tmp/wt\0HEAD def456\0detached\0\0";
     let list = parse_list(out);
     assert_eq!(list.len(), 2);
     assert_eq!(list[0].path, "/home/dev/my repo");
@@ -66,15 +66,8 @@ fn only_the_first_tree_listed_is_the_repositorys_own() {
     // apart by its path does not work: inside a submodule git reports the gitdir under
     // `.git/modules/…` rather than the checkout, so a path comparison found no match and the
     // submodule listed its own tree as a linked one, offering to remove it.
-    let out = b"worktree /repo/.git/modules/vendor/sub
-HEAD abc
-branch refs/heads/main
-
-                worktree /tmp/wt
-HEAD def
-detached
-
-";
+    let out = b"worktree /repo/.git/modules/vendor/sub\0HEAD abc\0branch refs/heads/main\0\0\
+                worktree /tmp/wt\0HEAD def\0detached\0\0";
     let list = parse_list(out);
     assert!(list[0].main, "the first listed is the repository's own");
     assert!(!list[1].main, "and everything after it is linked");
@@ -82,7 +75,7 @@ detached
 
 #[test]
 fn a_record_without_a_trailing_blank_line_is_still_read() {
-    let list = parse_list(b"worktree /a\nHEAD abc\nbranch refs/heads/main");
+    let list = parse_list(b"worktree /a\0HEAD abc\0branch refs/heads/main");
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].branch.as_deref(), Some("main"));
 }
@@ -230,4 +223,33 @@ fn an_empty_folder_is_somewhere_a_worktree_can_go() {
             .unwrap();
     });
     assert!(empty.join("a.txt").exists());
+}
+
+/// A newline is a name character to git and to unix. Listed a line at a time, a tree under
+/// `odd\nname` read as one at `odd`, which is not where it is: Undo's check for a branch
+/// checked out elsewhere, which compares with its own path, took the branch here for another's.
+#[cfg(unix)]
+#[test]
+fn a_working_tree_with_a_newline_in_its_path_is_listed_where_it_is() {
+    let repo = two_commits();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let at = under(&elsewhere, "odd\nname");
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.worktree_add(&runner, &at, "HEAD", Some("side"))
+            .await
+            .unwrap();
+
+        let list = loc.worktrees(&runner).await.unwrap();
+
+        assert_eq!(list.len(), 2, "{list:?}");
+        assert_eq!(std::path::Path::new(&list[1].path), at);
+        assert_eq!(list[1].branch.as_deref(), Some("side"));
+    });
+}
+
+#[test]
+fn a_path_that_ends_in_a_space_keeps_it() {
+    let list = parse_list(b"worktree /a \0HEAD abc\0branch refs/heads/main\0\0");
+    assert_eq!(list[0].path, "/a ");
 }
