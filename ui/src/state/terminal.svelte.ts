@@ -38,6 +38,8 @@ export class TerminalState {
   #shells = new Map<string, Opened>();
   /** Starts under way: a second asked for before the first answers is the same start. */
   #starting = new Map<string, Promise<Opened | null>>();
+  /** Repositories whose tab went while their shell was starting. */
+  #abandoned = new Set<string>();
 
   /**
    * Where it sits and how big it is, held with the window's other view choices rather than in
@@ -79,6 +81,7 @@ export class TerminalState {
 
   /** Starts a shell in `path`, or hands back the one already running there. */
   start(path: string, cols: number, rows: number): Promise<Opened | null> {
+    this.#abandoned.delete(path);
     const running = this.#shells.get(path);
     if (running) return Promise.resolve(running);
     let starting = this.#starting.get(path);
@@ -99,6 +102,10 @@ export class TerminalState {
         this.#views.current.terminalShell,
         this.#views.current.terminalLogin,
       );
+      if (this.#abandoned.delete(path)) {
+        await terminalClose(opened.id);
+        return null;
+      }
       this.#shells.set(path, opened);
       return opened;
     } catch (e) {
@@ -115,6 +122,12 @@ export class TerminalState {
    * invisible, unreachable, and hold a pseudo-terminal each.
    */
   async keepOnly(paths: Set<string>): Promise<void> {
+    // One still starting is ended as it comes: it came up after the tabs were read, and ran on
+    // with no pane and no tab to end it. A tab back in the meantime keeps it.
+    for (const p of this.#starting.keys()) {
+      if (paths.has(p)) this.#abandoned.delete(p);
+      else this.#abandoned.add(p);
+    }
     const gone = [...this.#shells.keys()].filter((p) => !paths.has(p));
     await Promise.all(gone.map((p) => this.stop(p)));
   }

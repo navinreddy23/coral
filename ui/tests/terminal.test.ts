@@ -166,6 +166,57 @@ describe('the terminal', () => {
     expect(sent('terminal_close')).toEqual([{ id: alpha?.id }]);
   });
 
+  // A tab closed while its shell was starting: the shell came up after the tabs were read,
+  // and ran on with no pane and no tab to end it.
+  describe('with a shell that answers late', () => {
+    let answer = () => {};
+    beforeEach(() => {
+      let next = 0;
+      invoke.mockImplementation(async (cmd: string) => {
+        if (cmd !== 'terminal_open') return undefined;
+        next += 1;
+        const id = next;
+        await new Promise<void>((resolve) => (answer = resolve));
+        return { id, shell: '/bin/zsh' };
+      });
+    });
+
+    it('ends a shell whose tab closed while it was starting', async () => {
+      const term = new TerminalState(new ViewsState());
+      const starting = term.start('/beta', 80, 24);
+      await term.keepOnly(new Set(['/alpha']));
+      answer();
+
+      expect(await starting).toBeNull();
+      expect(sent('terminal_close')).toEqual([{ id: 1 }]);
+      const again = term.start('/beta', 80, 24);
+      answer();
+      expect(await again).toEqual({ id: 2, shell: '/bin/zsh' });
+    });
+
+    it('keeps a shell whose tab came back while it was starting', async () => {
+      const term = new TerminalState(new ViewsState());
+      const starting = term.start('/beta', 80, 24);
+      await term.keepOnly(new Set(['/alpha']));
+      await term.keepOnly(new Set(['/alpha', '/beta']));
+      answer();
+
+      expect(await starting).toEqual({ id: 1, shell: '/bin/zsh' });
+      expect(sent('terminal_close')).toEqual([]);
+    });
+
+    it('keeps a shell a pane asks for again while it was starting', async () => {
+      const term = new TerminalState(new ViewsState());
+      void term.start('/beta', 80, 24);
+      await term.keepOnly(new Set(['/alpha']));
+      const shown = term.start('/beta', 80, 24);
+      answer();
+
+      expect(await shown).toEqual({ id: 1, shell: '/bin/zsh' });
+      expect(sent('terminal_close')).toEqual([]);
+    });
+  });
+
   it('reports a shell that could not be started rather than throwing', async () => {
     invoke.mockImplementation(async () => {
       throw new Error('could not start /usr/bin/fish: No such file or directory');
