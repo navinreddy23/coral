@@ -2609,6 +2609,39 @@ describe('the shell', () => {
       });
     }
 
+    it('reads where the remote pushes when the push is refused, not when the window opened', async () => {
+      // `git remote set-url --push` in the terminal since: the list read at open said the
+      // remote pushed where it fetched from, and a pull was offered from where it no longer did.
+      let pushUrls = ['/srv/origin.git'];
+      const { container } = await shell({
+        ...onFeature(),
+        ...pills(
+          ['refs/heads/feature', 'feature', null],
+          ['refs/remotes/origin/feature', 'origin/feature', 'origin'],
+        ),
+        remote_list: () => [{ name: 'origin', fetchUrl: '/srv/origin.git', pushUrls }],
+        force_plan: null,
+        unpushed_merges: false,
+        repo_action: {
+          what: 'push',
+          conflicted: true,
+          stopped: false,
+          message: 'refs/heads/feature -> refs/heads/feature [rejected] (fetch first)',
+        },
+      });
+      await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+      pushUrls = ['/srv/fork.git'];
+
+      await drag(container, 'feature', 'origin/feature');
+      await waitFor(() => expect(sent().map((a) => a.kind)).toEqual(['push']));
+      await new Promise((r) => setTimeout(r, 50));
+
+      const question = [...container.querySelectorAll('[role="dialog"]')].some((d) =>
+        d.textContent?.includes('The remote refused it'),
+      );
+      expect(question).toBe(false);
+    });
+
     it('pushes a branch with a slash dropped onto its own remote branch', async () => {
       const { container } = await shell(
         pills(

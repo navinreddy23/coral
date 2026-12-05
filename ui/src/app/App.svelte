@@ -2042,9 +2042,12 @@
     // A rebase replays a merge's incoming commits as new ones and asks its conflicts again, so
     // with a merge here the pull that keeps it leads. A failure reads as no merge, which is the
     // offer this made before it asked; a plan that cannot be read offers no force at all.
+    // Where each remote pushes is read again: one changed in a terminal since the window
+    // opened was answered with a pull from where the push no longer goes.
     const [merged, plan] = await Promise.all([
       from.kind === 'elsewhere' ? false : unpushedMerges(at).catch(() => false),
       forcePlan(at, action.remote, action.refspec).catch(() => null),
+      remotes.load(at),
     ]);
     if (!inFront(at)) return;
     // git pushes to every push URL a remote has, and a pull from the fetch URL answers none
