@@ -1414,3 +1414,54 @@ async fn a_remote_url_that_starts_with_a_dash_is_not_read_as_an_option() {
         "the URL ran as a command"
     );
 }
+
+/// A command in a file the app level includes, as a split dotfile setup keeps one, is the app
+/// level's: read alone, the file said nothing, the key test ran a bare `ssh`, and git ran the
+/// included command.
+#[test]
+fn a_command_in_a_file_the_app_level_includes_is_the_app_levels() {
+    let repo = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("ssh.inc"),
+        "[core]\n\tsshCommand = ssh -o ServerAliveInterval=30\n",
+    )
+    .unwrap();
+    let app = dir.path().join("app.gitconfig");
+    std::fs::write(&app, "[include]\n\tpath = ssh.inc\n").unwrap();
+    let at = AppConfig(Some(&app));
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let scopes = loc.ssh_scopes(&runner, at).await.unwrap();
+        assert_eq!(
+            scopes.global.command.as_deref(),
+            Some("ssh -o ServerAliveInterval=30")
+        );
+    });
+}
+
+/// The same for the repository's own file, which was read as setting nothing and labelled as
+/// what every repository uses.
+#[test]
+fn a_command_in_a_file_the_repository_includes_is_the_repositorys() {
+    let repo = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let included = dir.path().join("ssh.inc");
+    std::fs::write(&included, "[core]\n\tsshCommand = work-ssh\n").unwrap();
+    repo.git(["config", "include.path", included.to_str().unwrap()]);
+    let app = dir.path().join("app.gitconfig");
+    std::fs::write(&app, "").unwrap();
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let scopes = loc
+            .ssh_scopes(&runner, AppConfig(Some(&app)))
+            .await
+            .unwrap();
+        assert_eq!(
+            scopes.local.signs_in,
+            SignsIn::Command {
+                command: "work-ssh".to_owned()
+            }
+        );
+    });
+}

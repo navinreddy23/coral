@@ -436,12 +436,17 @@ the app level, where the agent is said by saying nothing, a
 plain `ssh` written there by hand is kept when the agent is saved, and a key field cleared
 unpins the key rather than keeping the pin the form read.
 
-Each level is read as its own file, without the files it includes. Read with them, git also
-weighs an `includeIf` against the repository open, and the app level showed that one
-repository's command, or credential helper, as every repository's: a save wrote it there for
-all of them. The cost is that a command kept in an included file reads as nothing set at its
-level. A set replaces every value of the key at its level, since git turns away a plain set
-over a key given twice and kept reading the old ones.
+Each level is read with the files it includes, as git reads it: without them, signing turned
+on in an included file read as off, and a save of the app level wrote `false` after the
+include, which won. The app level is read from a directory that is no repository, the system's
+temporary one, with git kept from looking above it: git weighs an `includeIf "gitdir:..."`
+against the directory it runs in, and read in the repository open, the app level showed that one
+repository's command, or credential helper, as every repository's, and a save wrote it there
+for all of them. From nowhere, a `gitdir:` or `onbranch:` include applies to no repository,
+which is what the level is. A set replaces every value of the key at its level, since git turns
+away a plain set over a key given twice and kept reading the old ones. A value set in an
+included file still wins over one a save writes into the level's own file, when the include
+comes after it.
 
 ## A forced push stands on what was read
 

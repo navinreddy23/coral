@@ -534,3 +534,32 @@ fn a_generated_key_signs_a_commit() {
         key.id
     );
 }
+
+/// Signing turned on in a file the app level includes is on. Read without its includes it was
+/// off, and saving the app level for any reason wrote `false` after the include, which won.
+#[test]
+fn signing_turned_on_in_an_included_file_is_read_on_and_left_on() {
+    let (repo, home) = hermetic();
+    let app_path = home.path().join("gitconfig");
+    std::fs::write(
+        home.path().join("signing.inc"),
+        "[commit]\n\tgpgsign = true\n",
+    )
+    .unwrap();
+    std::fs::write(&app_path, "[include]\n\tpath = signing.inc\n").unwrap();
+    let app = AppConfig(Some(&app_path));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let runner = GitRunner::discover().await.unwrap();
+        let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+
+        let read = loc.signing_scopes(&runner, app).await.unwrap();
+        assert!(read.global.sign_commits, "{:?}", read.global);
+        loc.set_signing_global(&runner, app, &read.global)
+            .await
+            .unwrap();
+
+        let after = loc.signing_scopes(&runner, app).await.unwrap();
+        assert!(after.effective.sign_commits, "{:?}", after.effective);
+    });
+}

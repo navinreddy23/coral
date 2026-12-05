@@ -77,9 +77,26 @@ pub(crate) async fn get_in(
     scope: Scope<'_>,
     key: &str,
 ) -> Result<Option<String>, CoralError> {
+    // The app level is every repository's, so it is read where there is none: git weighs an
+    // `includeIf "gitdir:..."` against the directory it runs in, and in the repository open it
+    // took that one repository's settings for everyone's, which a save then wrote for all.
+    let nowhere = std::env::temp_dir();
+    let (dir, ceiling) = match scope {
+        Scope::App(_) => (nowhere.as_path(), nowhere.parent()),
+        _ => (dir, None),
+    };
     let mut cmd = GitCommand::read("config", dir)
         .arg("config")
         .args(scope.flags());
+    // A level read alone skips the files it includes unless asked, and git reads them: signing
+    // turned on in an included file read as off, and a save wrote `false` after the include.
+    // <https://git-scm.com/docs/git-config#Documentation/git-config.txt---no-includes>
+    if !matches!(scope, Scope::Effective(_)) {
+        cmd = cmd.arg("--includes");
+    }
+    if let Some(above) = ceiling {
+        cmd = cmd.env("GIT_CEILING_DIRECTORIES", above.display().to_string());
+    }
     for (name, value) in scope.env().into_iter().flatten() {
         cmd = cmd.env(name, value);
     }
