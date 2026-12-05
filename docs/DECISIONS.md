@@ -846,8 +846,13 @@ which a branch deleted after its checkout stayed behind on, with the step read a
 index's for a step that moves HEAD, where a rename taken back had made its branch again, reflog
 lost, before the checkout failed on it; and for a step that deletes or brings back a branch
 `config.lock`: the branch's settings follow the ref, and were lost while the undo said it was
-done. The command line journals a pull, a patch applied and a rewrite as the window does:
-`coral undo` after a pull took back the tag made before it.
+done. HEAD already where the step puts it is in place too: a rebase that stopped and was
+aborted in a terminal left HEAD where the step found it, and every undo after said HEAD had
+moved since. An operation that stops on its branch, as `git am` does, and is aborted there
+comes to nothing in the journal, as a rebase's abort does: undoing the abort brought the first
+patch's commit back with no `git am` under way. The command line journals a pull, a patch
+applied and a rewrite as the window does: `coral undo` after a pull took back the tag made
+before it.
 
 Undoing a step onto a branch with no commit yet keeps a first commit's change staged, as any
 commit undone does, but takes away what a pull into a new repository or a checkout from an

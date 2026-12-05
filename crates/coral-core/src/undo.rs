@@ -245,9 +245,15 @@ fn under_way(state: OpState) -> Option<&'static str> {
 // the branch an undo left when deleting it failed on a lock after its checkout made the redo
 // refuse for good. HEAD's own branch moved by hand is still caught, by `head_moved`. A branch
 // brought back is in place with its settings: made again by hand without them, the undo said
-// it was done and what it followed stayed lost.
+// it was done and what it followed stayed lost. So is HEAD, back where the step found it: a
+// rebase that stopped and was aborted in a terminal had every undo after it say HEAD had moved
+// since, and the steps under it out of reach.
 fn already_in_place(now: &RefSnapshot, from: &RefSnapshot, target: &RefSnapshot) -> RefSnapshot {
     let mut from = from.clone();
+    if (&now.head_branch, &now.head_oid) == (&target.head_branch, &target.head_oid) {
+        from.head_branch.clone_from(&target.head_branch);
+        from.head_oid.clone_from(&target.head_oid);
+    }
     for (name, _, then) in from.diff(target) {
         let as_it_was =
             then.is_none() || now.branch_settings.get(&name) == target.branch_settings.get(&name);
@@ -653,6 +659,10 @@ impl Journal {
     // stop is neither undone nor in the way. `None` when the whole came to nothing, as an
     // abort does.
     fn finishing(&mut self, entry: JournalEntry) -> Option<JournalEntry> {
+        if self.aborts(&entry) {
+            self.entries.pop();
+            return None;
+        }
         let Some(branch) = entry.after.head_branch.clone() else {
             return Some(entry);
         };
@@ -691,6 +701,18 @@ impl Journal {
             after,
             restore: opened.restore,
             ..entry
+        })
+    }
+
+    // An operation that stopped on its branch, as `git am` does, and was aborted there: the
+    // abort took back exactly what the stop had moved, and undoing it brought the first patch's
+    // commit back with no `git am` under way. The two come to nothing.
+    fn aborts(&self, entry: &JournalEntry) -> bool {
+        self.entries.last().is_some_and(|open| {
+            open.left_open
+                && !entry.left_open
+                && open.leads_to(&entry.before)
+                && entry.leads_to(&open.before)
         })
     }
 

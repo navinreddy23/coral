@@ -2683,6 +2683,83 @@ async fn an_undo_that_brings_a_branch_back_under_a_stale_config_lock_changes_not
     assert_eq!(repo.git(["config", "branch.feat.description"]), "my notes");
 }
 
+/// A rebase that stopped and was then aborted in a terminal left HEAD where it was before the
+/// step: every undo after said HEAD had moved since, and the steps under it were out of reach.
+#[tokio::test]
+async fn a_rebase_aborted_in_a_terminal_leaves_the_steps_under_it_undoable() {
+    let repo = TestRepo::new().write("f", "1\n").commit("base");
+    repo.git(["checkout", "-q", "-b", "topic"]);
+    let repo = repo.write("f", "topic\n").commit("topic");
+    repo.git(["checkout", "-q", "main"]);
+    let repo = repo.write("f", "main\n").commit("main");
+    repo.git(["checkout", "-q", "topic"]);
+    let (runner, loc) = open(&repo).await;
+    step(&repo, &loc, &runner, "create tag early", &["tag", "early"]).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    let stopped = repo.command(["rebase", "main"]).output().unwrap();
+    assert!(
+        !stopped.status.success(),
+        "the rebase stops on its conflict"
+    );
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("rebase onto main", before, after, Restore::Worktree)
+        .unwrap();
+    repo.git(["rebase", "--abort"]);
+
+    loc.undo_step(&runner, true).await.unwrap();
+    let said = loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(said, "undid create tag early");
+    assert_eq!(repo.git(["tag", "--list", "early"]), "");
+    assert_eq!(repo.git(["status", "--porcelain"]), "");
+}
+
+/// `git am` stops on its branch rather than off it, so its abort was an entry of its own over
+/// the stop, and undoing it brought the first patch's commit back with no `git am` under way.
+#[tokio::test]
+async fn a_patch_series_that_stopped_and_was_aborted_comes_to_nothing() {
+    let repo = TestRepo::new().write("f", "1\n").commit("base");
+    let repo = repo.write("g", "g\n").commit("adds g");
+    let repo = repo.write("f", "2\n").commit("changes f");
+    let patches = tempfile::tempdir().unwrap();
+    repo.git([
+        "format-patch",
+        "-q",
+        "-2",
+        "-o",
+        patches.path().to_str().unwrap(),
+    ]);
+    repo.git(["reset", "-q", "--hard", "HEAD~2"]);
+    let repo = repo.write("f", "x\n").commit("local");
+    let (runner, loc) = open(&repo).await;
+    step(&repo, &loc, &runner, "create tag early", &["tag", "early"]).await;
+    let mut files: Vec<_> = std::fs::read_dir(patches.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    files.sort();
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    let mut am = repo.command(["am", "-q"]);
+    am.args(&files);
+    assert!(
+        !am.output().unwrap().status.success(),
+        "the second patch stops"
+    );
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("apply 2 patches", before, after, Restore::Worktree)
+        .unwrap();
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["am", "--abort"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("abort", before, after, Restore::Worktree)
+        .unwrap();
+
+    let said = loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(said, "undid create tag early");
+    assert_eq!(repo.git(["log", "-1", "--format=%s"]), "local");
+}
+
 /// Undoing `checkout -b foo` under a stale `packed-refs.lock`, or foo's own lock: HEAD and
 /// the files went back to main, then foo could not be deleted, and the step read as undone
 /// with foo left standing for good.
