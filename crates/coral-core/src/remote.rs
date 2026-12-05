@@ -673,6 +673,9 @@ impl RepoLocation {
             (None, None) if opts.set_upstream => self.first_push_target(runner).await?,
             _ => None,
         };
+        // What follows is named by the user, and one spelled like an option was read as one:
+        // `coral push origin -- --force` replaced a teammate's commit with no lease.
+        cmd = cmd.arg("--end-of-options");
         if let Some(remote) = opts
             .remote
             .as_deref()
@@ -701,7 +704,7 @@ impl RepoLocation {
         refspec: Option<&str>,
     ) -> Result<Vec<PushResult>, CoralError> {
         let cmd = GitCommand::network("push", self.display_path())
-            .args(["push", "--dry-run", "--porcelain"])
+            .args(["push", "--dry-run", "--porcelain", "--end-of-options"])
             .args(remote)
             .args(refspec);
         self.send_push(runner, cmd, |_| {}).await

@@ -317,6 +317,7 @@ impl RepoLocation {
                 "--force-with-lease={local}:{}",
                 lease.expect.as_deref().unwrap_or_default()
             ))
+            .arg("--end-of-options")
             .arg(&lease.remote)
             .arg(format!("{source}:{local}"));
         let results = self.send_push(runner, cmd, on_progress).await?;

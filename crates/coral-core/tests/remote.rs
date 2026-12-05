@@ -1181,6 +1181,34 @@ async fn a_shallow_clone_with_two_remotes_gets_deeper_when_none_is_named() {
     assert!(!loc.info(&runner).await.unwrap().shallow);
 }
 
+/// A remote or refspec named on the command line after `--` reached git as an option:
+/// `coral push origin -- --force` replaced a teammate's commit with no lease, past the refusal
+/// of a `+`, and `-- --mirror` deleted their branches.
+#[tokio::test]
+async fn a_refspec_spelled_like_an_option_is_not_read_as_one() {
+    let (repo, _home, origin) = with_origin();
+    let (runner, loc) = open(&repo).await;
+    repo.git(["commit", "--amend", "--quiet", "-m", "rewritten here"]);
+    let there = repo.git(["--git-dir", origin.to_str().unwrap(), "rev-parse", "main"]);
+
+    for refspec in ["--force", "--mirror"] {
+        let (_, sink) = collector();
+        let _ = loc
+            .push(
+                &runner,
+                &PushOpts {
+                    remote: Some("origin".into()),
+                    refspec: Some(refspec.to_owned()),
+                    ..PushOpts::default()
+                },
+                sink,
+            )
+            .await;
+        let after = repo.git(["--git-dir", origin.to_str().unwrap(), "rev-parse", "main"]);
+        assert_eq!(after, there, "{refspec}");
+    }
+}
+
 /// A bare lease stands on wherever the remote-tracking ref is when the push runs, and a `+` in
 /// `remote.<name>.push` lifts it: a teammate's commit nobody here had fetched was forced away.
 #[tokio::test]

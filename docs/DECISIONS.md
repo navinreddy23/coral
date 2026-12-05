@@ -586,14 +586,18 @@ remote, `remote.<name>.receivepack`, `core.sshCommand`, a remote helper, is not 
 says how to get to the place the URLs name, and a setting changed in the seconds the question
 is open, to reach another repository through it, is the user's own doing in a way a fetch on
 the timer is not. A branch following two upstreams has none planned: git's own push refuses
-it, "multiple upstream branches", while `@{push}` still names the first. Nor has a repository
+it, "multiple upstream branches", while `@{push}` still names the first. An empty
+`branch.<name>.merge` counts as one of the two, as git counts it: left out, the window forced
+where git's own push refused. Nor has a repository
 with a remote defined by a file of its own in `.git/remotes` or `.git/branches`, which git
 reads where the configuration names no URL and which no `config` lists: a fork there, filing
 into `origin/*`, went unseen beside origin. The CLI has
 no refusal line either, and a remote and branch named on its command line went unchecked, so
 `coral push origin feature --force-with-lease` replaced a teammate's `feature` where git's
 push of it went to `alice/feature`. It asks git itself, with `git push --dry-run`, where the
-push would send the branch, and forces only when that is its own name. The window does not:
+push would send the branch, and forces only when that is its own name. What the user names
+goes after `--end-of-options`: `coral push origin -- --force` reached git as `--force` and
+replaced a teammate's commit with no lease at all. The window does not:
 the dry run is another connection, and another credential prompt, for an answer its refusal
 line already gave.
 
