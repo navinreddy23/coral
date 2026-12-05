@@ -815,7 +815,9 @@ everything in it. Checked out is the test, not what the submodule's own `status`
 leaves out an edit marked `--assume-unchanged`, an ignored file in a submodule of its own and
 a repository cloned inside it, commits and stash with it. `git submodule deinit` refuses over
 local changes itself and keeps the commits in `.git/modules`. A submodule the step only takes
-out of the index keeps its folder. Every checkout, `read-tree` and reset an undo runs is
+out of the index keeps its folder. A file or link standing where the index has a submodule is
+no file git tracks, and `read-tree` writes a gitlink's path over without a look, so it refuses
+the step too. Every checkout, `read-tree` and reset an undo runs is
 given `submodule.recurse=false`: with it set, git forces each submodule's files to the
 recorded commit over its edits.
 

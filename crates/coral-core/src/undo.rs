@@ -1339,13 +1339,7 @@ impl RepoLocation {
         label: &'static str,
     ) -> Result<(), CoralError> {
         match self.submodule_in_the_way(runner, target).await? {
-            Some(path) => Err(CoralError::Refused {
-                label,
-                detail: format!(
-                    "this puts a file where the submodule {path} is checked out, and its folder \
-                     would go with everything in it; run git submodule deinit {path} first"
-                ),
-            }),
+            Some(detail) => Err(CoralError::Refused { label, detail }),
             None => Ok(()),
         }
     }
@@ -1354,7 +1348,8 @@ impl RepoLocation {
     // inside it: git takes the folder and everything in it. Checked out is enough, not what
     // its status shows, which leaves out an edit marked `--assume-unchanged`, an ignored file
     // in a submodule of its own and a repository cloned inside it, commits and all. One only
-    // taken out of the index keeps its folder.
+    // taken out of the index keeps its folder. A file standing where its folder was is no file
+    // git tracks, and `read-tree` writes a gitlink's path over without a look.
     async fn submodule_in_the_way(
         &self,
         runner: &GitRunner,
@@ -1375,11 +1370,26 @@ impl RepoLocation {
             .await?;
         Ok(covered_submodules(&out.stdout)
             .into_iter()
-            .find(|path| {
-                std::fs::read_dir(root.join(on_disk(path)))
+            .find_map(|path| {
+                let at = root.join(on_disk(path));
+                let path = String::from_utf8_lossy(path);
+                match std::fs::symlink_metadata(&at) {
+                Ok(meta) if meta.is_dir() => std::fs::read_dir(&at)
                     .is_ok_and(|mut inside| inside.next().is_some())
-            })
-            .map(|path| String::from_utf8_lossy(path).into_owned()))
+                    .then(|| {
+                        format!(
+                            "this puts a file where the submodule {path} is checked out, and its \
+                             folder would go with everything in it; run git submodule deinit \
+                             {path} first"
+                        )
+                    }),
+                Ok(_) => Some(format!(
+                    "{path} stands where the index has a submodule, and this puts the commit's \
+                     file over it; move it or commit it first"
+                )),
+                Err(_) => None,
+            }
+            }))
     }
 
     // Whether a file marked `--assume-unchanged` has been edited. `status` and `diff` take such

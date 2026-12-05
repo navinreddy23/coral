@@ -3430,6 +3430,29 @@ async fn a_submodule_with_work_of_its_own_where_the_undo_puts_a_file_refuses() {
     assert!(repo.path().join("lib/notes.txt").is_file());
 }
 
+/// A file where the index has a submodule, put there in place of its emptied folder, is no
+/// file git tracks: `read-tree` lets a gitlink's path be written over, and the undo put the
+/// commit's copy where the only copy of the user's had been.
+#[tokio::test]
+async fn a_file_standing_where_the_index_has_a_submodule_refuses_the_undo() {
+    let (repo, _module, runner, loc) = merged_into_a_submodule(Some("lib"), "lib", MODULE).await;
+    repo.git(["submodule", "deinit", "-q", "-f", "lib"]);
+    std::fs::remove_dir(repo.path().join("lib")).unwrap();
+    std::fs::write(repo.path().join("lib"), "precious work\n").unwrap();
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert!(
+        matches!(&refused, coral_core::CoralError::Refused { detail, .. }
+            if detail.contains("lib")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("lib")).unwrap(),
+        "precious work\n"
+    );
+}
+
 /// The same where the file goes back at a folder above it.
 #[tokio::test]
 async fn a_submodule_with_work_of_its_own_under_where_the_undo_puts_a_file_refuses() {
