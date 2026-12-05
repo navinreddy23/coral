@@ -1429,14 +1429,17 @@
     const place = list !== null && row !== null ? placeOf(list, row) : -1;
     const next = list !== null && row !== null ? stayOn(list, row, paths) : null;
     await worktree.stage(paths, stage);
-    if (list !== null && place >= 0) {
+    // A question or a sheet that came while the staging ran has the focus: landing put it on a
+    // file behind the scrim, where the arrows walked the list unseen and an Enter on the row
+    // answered the question.
+    if (list !== null && place >= 0 && topModal() === undefined) {
       await tick();
       if (next !== null && landOn(list, next) !== null) return;
       if (land(list, place) !== null) return;
     }
     if (!inFront(repo)) return;
     await reloadDiff(repo);
-    if (place < 0) return;
+    if (place < 0 || topModal() !== undefined) return;
     await tick();
     openRow()?.focus();
   }

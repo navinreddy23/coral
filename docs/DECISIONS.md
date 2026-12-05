@@ -1039,7 +1039,11 @@ focus, on the answer Enter gives, so the next space pressed that button and the 
 answered it, and a pull ran that nobody had read the question for. A question asked when an
 operation ends starts with the focus on itself rather than on a button, so a space presses
 nothing, and takes no Enter or Space until it has been up for half a second with no key
-pressed; each key pressed meanwhile starts the half second again, whatever takes it: a Tab the
+pressed; each key pressed meanwhile starts the half second again, whatever takes it and
+wherever it was typed: a list behind the question keeps its arrows to itself, so they were
+never counted, and an Enter on the file row a staging had put the focus on as it landed
+answered Pull and rebase. Such an Enter is no answer, and a staging that lands under a dialog
+moves the focus nowhere. A Tab the
 dialog's trap went round on was never counted, and Shift+Tab then a space a moment later
 forced the branch from the refusal's last button. Escape still puts it away,
 since cancelling loses nothing. Counted from the last key before it came instead, the hold

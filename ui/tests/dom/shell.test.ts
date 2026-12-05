@@ -1832,6 +1832,70 @@ describe('the shell', () => {
     const labels = (dialog: HTMLElement) =>
       [...dialog.querySelectorAll('button')].map((b) => b.textContent?.trim()).filter((l) => l !== 'Cancel');
 
+    it('keeps the focus in the question when a file staged under it lands', async () => {
+      // S pressed on a file while the push ran: the staging landed after the question came and
+      // put the focus on the next file behind the scrim, where the arrows walked the list
+      // unseen and an Enter answered Pull and rebase.
+      const entry = (path: string, staged: boolean) => ({
+        path,
+        origPath: null,
+        index: staged ? 'modified' : 'unmodified',
+        worktree: staged ? 'unmodified' : 'modified',
+        conflict: null,
+        score: null,
+        submodule: false,
+        modeChanged: false,
+      });
+      let entries = ['a.txt', 'b.txt', 'c.txt'].map((path) => entry(path, false));
+      const { container } = await shell({
+        ...refusedThenForced({ kind: 'unproven' }),
+        repo_status: () => ({ entries, conflicted: [] }),
+        stage_paths: (args: { paths: string[]; stage: boolean }) =>
+          new Promise((resolve) =>
+            setTimeout(() => {
+              entries = entries.map((e) => (args.paths.includes(e.path) ? entry(e.path, args.stage) : e));
+              resolve({ entries, conflicted: [] });
+            }, 150),
+          ),
+        worktree_diff: (args: { file: string }) => ({
+          path: args.file, oldPath: null, change: 'modified', binary: false, added: 1, removed: 0, tooLarge: false, hunks: [],
+        }),
+        repo_action: (args: { action: { kind: string } }) =>
+          args.action.kind === 'push'
+            ? new Promise((resolve) =>
+                setTimeout(() => resolve({ what: 'push', conflicted: true, stopped: false, message: BEHIND }), 30),
+              )
+            : { what: args.action.kind, conflicted: false, stopped: false, message: '' },
+      });
+      await waitFor(() => {
+        if (!container.querySelector('button.row.wip')) throw new Error('no working copy row yet');
+      });
+      await fireEvent.click(container.querySelector('button.row.wip') as HTMLButtonElement);
+      const file = await waitFor(() => {
+        const found = container.querySelector<HTMLButtonElement>('[data-panel="files"] [data-path="a.txt"]');
+        if (!found) throw new Error('no file yet');
+        return found;
+      });
+      await fireEvent.click(file);
+      const push = [...container.querySelectorAll('.actions button')].find(
+        (b) => b.textContent?.trim() === 'Push',
+      ) as HTMLButtonElement;
+      await fireEvent.click(push);
+      file.focus();
+      await fireEvent.keyDown(file, { key: 's' });
+      const dialog = await waitFor(() => {
+        const found = container.querySelector<HTMLElement>('[role="dialog"]');
+        if (!found?.textContent?.includes('The remote refused it')) throw new Error('no question');
+        return found;
+      });
+
+      await waitFor(() => expect(entries[0]?.index).toBe('modified'));
+      await new Promise((r) => setTimeout(r, 100));
+
+      expect(dialog.isConnected).toBe(true);
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    });
+
     it('leads with forcing a branch rebased after pushing, and Enter forces nothing', async () => {
       const { container } = await shell(refusedThenForced({ kind: 'ownOnly', commits: 2 }));
       const dialog = await refusal(container);

@@ -127,6 +127,41 @@ describe('a question that arrives on its own', () => {
     restore();
   });
 
+  it('counts a key something behind it took as a key still coming', async () => {
+    // A file row behind the scrim, given the focus when a staging landed, takes the arrows and
+    // keeps them from the window: the hold ran out under keys still coming, and the Enter
+    // after them answered Pull and rebase.
+    const { at, restore } = clock();
+    const { answers } = ask({ asksText: false, choices: pulls, arrived: true });
+    const row = document.createElement('button');
+    row.addEventListener('keydown', (event) => event.stopPropagation());
+    document.body.append(row);
+    for (let step = 0; step < 4; step += 1) {
+      at.now += 300;
+      await fireEvent.keyDown(row, { key: 'ArrowDown' });
+    }
+    at.now += 100;
+    await fireEvent.keyDown(document.body, { key: 'Enter' });
+    expect(answers).toEqual([]);
+    row.remove();
+    restore();
+  });
+
+  it('takes no Enter typed on something behind it', async () => {
+    // The row's own, not the question's primary from wherever the focus had gone.
+    const { at, restore } = clock();
+    const { answers } = ask({ asksText: false, choices: pulls, arrived: true });
+    const row = document.createElement('button');
+    document.body.append(row);
+    at.now += 2000;
+    await fireEvent.keyDown(row, { key: 'Enter' });
+    expect(answers).toEqual([]);
+    await fireEvent.keyDown(document.body, { key: 'Enter' });
+    expect(answers).toEqual([{ choice: 'pull', text: '' }]);
+    row.remove();
+    restore();
+  });
+
   it('asking for a name, starts on itself rather than in its field', () => {
     // In its field, the keys still coming for the terminal typed themselves into the name.
     const { container } = ask({ arrived: true, initial: 'fix/42-crash' });

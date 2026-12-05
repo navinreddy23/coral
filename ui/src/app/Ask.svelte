@@ -114,10 +114,23 @@
     return lastKey !== null;
   }
 
+  // Every key is one still coming, whatever takes it, so each is counted on its way down, ahead
+  // of anything that could: a Tab the trap went round on put the focus on Force push, and a
+  // space a moment later pressed it; a file row behind the scrim, given the focus when a
+  // staging landed, kept the arrows from the window, and the hold ran out under keys still
+  // coming.
+  let typing = false;
+  function counted() {
+    typing = stillTyping();
+  }
+
+  // Something behind the scrim with the focus, given it by work that landed under the
+  // question: an Enter there is its own, and from a file row it answered Pull and rebase.
+  function behind(target: Element | null): boolean {
+    return target !== null && target !== document.body && !(panel?.contains(target) ?? false);
+  }
+
   function key(event: KeyboardEvent) {
-    // Every key is one still coming, whatever takes it: a Tab the trap went round on, never
-    // counted, put the focus on Force push, and a space a moment later pressed it.
-    const typing = stillTyping();
     // Not a key something ahead of it took, as a menu takes Escape and the palette the Enter
     // that ran a command asking this; nor one on a menu's row, or for a dialog over this one.
     // Each answered the question unseen, or ran its primary from a menu left open over it.
@@ -138,7 +151,12 @@
     }
     // In a box, Enter is a newline and Ctrl+Enter is the answer — the same pair the commit
     // panel uses, and the only arrangement in which a body can be typed at all.
-    else if (event.key === 'Enter' && primary && (!boxed || event.ctrlKey || event.metaKey)) {
+    else if (
+      event.key === 'Enter' &&
+      primary &&
+      !behind(target) &&
+      (!boxed || event.ctrlKey || event.metaKey)
+    ) {
       // A button of the question's own with the focus answers for itself: Tab to Cancel and
       // Enter is Cancel. Answered here, it was the primary from wherever the focus had gone.
       if (event.target instanceof HTMLButtonElement && panel?.contains(event.target)) return;
@@ -150,7 +168,7 @@
   handBackFocus();
 </script>
 
-<svelte:window onkeydown={key} />
+<svelte:window onkeydowncapture={counted} onkeydown={key} />
 
 <div class="scrim" role="presentation" onclick={() => answer(null)}>
   <!--
