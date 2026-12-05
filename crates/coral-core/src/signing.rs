@@ -183,19 +183,25 @@ impl RepoLocation {
         app: AppConfig<'_>,
         config: &SigningConfig,
     ) -> Result<(), CoralError> {
-        let program_key = format!("gpg.{}.program", config.format.config_value());
-        self.config_save(
-            runner,
-            Scope::App(app),
-            &[
-                ("gpg.format", Some(config.format.config_value())),
-                (&program_key, some_unless_empty(&config.program)),
-                ("user.signingkey", some_unless_empty(&config.key)),
-                ("commit.gpgsign", Some(bool_str(config.sign_commits))),
-                ("tag.gpgSign", Some(bool_str(config.sign_tags))),
-            ],
-        )
-        .await
+        self.save_signing(runner, Scope::App(app), &app_entries(config), None)
+            .await
+    }
+
+    /// Saves a form of the app-level settings: only what `edited` changes from `read`, what
+    /// the form was filled from. A setting changed elsewhere since is left as it now is.
+    ///
+    /// # Errors
+    /// Propagates git failures.
+    pub async fn edit_signing_global(
+        &self,
+        runner: &GitRunner,
+        app: AppConfig<'_>,
+        read: &SigningConfig,
+        edited: &SigningConfig,
+    ) -> Result<(), CoralError> {
+        let read = app_entries(read);
+        self.save_signing(runner, Scope::App(app), &app_entries(edited), Some(&read))
+            .await
     }
 
     /// Sets what this repository overrides. A `None` field clears the override.
@@ -211,28 +217,66 @@ impl RepoLocation {
         overrides: &SigningOverrides,
         format: SigningFormat,
     ) -> Result<(), CoralError> {
-        let program_key = format!("gpg.{}.program", format.config_value());
-        self.config_save(
-            runner,
-            Scope::Repository,
-            &[
-                (
-                    "gpg.format",
-                    overrides.format.map(SigningFormat::config_value),
-                ),
-                (
-                    &program_key,
-                    overrides.program.as_deref().and_then(some_unless_empty),
-                ),
-                (
-                    "user.signingkey",
-                    overrides.key.as_deref().and_then(some_unless_empty),
-                ),
-                ("commit.gpgsign", overrides.sign_commits.map(bool_str)),
-                ("tag.gpgSign", overrides.sign_tags.map(bool_str)),
-            ],
-        )
-        .await
+        let entries = local_entries(overrides, format);
+        self.save_signing(runner, Scope::Repository, &entries, None)
+            .await
+    }
+
+    /// Refuses, writing nothing, what [`Self::set_signing_local`] would refuse.
+    ///
+    /// # Errors
+    /// [`CoralError::Refused`] as the save would be; otherwise git failures.
+    pub async fn signing_local_writable(
+        &self,
+        runner: &GitRunner,
+        overrides: &SigningOverrides,
+        format: SigningFormat,
+    ) -> Result<(), CoralError> {
+        let entries = local_entries(overrides, format);
+        let entries: Vec<(&str, Option<&str>)> = entries
+            .iter()
+            .map(|(key, value)| (key.as_str(), *value))
+            .collect();
+        self.config_changes(runner, Scope::Repository, &entries)
+            .await
+            .map(|_| ())
+    }
+
+    /// Saves a form of this repository's overrides, as [`Self::edit_signing_global`] does.
+    ///
+    /// # Errors
+    /// Propagates git failures.
+    pub async fn edit_signing_local(
+        &self,
+        runner: &GitRunner,
+        read: &SigningOverrides,
+        edited: &SigningOverrides,
+        format: SigningFormat,
+    ) -> Result<(), CoralError> {
+        let read = local_entries(read, read.format.unwrap_or(format));
+        let entries = local_entries(edited, format);
+        self.save_signing(runner, Scope::Repository, &entries, Some(&read))
+            .await
+    }
+
+    // With what a form read, only the settings it changes: it sends back every one it shows,
+    // and one changed in a terminal since it was filled is the newer word on that setting.
+    // The app level alone reads a key a conditional include sets as unset, and the `false`
+    // sent back for it, written after the include, turned signing off everywhere it was for.
+    async fn save_signing(
+        &self,
+        runner: &GitRunner,
+        scope: Scope<'_>,
+        entries: &[(String, Option<&str>)],
+        read: Option<&[(String, Option<&str>)]>,
+    ) -> Result<(), CoralError> {
+        let changing: Vec<(&str, Option<&str>)> = entries
+            .iter()
+            .enumerate()
+            .filter(|(at, entry)| read.is_none_or(|read| read.get(*at) != Some(*entry)))
+            .map(|(_, (key, value))| (key.as_str(), *value))
+            .collect();
+        self.config_save(runner, scope, &changing).await
     }
 
     /// One configuration value as it applies here, or empty when unset.
@@ -296,6 +340,50 @@ impl RepoLocation {
         }
         self.config_get(runner, scope, "gpg.program").await
     }
+}
+
+// The settings in the order both levels keep them, each under the key git reads: the program's
+// is the format's own, so one read under another format is another setting.
+fn app_entries(config: &SigningConfig) -> Vec<(String, Option<&str>)> {
+    let format = config.format.config_value();
+    vec![
+        ("gpg.format".to_owned(), Some(format)),
+        (
+            format!("gpg.{format}.program"),
+            some_unless_empty(&config.program),
+        ),
+        ("user.signingkey".to_owned(), some_unless_empty(&config.key)),
+        (
+            "commit.gpgsign".to_owned(),
+            Some(bool_str(config.sign_commits)),
+        ),
+        ("tag.gpgSign".to_owned(), Some(bool_str(config.sign_tags))),
+    ]
+}
+
+fn local_entries(
+    overrides: &SigningOverrides,
+    format: SigningFormat,
+) -> Vec<(String, Option<&str>)> {
+    vec![
+        (
+            "gpg.format".to_owned(),
+            overrides.format.map(SigningFormat::config_value),
+        ),
+        (
+            format!("gpg.{}.program", format.config_value()),
+            overrides.program.as_deref().and_then(some_unless_empty),
+        ),
+        (
+            "user.signingkey".to_owned(),
+            overrides.key.as_deref().and_then(some_unless_empty),
+        ),
+        (
+            "commit.gpgsign".to_owned(),
+            overrides.sign_commits.map(bool_str),
+        ),
+        ("tag.gpgSign".to_owned(), overrides.sign_tags.map(bool_str)),
+    ]
 }
 
 const fn bool_str(on: bool) -> &'static str {

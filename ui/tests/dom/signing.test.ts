@@ -147,6 +147,8 @@ describe('the commit signing pane', () => {
           signCommits: null,
           signTags: null,
         },
+        // Asked for outright: every override goes, whatever was read.
+        read: null,
       });
     });
   });
@@ -290,8 +292,14 @@ describe('the commit signing pane', () => {
     await waitFor(() => {
       if (!invoke.mock.calls.some(([cmd]) => cmd === 'signing_set_app')) throw new Error('not set');
     });
-    const set = invoke.mock.calls.find(([cmd]) => cmd === 'signing_set_app')?.[1] as { config: unknown };
+    const set = invoke.mock.calls.find(([cmd]) => cmd === 'signing_set_app')?.[1] as {
+      config: unknown;
+      read: unknown;
+    };
     expect(set.config).toEqual({ ...scopes().global, key: OLD });
+    // Only what changed is written: the rest, read alone, reads a conditional include's
+    // `commit.gpgsign` as off, and written back it turned signing off where that was on.
+    expect(set.read).toEqual(scopes().global);
   });
 
   it('sets a generated key on the app level as it is when the key is made', async () => {

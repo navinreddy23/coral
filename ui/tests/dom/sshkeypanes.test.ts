@@ -134,6 +134,9 @@ describe('the ssh settings pane', () => {
     });
     expect(calls.find((c) => c.cmd === 'ssh_set_repo')?.args).toMatchObject({
       overrides: { signsIn: { kind: 'key', path: FAR.path }, publicKey: FAR.publicPath },
+      // What the form was filled from, so a setting changed in a terminal since and left alone
+      // here is not written back over.
+      read: SCOPES.local,
     });
   });
 
@@ -170,6 +173,7 @@ describe('the ssh settings pane', () => {
       });
       expect(calls.find((c) => c.cmd === 'ssh_set_app')?.args).toMatchObject({
         config: { command: sent },
+        read: global,
       });
       view.unmount();
     }
@@ -504,6 +508,18 @@ describe('a profile’s ssh key', () => {
           credentialHelper: 'store',
         },
       },
+    });
+  });
+});
+
+describe('following the app level', () => {
+  it('clears every override, whatever was read', async () => {
+    // Asked for outright, not a form's edit: a command written in a terminal since goes too.
+    const { ssh } = await sshPane();
+    await ssh.inherit();
+    expect(calls.find((c) => c.cmd === 'ssh_set_repo')?.args).toMatchObject({
+      overrides: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
+      read: null,
     });
   });
 });

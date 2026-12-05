@@ -644,31 +644,25 @@ impl RepoLocation {
         app: AppConfig<'_>,
         config: &SshConfig,
     ) -> Result<(), CoralError> {
-        // Using the agent means saying nothing, not saying something else: an empty
-        // `core.sshCommand` would still shadow whatever the user set by hand.
-        let at = Scope::App(app);
-        let choice = if config.use_agent {
-            SignsIn::Inherit
-        } else if !config.private_key.is_empty() {
-            SignsIn::Key {
-                path: config.private_key.clone(),
-            }
-        } else {
-            // The command goes back as it was read, and is kept only when it is the user's
-            // own: Coral's pin of a key whose field was cleared is no key at all.
-            match signs_in(config.command.as_deref()) {
-                own @ SignsIn::Command { .. } => own,
-                _ => SignsIn::Inherit,
-            }
-        };
-        self.save_ssh(
-            runner,
-            at,
-            &choice,
-            none_if_empty(&config.public_key),
-            none_if_empty(&config.credential_helper),
-        )
-        .await
+        self.save_ssh(runner, Scope::App(app), &app_fields(config), None)
+            .await
+    }
+
+    /// Saves a form of the app-level settings: only what `edited` changes from `read`, what
+    /// the form was filled from. A setting changed elsewhere since is left as it now is.
+    ///
+    /// # Errors
+    /// Propagates git failures.
+    pub async fn edit_ssh_global(
+        &self,
+        runner: &GitRunner,
+        app: AppConfig<'_>,
+        read: &SshConfig,
+        edited: &SshConfig,
+    ) -> Result<(), CoralError> {
+        let read = app_fields(read);
+        self.save_ssh(runner, Scope::App(app), &app_fields(edited), Some(&read))
+            .await
     }
 
     /// Sets what this repository overrides. A `None` field clears the override.
@@ -680,19 +674,33 @@ impl RepoLocation {
         runner: &GitRunner,
         overrides: &SshOverrides,
     ) -> Result<(), CoralError> {
-        // Unlike the app level, the agent here has to be said: saying nothing would inherit
-        // the app's key.
+        self.save_ssh(runner, Scope::Repository, &local_fields(overrides), None)
+            .await
+    }
+
+    /// Saves a form of this repository's overrides, as [`Self::edit_ssh_global`] does.
+    ///
+    /// # Errors
+    /// Propagates git failures.
+    pub async fn edit_ssh_local(
+        &self,
+        runner: &GitRunner,
+        read: &SshOverrides,
+        edited: &SshOverrides,
+    ) -> Result<(), CoralError> {
+        let read = local_fields(read);
         self.save_ssh(
             runner,
             Scope::Repository,
-            &overrides.signs_in,
-            overrides.public_key.as_deref(),
-            overrides.credential_helper.as_deref(),
+            &local_fields(edited),
+            Some(&read),
         )
         .await
     }
 
-    // Writes what changes, once none of it is read from a file the level includes.
+    // Writes what changes, once none of it is read from a file the level includes. With what
+    // a form read, only what it changes: the form sends back every setting it shows, and one
+    // changed in a terminal since it was filled is the newer word on that setting.
     //
     // `credential.helper` is a list git asks in turn, and the form shows its last entry: a
     // save of anything else wrote that entry over the whole list, and an empty entry clearing
@@ -701,44 +709,79 @@ impl RepoLocation {
         &self,
         runner: &GitRunner,
         at: Scope<'_>,
-        choice: &SignsIn,
-        public_key: Option<&str>,
-        helper: Option<&str>,
+        form: &Fields<'_>,
+        read: Option<&Fields<'_>>,
     ) -> Result<(), CoralError> {
-        let command = self.command_to_write(runner, at, choice).await?;
-        let public_now = self.config_get(runner, at, "coral.sshPublicKey").await?;
-        let helper_now = self.config_get(runner, at, "credential.helper").await?;
-        let shown = |entry: Option<&str>| entry.filter(|e| !e.is_empty()).map(str::to_owned);
-        let helper_changes = shown(helper_now.as_deref()) != shown(helper);
-        let public_changes = public_now.as_deref() != public_key;
-        let changing: Vec<&str> = [
-            ("core.sshCommand", command.is_some()),
-            ("coral.sshPublicKey", public_changes),
-            ("credential.helper", helper_changes),
-        ]
-        .into_iter()
-        .filter_map(|(key, changes)| changes.then_some(key))
-        .collect();
-        self.config_writable(runner, at, &changing).await?;
-        if let Some(command) = command {
+        let changes = self.ssh_changes(runner, at, form, read).await?;
+        if let Some(NewCommand(command)) = changes.command {
             self.config_put(runner, at, "core.sshCommand", command.as_deref())
                 .await?;
         }
-        if public_changes {
-            self.config_put(runner, at, "coral.sshPublicKey", public_key)
+        if changes.public_key {
+            self.config_put(runner, at, "coral.sshPublicKey", form.public_key)
                 .await?;
         }
-        if helper_changes {
-            self.config_swap(
-                runner,
-                at,
-                "credential.helper",
-                helper_now.as_deref(),
-                helper,
-            )
-            .await?;
+        if let Some(OldHelper(was)) = changes.helper {
+            self.config_swap(runner, at, "credential.helper", was.as_deref(), form.helper)
+                .await?;
         }
         Ok(())
+    }
+
+    /// Refuses, writing nothing, what [`Self::set_ssh_local`] would refuse.
+    ///
+    /// # Errors
+    /// [`CoralError::Refused`] as the save would be; otherwise git failures.
+    pub async fn ssh_local_writable(
+        &self,
+        runner: &GitRunner,
+        overrides: &SshOverrides,
+    ) -> Result<(), CoralError> {
+        let form = local_fields(overrides);
+        self.ssh_changes(runner, Scope::Repository, &form, None)
+            .await
+            .map(|_| ())
+    }
+
+    // What a save changes, once it is known none of it would be refused.
+    async fn ssh_changes(
+        &self,
+        runner: &GitRunner,
+        at: Scope<'_>,
+        form: &Fields<'_>,
+        read: Option<&Fields<'_>>,
+    ) -> Result<SshChanges, CoralError> {
+        let command = match read {
+            Some(read) if read.signs_in == form.signs_in => None,
+            _ => self.command_to_write(runner, at, &form.signs_in).await?,
+        };
+        let public_now = self.config_get(runner, at, "coral.sshPublicKey").await?;
+        let helper_now = self.config_get(runner, at, "credential.helper").await?;
+        let edited = |field: fn(&Fields<'_>) -> Option<String>| {
+            read.is_none_or(|read| field(read) != field(form))
+        };
+        let public_key = edited(|f| shown(f.public_key))
+            && shown(public_now.as_deref()) != shown(form.public_key);
+        let helper =
+            edited(|f| shown(f.helper)) && shown(helper_now.as_deref()) != shown(form.helper);
+        let changing: Vec<(&str, bool)> = [
+            (
+                "core.sshCommand",
+                command.is_some(),
+                matches!(command, Some(None)),
+            ),
+            ("coral.sshPublicKey", public_key, form.public_key.is_none()),
+            ("credential.helper", helper, form.helper.is_none()),
+        ]
+        .into_iter()
+        .filter_map(|(key, changes, clears)| changes.then_some((key, clears)))
+        .collect();
+        self.config_writable(runner, at, &changing).await?;
+        Ok(SshChanges {
+            command: command.map(NewCommand),
+            public_key,
+            helper: helper.then_some(OldHelper(helper_now)),
+        })
     }
 
     // The `core.sshCommand` that says `choice`, `None` to unset it, unless the one there says it
@@ -881,6 +924,66 @@ async fn read_in(runner: &GitRunner, dir: &Path, at: Scope<'_>) -> Result<SshCon
 
 fn none_if_empty(value: &str) -> Option<&str> {
     if value.is_empty() { None } else { Some(value) }
+}
+
+// What a save writes: the command, or `None` to leave it; whether the public half; and the
+// helper entry to put the new one in place of, when there is one to change.
+struct SshChanges {
+    command: Option<NewCommand>,
+    public_key: bool,
+    helper: Option<OldHelper>,
+}
+
+// The `core.sshCommand` a save writes; `None` unsets it.
+struct NewCommand(Option<String>);
+
+// The `credential.helper` entry a new one goes in place of, when there is one.
+struct OldHelper(Option<String>);
+
+// One level's settings, in the shape both levels' forms come down to.
+struct Fields<'a> {
+    signs_in: SignsIn,
+    public_key: Option<&'a str>,
+    helper: Option<&'a str>,
+}
+
+fn app_fields(config: &SshConfig) -> Fields<'_> {
+    // Using the agent means saying nothing, not saying something else: an empty
+    // `core.sshCommand` would still shadow whatever the user set by hand.
+    let signs_in = if config.use_agent {
+        SignsIn::Inherit
+    } else if !config.private_key.is_empty() {
+        SignsIn::Key {
+            path: config.private_key.clone(),
+        }
+    } else {
+        // The command goes back as it was read, and is kept only when it is the user's own:
+        // Coral's pin of a key whose field was cleared is no key at all.
+        match signs_in(config.command.as_deref()) {
+            own @ SignsIn::Command { .. } => own,
+            _ => SignsIn::Inherit,
+        }
+    };
+    Fields {
+        signs_in,
+        public_key: none_if_empty(&config.public_key),
+        helper: none_if_empty(&config.credential_helper),
+    }
+}
+
+// Unlike the app level, the agent here has to be said: saying nothing would inherit the app's
+// key.
+fn local_fields(overrides: &SshOverrides) -> Fields<'_> {
+    Fields {
+        signs_in: overrides.signs_in.clone(),
+        public_key: overrides.public_key.as_deref(),
+        helper: overrides.credential_helper.as_deref(),
+    }
+}
+
+// A setting as the form shows it, where set to nothing reads as not set.
+fn shown(value: Option<&str>) -> Option<String> {
+    value.filter(|v| !v.is_empty()).map(str::to_owned)
 }
 
 /// The command a key test runs: `command`, logging into `log` when it is OpenSSH.

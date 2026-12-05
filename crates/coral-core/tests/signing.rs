@@ -710,3 +710,97 @@ fn a_signing_program_that_fails_says_what_it_said() {
         "cannot list signing keys: gpg: keyring locked"
     );
 }
+
+fn effective(repo: &TestRepo, app: &std::path::Path, key: &str) -> Option<String> {
+    let out = repo
+        .command(["config", "--get", key])
+        .env("GIT_CONFIG_GLOBAL", app)
+        .output()
+        .unwrap();
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// A key made for every repository sends back the rest as the pane read it, and the app level
+/// alone reads a conditional include's `commit.gpgsign` as unset: written as `false` after the
+/// include, every repository it was for stopped signing.
+#[test]
+fn a_key_set_for_every_repository_leaves_signing_a_conditional_include_turned_on() {
+    let (repo, home) = hermetic();
+    std::fs::write(
+        home.path().join("work.inc"),
+        "[commit]\n\tgpgsign = true\n[tag]\n\tgpgSign = true\n",
+    )
+    .unwrap();
+    let app_path = home.path().join("gitconfig");
+    std::fs::write(
+        &app_path,
+        format!(
+            "[user]\n\tname = Alice\n[includeIf \"gitdir:{}/\"]\n\tpath = work.inc\n",
+            repo.path().display()
+        ),
+    )
+    .unwrap();
+    let app = AppConfig(Some(&app_path));
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let runner = GitRunner::discover().await.unwrap();
+        let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+        let read = loc.signing_scopes(&runner, app).await.unwrap().global;
+        assert!(!read.sign_commits, "the app level alone reads it unset");
+        let edited = SigningConfig {
+            key: "AAAA1111".to_owned(),
+            ..read.clone()
+        };
+
+        loc.edit_signing_global(&runner, app, &read, &edited)
+            .await
+            .unwrap();
+    });
+    assert_eq!(
+        effective(&repo, &app_path, "commit.gpgsign").as_deref(),
+        Some("true")
+    );
+    assert_eq!(
+        effective(&repo, &app_path, "tag.gpgSign").as_deref(),
+        Some("true")
+    );
+    assert_eq!(
+        effective(&repo, &app_path, "user.signingkey").as_deref(),
+        Some("AAAA1111")
+    );
+}
+
+/// A key set in a terminal since the pane read this repository's settings is the newer word,
+/// and a save of signing tags alone leaves it.
+#[test]
+fn a_save_of_another_setting_keeps_a_key_set_since_the_pane_read() {
+    let (repo, _home) = hermetic();
+    repo.git(["config", "user.signingkey", "OLD"]);
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let runner = GitRunner::discover().await.unwrap();
+        let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+        let read = loc
+            .signing_scopes(&runner, AppConfig(None))
+            .await
+            .unwrap()
+            .local;
+        repo.git(["config", "user.signingkey", "BY HAND"]);
+        let edited = SigningOverrides {
+            sign_tags: Some(true),
+            ..read.clone()
+        };
+
+        loc.edit_signing_local(&runner, &read, &edited, SigningFormat::OpenPgp)
+            .await
+            .unwrap();
+    });
+    assert_eq!(
+        repo.git(["config", "--local", "user.signingkey"]).trim(),
+        "BY HAND"
+    );
+    assert_eq!(
+        repo.git(["config", "--local", "tag.gpgSign"]).trim(),
+        "true"
+    );
+}

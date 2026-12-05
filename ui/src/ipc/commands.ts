@@ -987,15 +987,21 @@ export function signingRead(path: string): Promise<SigningScopes> {
   return invoke<SigningScopes>('signing_read', { path });
 }
 
-export function signingSetApp(path: string, config: SigningConfig): Promise<SigningScopes> {
-  return invoke<SigningScopes>('signing_set_app', { path, config });
+/** `read` is what the form was filled from, so only what it changed is written; null writes all. */
+export function signingSetApp(
+  path: string,
+  config: SigningConfig,
+  read: SigningConfig | null,
+): Promise<SigningScopes> {
+  return invoke<SigningScopes>('signing_set_app', { path, config, read });
 }
 
 export function signingSetRepo(
   path: string,
   overrides: SigningOverrides,
+  read: SigningOverrides | null,
 ): Promise<SigningScopes> {
-  return invoke<SigningScopes>('signing_set_repo', { path, overrides });
+  return invoke<SigningScopes>('signing_set_repo', { path, overrides, read });
 }
 
 export function signingKeys(format: SigningFormat, program: string): Promise<SigningKey[]> {
@@ -1020,12 +1026,17 @@ export function sshReadApp(): Promise<SshConfig> {
   return invoke<SshConfig>('ssh_read_app');
 }
 
-export function sshSetApp(path: string, config: SshConfig): Promise<SshScopes> {
-  return invoke<SshScopes>('ssh_set_app', { path, config });
+/** `read` is what the form was filled from, so only what it changed is written; null writes all. */
+export function sshSetApp(path: string, config: SshConfig, read: SshConfig | null): Promise<SshScopes> {
+  return invoke<SshScopes>('ssh_set_app', { path, config, read });
 }
 
-export function sshSetRepo(path: string, overrides: SshOverrides): Promise<SshScopes> {
-  return invoke<SshScopes>('ssh_set_repo', { path, overrides });
+export function sshSetRepo(
+  path: string,
+  overrides: SshOverrides,
+  read: SshOverrides | null,
+): Promise<SshScopes> {
+  return invoke<SshScopes>('ssh_set_repo', { path, overrides, read });
 }
 
 export function sshKeys(): Promise<SshKey[]> {

@@ -34,26 +34,42 @@ pub async fn ssh_read_app() -> Result<SshConfig, IpcError> {
     Ok(coral_core::ssh::app_level(&runner, &anywhere, AppConfig::default()).await?)
 }
 
-/// Sets the app-level defaults every repository inherits.
+/// Sets the app-level defaults every repository inherits: only what `config` changes from
+/// `read`, what the form was filled from, or all of it with none.
 ///
 /// # Errors
 /// Propagates git failures.
 #[tauri::command]
-pub async fn ssh_set_app(path: String, config: SshConfig) -> Result<SshScopes, IpcError> {
+pub async fn ssh_set_app(
+    path: String,
+    config: SshConfig,
+    read: Option<SshConfig>,
+) -> Result<SshScopes, IpcError> {
     let (runner, loc) = located(&path).await?;
-    loc.set_ssh_global(&runner, AppConfig::default(), &config)
-        .await?;
-    Ok(loc.ssh_scopes(&runner, AppConfig::default()).await?)
+    let app = AppConfig::default();
+    match &read {
+        Some(read) => loc.edit_ssh_global(&runner, app, read, &config).await?,
+        None => loc.set_ssh_global(&runner, app, &config).await?,
+    }
+    Ok(loc.ssh_scopes(&runner, app).await?)
 }
 
-/// Sets what this repository overrides. A `null` field clears that override.
+/// Sets what this repository overrides, as `ssh_set_app` does. A `null` field clears that
+/// override.
 ///
 /// # Errors
 /// Propagates git failures.
 #[tauri::command]
-pub async fn ssh_set_repo(path: String, overrides: SshOverrides) -> Result<SshScopes, IpcError> {
+pub async fn ssh_set_repo(
+    path: String,
+    overrides: SshOverrides,
+    read: Option<SshOverrides>,
+) -> Result<SshScopes, IpcError> {
     let (runner, loc) = located(&path).await?;
-    loc.set_ssh_local(&runner, &overrides).await?;
+    match &read {
+        Some(read) => loc.edit_ssh_local(&runner, read, &overrides).await?,
+        None => loc.set_ssh_local(&runner, &overrides).await?,
+    }
     Ok(loc.ssh_scopes(&runner, AppConfig::default()).await?)
 }
 

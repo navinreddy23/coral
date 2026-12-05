@@ -148,6 +148,138 @@ fn reader(dir: &Path, scope: Scope<'_>, includes: bool) -> GitCommand {
     cmd
 }
 
+fn refused(detail: String) -> CoralError {
+    CoralError::Refused {
+        label: "save",
+        detail,
+    }
+}
+
+// One entry of a level's own file, where git read it.
+struct Entry {
+    origin: std::path::PathBuf,
+    key: String,
+    value: String,
+}
+
+// The level's own file in the order git reads it, includes as entries.
+async fn own_entries(
+    runner: &GitRunner,
+    dir: &Path,
+    scope: Scope<'_>,
+) -> Result<Vec<Entry>, CoralError> {
+    let cmd = reader(dir, scope, false).args(["--list", "--show-origin", "-z"]);
+    let out = match runner.output(cmd).await {
+        Ok(out) => out.stdout,
+        Err(CoralError::GitExit { code: 1 | 128, .. }) => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let fields: Vec<&[u8]> = out.split(|b| *b == 0).collect();
+    let (pairs, _) = fields.as_chunks::<2>();
+    Ok(pairs
+        .iter()
+        .map(|[origin, entry]| {
+            let origin = String::from_utf8_lossy(origin);
+            let entry = String::from_utf8_lossy(entry);
+            let (key, value) = entry.split_once('\n').unwrap_or((&entry, ""));
+            Entry {
+                // `--local` names `.git/config` from where git ran.
+                origin: dir.join(origin.strip_prefix("file:").unwrap_or(&origin)),
+                key: key.to_owned(),
+                value: value.to_owned(),
+            }
+        })
+        .collect())
+}
+
+// The file of an include at a level ahead of where a change to `key` lands, and which sets it.
+async fn shadowed(
+    runner: &GitRunner,
+    dir: &Path,
+    scope: Scope<'_>,
+    key: &str,
+    clears: bool,
+) -> Result<Option<String>, CoralError> {
+    // Every helper is asked in turn, so one included is neither hidden nor brought back.
+    // See gitcredentials(7), "Custom helpers".
+    if key == "credential.helper" {
+        return Ok(None);
+    }
+    let entries = own_entries(runner, dir, scope).await?;
+    let name = listed_as(key);
+    let section = name.rsplit_once('.').map_or("", |(section, _)| section);
+    let lands = match entries.iter().rposition(|e| e.key == name) {
+        // Cleared, the value it was ahead of is git's again.
+        Some(own) if clears => own,
+        // Replaced where it stands, ahead of or after whatever it was ahead of or after.
+        Some(_) => return Ok(None),
+        None if clears => return Ok(None),
+        // git adds a key to the last of its sections, or a new one at the end. A section
+        // with nothing in it is not listed, so one ahead of an include reads as the end.
+        None => entries
+            .iter()
+            .rposition(|e| e.key.rsplit_once('.').is_some_and(|(s, _)| s == section))
+            .map_or(entries.len(), |last| last + 1),
+    };
+    for entry in entries[..lands].iter().filter(|e| includes(&e.key)) {
+        let file = included(entry);
+        let cmd = GitCommand::read("config", dir)
+            .args(["config", "--includes", "--file"])
+            .arg(&file)
+            .args(["--get-all", key]);
+        if runner.output(cmd).await.is_ok() {
+            return Ok(Some(file.display().to_string()));
+        }
+    }
+    Ok(None)
+}
+
+// Whether git reads `key` here from the working tree's own file, which it reads over the
+// repository's once `extensions.worktreeConfig` is on. See git-config(1), "--worktree".
+async fn worktree_s_own(runner: &GitRunner, dir: &Path, key: &str) -> Result<bool, CoralError> {
+    let cmd = GitCommand::read("config", dir).args(["config", "--show-scope", "--get", key]);
+    match runner.output(cmd).await {
+        Ok(out) => Ok(out.stdout.starts_with(b"worktree\t")),
+        Err(CoralError::GitExit { code: 1, .. }) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+// A key as `--list` gives it: section and name in lower case, a subsection as written.
+fn listed_as(key: &str) -> String {
+    match (key.split_once('.'), key.rsplit_once('.')) {
+        (Some((section, _)), Some((head, name))) if head.len() > section.len() => format!(
+            "{}{}.{}",
+            section.to_ascii_lowercase(),
+            &head[section.len()..],
+            name.to_ascii_lowercase()
+        ),
+        _ => key.to_ascii_lowercase(),
+    }
+}
+
+// `include.path`, or `includeIf.<condition>.path`. See git-config(1), "Includes".
+fn includes(key: &str) -> bool {
+    key == "include.path"
+        || key
+            .strip_prefix("includeif.")
+            .and_then(|rest| rest.rsplit_once('.'))
+            .is_some_and(|(_, name)| name == "path")
+}
+
+// Where an include points: `~/` is the home folder, and a relative path is the including
+// file's neighbour.
+fn included(entry: &Entry) -> std::path::PathBuf {
+    if let Some(rest) = entry.value.strip_prefix("~/") {
+        return dirs::home_dir().unwrap_or_default().join(rest);
+    }
+    let named = Path::new(&entry.value);
+    match entry.origin.parent() {
+        Some(beside) if named.is_relative() => beside.join(named),
+        _ => named.to_path_buf(),
+    }
+}
+
 impl RepoLocation {
     /// Reads one key, or `None` when it is not set at that level.
     pub(crate) async fn config_get(
@@ -191,45 +323,79 @@ impl RepoLocation {
         scope: Scope<'_>,
         entries: &[(&str, Option<&str>)],
     ) -> Result<(), CoralError> {
+        for (key, value) in self.config_changes(runner, scope, entries).await? {
+            self.config_put(runner, scope, key, value).await?;
+        }
+        Ok(())
+    }
+
+    /// The entries [`Self::config_save`] would write, once none of them would be refused.
+    pub(crate) async fn config_changes<'a>(
+        &self,
+        runner: &GitRunner,
+        scope: Scope<'_>,
+        entries: &[(&'a str, Option<&'a str>)],
+    ) -> Result<Vec<(&'a str, Option<&'a str>)>, CoralError> {
         let mut changing = Vec::new();
         for &(key, value) in entries {
             if self.config_get(runner, scope, key).await?.as_deref() != value {
                 changing.push((key, value));
             }
         }
-        let keys: Vec<&str> = changing.iter().map(|(key, _)| *key).collect();
+        let keys: Vec<(&str, bool)> = changing
+            .iter()
+            .map(|(key, value)| (*key, value.is_none()))
+            .collect();
         self.config_writable(runner, scope, &keys).await?;
-        for (key, value) in changing {
-            self.config_put(runner, scope, key, value).await?;
-        }
-        Ok(())
+        Ok(changing)
     }
 
-    /// Refuses, before anything is written, when one of `keys` is read at `scope` from a file
-    /// that level includes. A write goes to the level's own file, which git reads first: the
-    /// change made nothing, or half a save took, and git signed with an old key under a new
-    /// format. Changed in the file it comes from, it stays the user's own.
+    /// Refuses, before anything is written, when a change to one of `keys`, each with whether
+    /// it is cleared, would not do what it says. A write goes to the level's own file:
+    ///
+    /// - a key read at `scope` from a file that level includes stays as it was, or half a save
+    ///   took, and git signed with an old key under a new format;
+    /// - a key cleared where an include ahead of the level's own value sets it brings that
+    ///   value back, for every repository the include is for;
+    /// - a key new to the level lands after the last of its section, and an include ahead of
+    ///   that which sets it, conditional or not, loses it everywhere it applies.
+    ///
+    /// Changed in the file it comes from, or by hand, it stays the user's own.
     pub(crate) async fn config_writable(
         &self,
         runner: &GitRunner,
         scope: Scope<'_>,
-        keys: &[&str],
+        keys: &[(&str, bool)],
     ) -> Result<(), CoralError> {
-        for &key in keys {
-            let dir = self.display_path();
-            let Some(read) = origin_in(runner, dir, scope, key, true).await? else {
-                continue;
-            };
-            if origin_in(runner, dir, scope, key, false).await?.as_deref() == Some(read.as_str()) {
-                continue;
+        let dir = self.display_path();
+        for &(key, clears) in keys {
+            if matches!(scope, Scope::Repository) && worktree_s_own(runner, dir, key).await? {
+                return Err(refused(format!(
+                    "{key} is set in this working tree's own config.worktree, which git reads \
+                     over this repository's; change it there"
+                )));
             }
-            return Err(CoralError::Refused {
-                label: "save",
-                detail: format!(
+            if let Some(read) = origin_in(runner, dir, scope, key, true).await?
+                && origin_in(runner, dir, scope, key, false).await?.as_deref()
+                    != Some(read.as_str())
+            {
+                return Err(refused(format!(
                     "{key} comes from {read}, which {} includes; change it there",
                     scope.named()
-                ),
-            });
+                )));
+            }
+            if let Some(include) = shadowed(runner, dir, scope, key, clears).await? {
+                let what = if clears {
+                    "cleared here, that file's would be the one git uses"
+                } else {
+                    "written here, this would take its place wherever that file applies"
+                };
+                return Err(refused(format!(
+                    "{key} is also set in {include}, which {} includes ahead of it; {what}. \
+                     Change it by hand",
+                    scope.named()
+                )));
+            }
         }
         Ok(())
     }

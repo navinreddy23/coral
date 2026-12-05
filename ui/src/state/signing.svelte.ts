@@ -112,25 +112,34 @@ export class SigningState {
     }
   }
 
-  /** Saves the app-level defaults. */
+  /**
+   * Saves the app-level defaults: what the form changed from what it was filled with, so a
+   * setting changed in a terminal since and left alone here stays as it now is.
+   */
   async saveApp(config: SigningConfig): Promise<void> {
-    await this.#run('Saved for every repository', () => signingSetApp(this.#path, config));
+    const read = this.scopes?.global ?? null;
+    await this.#run('Saved for every repository', () => signingSetApp(this.#path, config, read));
   }
 
-  /** Saves what this repository overrides. A null field clears that override. */
-  async saveRepo(overrides: SigningOverrides): Promise<void> {
-    await this.#run('Saved for this repository', () => signingSetRepo(this.#path, overrides));
+  /** Saves what this repository overrides, as `saveApp` does. A null field clears that override. */
+  async saveRepo(overrides: SigningOverrides, read = this.scopes?.local ?? null): Promise<void> {
+    await this.#run('Saved for this repository', () =>
+      signingSetRepo(this.#path, overrides, read),
+    );
   }
 
   /** Drops every override so the repository follows the app level again. */
   async inherit(): Promise<void> {
-    await this.saveRepo({
-      format: null,
-      program: null,
-      key: null,
-      signCommits: null,
-      signTags: null,
-    });
+    await this.saveRepo(
+      {
+        format: null,
+        program: null,
+        key: null,
+        signCommits: null,
+        signTags: null,
+      },
+      null,
+    );
   }
 
   /** Creates a key and selects it at the level being edited. */
@@ -153,17 +162,25 @@ export class SigningState {
       // into gpg.openpgp.program.
       const now = await signingRead(path);
       if (level === 'app') {
-        await signingSetApp(path, { ...now.global, format: 'openpgp', program, key: key.id });
+        await signingSetApp(
+          path,
+          { ...now.global, format: 'openpgp', program, key: key.id },
+          now.global,
+        );
       } else {
         const local = now.local ?? emptyOverrides();
         const switching = now.effective.format !== 'openpgp';
         const keeps = !switching && now.effective.program === program;
-        await signingSetRepo(path, {
-          ...local,
-          format: switching ? 'openpgp' : local.format,
-          program: keeps ? local.program : program === '' ? null : program,
-          key: key.id,
-        });
+        await signingSetRepo(
+          path,
+          {
+            ...local,
+            format: switching ? 'openpgp' : local.format,
+            program: keeps ? local.program : program === '' ? null : program,
+            key: key.id,
+          },
+          local,
+        );
       }
       const read = await signingRead(path);
       if (!current()) return;

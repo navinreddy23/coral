@@ -1643,3 +1643,381 @@ fn the_agent_picked_over_an_app_level_command_kept_in_an_included_file_says_wher
         assert!(refused.to_string().contains("ssh.inc"), "{refused}");
     });
 }
+
+const BY_HAND: &str = "ssh -o ServerAliveInterval=30";
+
+fn local(repo: &TestRepo, key: &str) -> Option<String> {
+    let out = repo
+        .command(["config", "--local", "--get", key])
+        .output()
+        .unwrap();
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
+}
+
+// The repository's settings as the form read them, then `meanwhile` done in a terminal, then
+// the form saved with `edit` made to what it read.
+fn saved_after(repo: &TestRepo, meanwhile: &[&str], edit: impl FnOnce(&mut SshOverrides)) {
+    run(async {
+        let (runner, loc) = located(repo).await;
+        let read = loc
+            .ssh_scopes(&runner, AppConfig::default())
+            .await
+            .unwrap()
+            .local;
+        repo.git(meanwhile);
+        let mut edited = read.clone();
+        edit(&mut edited);
+        loc.edit_ssh_local(&runner, &read, &edited).await.unwrap();
+    });
+}
+
+/// The form sends back the choice it read. A command written in a terminal since was the newer
+/// word, and a save of the helper unset it.
+#[test]
+fn a_save_of_the_helper_keeps_a_command_written_since_the_form_read_none() {
+    let repo = fixture();
+
+    saved_after(&repo, &["config", "core.sshCommand", BY_HAND], |s| {
+        s.credential_helper = Some("store".to_owned());
+    });
+
+    assert_eq!(local(&repo, "core.sshCommand").as_deref(), Some(BY_HAND));
+    assert_eq!(local(&repo, "credential.helper").as_deref(), Some("store"));
+}
+
+/// And over a key it read, wrote the key back in Coral's words.
+#[test]
+fn a_save_of_the_helper_keeps_a_command_written_since_the_form_read_a_key() {
+    let repo = fixture();
+    repo.git(["config", "core.sshCommand", &command_for("/keys/a")]);
+
+    saved_after(&repo, &["config", "core.sshCommand", BY_HAND], |s| {
+        s.credential_helper = Some("store".to_owned());
+    });
+
+    assert_eq!(local(&repo, "core.sshCommand").as_deref(), Some(BY_HAND));
+}
+
+/// A helper changed since is kept by a save of the key, as the command is by a save of the
+/// helper.
+#[test]
+fn a_save_of_the_key_keeps_a_helper_written_since() {
+    let repo = fixture();
+    repo.git(["config", "credential.helper", "manager"]);
+
+    saved_after(&repo, &["config", "credential.helper", "store"], |s| {
+        s.signs_in = SignsIn::Key {
+            path: "/keys/b".to_owned(),
+        };
+    });
+
+    assert_eq!(local(&repo, "credential.helper").as_deref(), Some("store"));
+    assert_eq!(
+        local(&repo, "core.sshCommand"),
+        Some(command_for("/keys/b"))
+    );
+}
+
+/// What the form was changed to is written, whatever the terminal did meanwhile: it is the
+/// newest word on that setting.
+#[test]
+fn a_choice_changed_in_the_form_is_written_over_a_command_written_since() {
+    let repo = fixture();
+
+    saved_after(&repo, &["config", "core.sshCommand", BY_HAND], |s| {
+        s.signs_in = SignsIn::Key {
+            path: "/keys/b".to_owned(),
+        };
+    });
+
+    assert_eq!(
+        local(&repo, "core.sshCommand"),
+        Some(command_for("/keys/b"))
+    );
+}
+
+/// At the app level too: the agent read, a command written since, the helper saved.
+#[test]
+fn an_app_level_save_of_the_helper_keeps_a_command_written_since() {
+    let repo = fixture();
+    let app = tempfile::NamedTempFile::new().unwrap();
+    let at = AppConfig(Some(app.path()));
+    let nowhere = tempfile::tempdir().unwrap();
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = coral_core::ssh::app_level(&runner, nowhere.path(), at)
+            .await
+            .unwrap();
+        repo.git([
+            "config",
+            "--file",
+            app.path().to_str().unwrap(),
+            "core.sshCommand",
+            BY_HAND,
+        ]);
+        let edited = SshConfig {
+            credential_helper: "store".to_owned(),
+            ..read.clone()
+        };
+        loc.edit_ssh_global(&runner, at, &read, &edited)
+            .await
+            .unwrap();
+    });
+    let now = repo.git([
+        "config",
+        "--file",
+        app.path().to_str().unwrap(),
+        "--get",
+        "core.sshCommand",
+    ]);
+    assert_eq!(now.trim(), BY_HAND);
+}
+
+fn effective_with(repo: &TestRepo, app: &Path, key: &str) -> Option<String> {
+    let out = repo
+        .command(["config", "--get", key])
+        .env("GIT_CONFIG_GLOBAL", app)
+        .output()
+        .unwrap();
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+// An app-level file that includes `work.inc`, pinning the work key, for `repo` alone, with
+// `before` ahead of the include.
+fn work_included(repo: &TestRepo, dir: &Path, before: &str) -> std::path::PathBuf {
+    std::fs::write(
+        dir.join("work.inc"),
+        format!("[core]\n\tsshCommand = {}\n", command_for("/keys/work")),
+    )
+    .unwrap();
+    let app = dir.join("app.gitconfig");
+    std::fs::write(
+        &app,
+        format!(
+            "[user]\n\tname = Alice\n{before}[includeIf \"gitdir:{}/\"]\n\tpath = work.inc\n",
+            repo.path().display()
+        ),
+    )
+    .unwrap();
+    app
+}
+
+fn personal_for_everyone(repo: &TestRepo, app: &Path) -> Result<(), coral_core::CoralError> {
+    let at = AppConfig(Some(app));
+    let nowhere = tempfile::tempdir().unwrap();
+    run(async {
+        let (runner, loc) = located(repo).await;
+        let read = coral_core::ssh::app_level(&runner, nowhere.path(), at)
+            .await
+            .unwrap();
+        let edited = SshConfig {
+            use_agent: false,
+            private_key: "/keys/personal".to_owned(),
+            ..read.clone()
+        };
+        loc.edit_ssh_global(&runner, at, &read, &edited).await
+    })
+}
+
+/// A key for every repository, with no `[core]` ahead of a conditional include that pins
+/// another for some: git writes it after the include, where it wins, and every repository the
+/// include was for signed in with the new key.
+#[test]
+fn a_key_for_every_repository_that_would_override_a_conditional_include_is_refused() {
+    let repo = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let app = work_included(&repo, dir.path(), "");
+    let before = std::fs::read_to_string(&app).unwrap();
+
+    let refused = personal_for_everyone(&repo, &app).unwrap_err();
+
+    assert!(refused.to_string().contains("work.inc"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&app).unwrap(), before);
+}
+
+/// With a `[core]` ahead of the include git writes it there, and the include still has the
+/// last word where it applies.
+#[test]
+fn a_key_for_every_repository_written_ahead_of_a_conditional_include_goes_ahead() {
+    let repo = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let app = work_included(&repo, dir.path(), "[core]\n\tpager = less\n");
+
+    personal_for_everyone(&repo, &app).unwrap();
+
+    assert_eq!(
+        effective_with(&repo, &app, "core.sshCommand"),
+        Some(command_for("/keys/work"))
+    );
+    let own = repo.git([
+        "config",
+        "--file",
+        app.to_str().unwrap(),
+        "--get",
+        "core.sshCommand",
+    ]);
+    assert_eq!(own.trim(), command_for("/keys/personal"));
+}
+
+/// An include ahead of the level's own command: cleared, the included one is what every
+/// repository runs, where the agent was asked for.
+#[test]
+fn the_agent_chosen_over_a_command_that_hides_an_earlier_include_is_refused() {
+    let repo = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("local.inc"),
+        format!("[core]\n\tsshCommand = {}\n", command_for("/keys/old")),
+    )
+    .unwrap();
+    let app = dir.path().join("app.gitconfig");
+    std::fs::write(
+        &app,
+        format!(
+            "[include]\n\tpath = local.inc\n[core]\n\tsshCommand = {}\n",
+            command_for("/keys/new")
+        ),
+    )
+    .unwrap();
+    let before = std::fs::read_to_string(&app).unwrap();
+    let at = AppConfig(Some(&app));
+    let nowhere = tempfile::tempdir().unwrap();
+
+    let refused = run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = coral_core::ssh::app_level(&runner, nowhere.path(), at)
+            .await
+            .unwrap();
+        let edited = SshConfig {
+            use_agent: true,
+            private_key: String::new(),
+            ..read.clone()
+        };
+        loc.edit_ssh_global(&runner, at, &read, &edited).await
+    })
+    .unwrap_err();
+
+    assert!(refused.to_string().contains("local.inc"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&app).unwrap(), before);
+}
+
+/// The same in a repository's own file: inheriting clears its command, and an include ahead
+/// of it comes back.
+#[test]
+fn inheriting_over_a_command_that_hides_an_earlier_include_is_refused() {
+    let repo = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let included = dir.path().join("repo.inc");
+    std::fs::write(
+        &included,
+        format!("[core]\n\tsshCommand = {}\n", command_for("/keys/old")),
+    )
+    .unwrap();
+    let config = repo.path().join(".git/config");
+    let own = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        format!("[include]\n\tpath = {}\n{own}", included.display()),
+    )
+    .unwrap();
+    repo.git(["config", "core.sshCommand", &command_for("/keys/new")]);
+    assert_eq!(
+        repo.git(["config", "--get", "core.sshCommand"]).trim(),
+        command_for("/keys/new"),
+        "the repository's own command is the one git runs"
+    );
+
+    let refused = run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = loc
+            .ssh_scopes(&runner, AppConfig::default())
+            .await
+            .unwrap()
+            .local;
+        let edited = SshOverrides {
+            signs_in: SignsIn::Inherit,
+            ..read.clone()
+        };
+        loc.edit_ssh_local(&runner, &read, &edited).await
+    })
+    .unwrap_err();
+
+    assert!(refused.to_string().contains("repo.inc"), "{refused}");
+    assert_eq!(
+        local(&repo, "core.sshCommand"),
+        Some(command_for("/keys/new"))
+    );
+}
+
+/// Every helper in the list is asked, so clearing the level's own beside one an include ahead
+/// adds brings nothing back that was not already asked.
+#[test]
+fn a_helper_cleared_beside_one_an_include_adds_goes_ahead() {
+    let repo = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("cred.inc"),
+        "[credential]\n\thelper = cache\n",
+    )
+    .unwrap();
+    let app = dir.path().join("app.gitconfig");
+    std::fs::write(
+        &app,
+        "[include]\n\tpath = cred.inc\n[credential]\n\thelper = store\n",
+    )
+    .unwrap();
+    let at = AppConfig(Some(&app));
+    let nowhere = tempfile::tempdir().unwrap();
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = coral_core::ssh::app_level(&runner, nowhere.path(), at)
+            .await
+            .unwrap();
+        assert_eq!(read.credential_helper, "store");
+        let edited = SshConfig {
+            credential_helper: String::new(),
+            ..read.clone()
+        };
+        loc.edit_ssh_global(&runner, at, &read, &edited).await
+    })
+    .unwrap();
+
+    let own = std::fs::read_to_string(&app).unwrap();
+    assert!(!own.contains("store"), "{own}");
+}
+
+/// git reads a working tree's own `config.worktree` over the repository's, and a save to the
+/// repository's said it was done and changed nothing.
+#[test]
+fn a_key_picked_over_a_command_in_the_working_tree_s_own_file_says_where_it_is() {
+    let repo = fixture();
+    repo.git(["config", "extensions.worktreeConfig", "true"]);
+    repo.git(["config", "--worktree", "core.sshCommand", BY_HAND]);
+    let config = repo.path().join(".git/config");
+    let before = std::fs::read_to_string(&config).unwrap();
+
+    let refused = run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = loc
+            .ssh_scopes(&runner, AppConfig::default())
+            .await
+            .unwrap()
+            .local;
+        let edited = SshOverrides {
+            signs_in: SignsIn::Key {
+                path: "/keys/b".to_owned(),
+            },
+            ..read.clone()
+        };
+        loc.edit_ssh_local(&runner, &read, &edited).await
+    })
+    .unwrap_err();
+
+    assert!(refused.to_string().contains("config.worktree"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+}

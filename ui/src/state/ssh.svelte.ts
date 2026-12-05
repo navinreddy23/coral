@@ -236,20 +236,28 @@ export class SshState {
     return { key };
   }
 
+  /**
+   * Saves the form, which was filled from what was read: a setting changed in a terminal since
+   * and left alone in the form stays as it now is.
+   */
   async saveApp(config: SshConfig): Promise<void> {
-    await this.#run(() => sshSetApp(this.#path, config), 'App-level ssh settings saved');
+    const read = this.scopes?.global ?? null;
+    await this.#run(() => sshSetApp(this.#path, config, read), 'App-level ssh settings saved');
   }
 
-  async saveRepo(overrides: SshOverrides): Promise<void> {
+  async saveRepo(overrides: SshOverrides, read = this.scopes?.local ?? null): Promise<void> {
     await this.#run(
-      () => sshSetRepo(this.#path, overrides),
+      () => sshSetRepo(this.#path, overrides, read),
       'This repository’s ssh settings saved',
     );
   }
 
   /** Clears every override, so the repository follows the app level again. */
   async inherit(): Promise<void> {
-    await this.saveRepo({ signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null });
+    await this.saveRepo(
+      { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
+      null,
+    );
   }
 
   /** Creates a key pair and lists it. Does not select it: that is a separate decision. */
