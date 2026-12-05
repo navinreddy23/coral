@@ -2597,11 +2597,74 @@ async fn a_rename_that_cannot_be_put_back_leaves_the_branch_it_made() {
     )
     .await;
     let tip = repo.git(["rev-parse", "bar"]);
+    let log = repo.git(["reflog", "show", "--format=%gs", "bar"]);
     repo.git(["branch", "foo/x"]);
 
-    assert!(loc.undo_step(&runner, true).await.is_err());
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
 
+    assert!(
+        refused.to_string().contains("refs/heads/foo/x"),
+        "{refused}"
+    );
     assert_eq!(repo.git(["rev-parse", "bar"]), tip);
+    // Deleted and made again before the refusal, it had lost every entry.
+    assert_eq!(repo.git(["reflog", "show", "--format=%gs", "bar"]), log);
+}
+
+/// The other way round: a `foo` made since stands where the folder of the `foo/bar` to come
+/// back has to go.
+#[tokio::test]
+async fn a_branch_made_where_the_undo_needs_a_folder_refuses_and_keeps_every_reflog() {
+    let repo = TestRepo::new().write("a.txt", "one\n").commit("one");
+    repo.git(["branch", "foo/bar"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "rename foo/bar",
+        &["branch", "-m", "foo/bar", "baz"],
+    )
+    .await;
+    let log = repo.git(["reflog", "show", "--format=%gs", "baz"]);
+    repo.git(["branch", "foo"]);
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert!(
+        refused.to_string().contains("refs/heads/foo stands"),
+        "{refused}"
+    );
+    assert_eq!(repo.git(["reflog", "show", "--format=%gs", "baz"]), log);
+}
+
+/// Undoing a rename of `foo/bar` to `foo` deletes `foo`, then makes `foo/bar`: a stale lock
+/// there refused that, putting `foo` back was refused too, its folder taken by the lock, and
+/// the error was git's alone, naming neither the branch gone nor its commit.
+#[tokio::test]
+async fn a_branch_that_cannot_be_put_back_is_named_with_its_commit() {
+    let repo = TestRepo::new().write("a.txt", "one\n").commit("one");
+    let repo = repo.write("x.txt", "x\n").commit("only on foo/bar");
+    repo.git(["branch", "foo/bar"]);
+    repo.git(["reset", "-q", "--hard", "HEAD~1"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "rename foo/bar",
+        &["branch", "-m", "foo/bar", "foo"],
+    )
+    .await;
+    let tip = repo.git(["rev-parse", "foo"]);
+    repo.git(["pack-refs", "--all"]);
+    std::fs::create_dir_all(repo.path().join(".git/refs/heads/foo")).unwrap();
+    std::fs::write(repo.path().join(".git/refs/heads/foo/bar.lock"), "").unwrap();
+
+    let failed = loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert!(failed.to_string().contains("refs/heads/foo "), "{failed}");
+    assert!(failed.to_string().contains(&tip), "{failed}");
 }
 
 /// With `status.showUntrackedFiles=no` the guard saw no untracked file, and the undo wrote

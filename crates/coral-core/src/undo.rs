@@ -322,6 +322,38 @@ enum Spot {
     Blocked(usize),
 }
 
+// The folders of a ref's name below its namespace: `refs/heads/a` and `refs/heads/a/b` of
+// `refs/heads/a/b/c`.
+fn folders_of(name: &str) -> Vec<&str> {
+    name.match_indices('/')
+        .skip(2)
+        .map(|(at, _)| &name[..at])
+        .collect()
+}
+
+// Whether one ref stands where a folder of the other's name has to go.
+fn in_the_way(one: &str, other: &str) -> bool {
+    let under = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|rest| rest.starts_with('/'));
+    under(one, other) || under(other, one)
+}
+
+// The error for a ref move that failed after deleting refs and could not put them back: each
+// is named with the commit it was at, which nothing else now holds the way back to.
+fn lost(failed: &CoralError, gone: &[&Move]) -> CoralError {
+    let named: Vec<String> = gone
+        .iter()
+        .filter_map(|(name, now, _)| now.as_ref().map(|oid| format!("{name} {oid}")))
+        .collect();
+    CoralError::Refused {
+        label: "move the refs back",
+        detail: format!(
+            "{failed}. Putting back what was deleted first failed too, so these are gone: {}. \
+             `git update-ref <name> <commit>` makes each again",
+            named.join(", ")
+        ),
+    }
+}
+
 fn spot(root: &std::path::Path, path: &[u8]) -> Spot {
     let mut at = root.to_path_buf();
     let mut end = 0;
@@ -963,6 +995,7 @@ impl RepoLocation {
             }
             _ => None,
         };
+        self.room_for(runner, &moves, label).await?;
         self.move_refs(runner, &moves).await?;
         if let Some(files) = files
             && let Err(e) = self.put_head_back(runner, target, from, files).await
@@ -1032,10 +1065,58 @@ impl RepoLocation {
                 .iter()
                 .map(|(name, now, then)| (name.clone(), then.clone(), now.clone()))
                 .collect();
-            let _ = self
+            if self
                 .ref_transaction(runner, &back.iter().collect::<Vec<_>>())
-                .await;
+                .await
+                .is_err()
+            {
+                return Err(lost(&e, &gone));
+            }
             return Err(e);
+        }
+        Ok(())
+    }
+
+    // Refuses, before anything moves, a ref to be made where one that stays stands in its way:
+    // a `foo/x` made since beside the `foo` to come back, or the other way round. Found by the
+    // second of `move_refs`'s transactions, the first had deleted what the step made, and what
+    // it made again had lost its reflog.
+    async fn room_for(
+        &self,
+        runner: &GitRunner,
+        moves: &[Move],
+        label: &'static str,
+    ) -> Result<(), CoralError> {
+        let made: Vec<&str> = moves
+            .iter()
+            .filter(|(_, now, then)| now.is_none() && then.is_some())
+            .map(|(name, ..)| name.as_str())
+            .collect();
+        if made.is_empty() {
+            return Ok(());
+        }
+        let going: Vec<&str> = moves
+            .iter()
+            .filter(|(.., then)| then.is_none())
+            .map(|(name, ..)| name.as_str())
+            .collect();
+        // A name matches itself and what is under it, so each folder of each name is asked too.
+        let mut cmd = GitCommand::read("for-each-ref", self.display_path())
+            .args(["for-each-ref", "--format=%(refname)"]);
+        for name in &made {
+            cmd = cmd.arg(*name).args(folders_of(name));
+        }
+        let out = runner.output(cmd).await?;
+        let listed = String::from_utf8_lossy(&out.stdout);
+        for stays in listed.lines().filter(|r| !going.contains(r)) {
+            if let Some(name) = made.iter().find(|name| in_the_way(stays, name)) {
+                return Err(CoralError::Refused {
+                    label,
+                    detail: format!(
+                        "{stays} stands where {name} goes back; rename or delete it, then try again"
+                    ),
+                });
+            }
         }
         Ok(())
     }

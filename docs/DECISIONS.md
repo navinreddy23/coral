@@ -795,8 +795,11 @@ A step is taken whole or not at all, so a failed one can be tried again: refs mo
 left there made every later undo say they had moved since. The refs move in two
 `update-ref --stdin` transactions, the deletions and then the rest; one would not do, since
 git will not make `foo` while `foo/bar` stands even in the transaction deleting it, and undoing
-a rename into its own directory has to. When the second fails, on a `foo/x` made since, the
-first is put back, rather than leaving neither name. When HEAD and the files cannot follow, on
+a rename into its own directory has to. A `foo/x` made since, where a name coming back needs
+its folder, or the other way round, is refused before either: deleted and made again, the refs
+had lost their reflogs. When the second fails all the same, on a stale lock, the first is put
+back, and where that fails too the error names each ref gone with its commit, as nothing else
+then does. When HEAD and the files cannot follow, on
 a lock or a branch another tree has checked out, the refs go back while HEAD is still where it
 was; a branch HEAD would go back to that another tree has is refused before anything moves.
 A branch HEAD leaves for another commit is deleted once HEAD has left it: gone first, the
