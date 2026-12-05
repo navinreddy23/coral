@@ -468,7 +468,12 @@ impl RepoLocation {
         scope: Scope<'_>,
         entries: &[(&str, Option<&str>)],
     ) -> Result<(), CoralError> {
-        for (key, value) in self.config_changes(runner, scope, entries).await? {
+        let mut changes = self.config_changes(runner, scope, entries).await?;
+        // Values first and removals last, so each lands where it was checked: git drops a
+        // section an unset empties, and a key set after that went to a new one at the end of the
+        // file, past an include it had been read ahead of.
+        changes.sort_by_key(|(_, value)| value.is_none());
+        for (key, value) in changes {
             self.config_put(runner, scope, key, value).await?;
         }
         Ok(())

@@ -508,7 +508,9 @@ these rules before writing any part, and writes its identity first, through the 
 refused half way, it left the repository committing under the profile's name with the old key.
 A half of the identity the profile leaves unset is the repository's own: unset, git dropped the
 emptied `[user]`, the email went into a new one after an include, and the signing key, landing
-there too, was refused with the rest already written.
+there too, was refused with the rest already written. A name emptied, as a blanked field once
+wrote it, reads as none and is unset, so a save writes every value before any removal: the
+section an unset empties goes only once nothing more is to go into it.
 
 ## A forced push stands on what was read
 

@@ -698,6 +698,58 @@ async fn a_profile_with_an_email_alone_keeps_the_repositorys_name() {
     assert_eq!(own("user.signingkey"), "ALICEKEY");
 }
 
+/// The repository's name emptied, as a blanked field once wrote it, reads as none and is
+/// unset; git then dropped the emptied `[user]`, so the email went to a new one past the
+/// release include, overriding its email there, and the signing key, landing there too, was
+/// refused with the identity already written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_over_an_emptied_name_writes_every_part_ahead_of_an_include() {
+    let repo = coral_core::testutil::TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first");
+    let dir = tempfile::tempdir().unwrap();
+    let release = dir.path().join("release.inc");
+    std::fs::write(
+        &release,
+        "[user]\n\temail = release-bot@example.invalid\n\tsigningkey = RELEASEKEY\n",
+    )
+    .unwrap();
+    repo.git(["config", "--unset-all", "user.email"]);
+    repo.git(["config", "user.name", ""]);
+    repo.git([
+        "config",
+        "includeIf.onbranch:release/**.path",
+        release.to_str().unwrap(),
+    ]);
+    let runner = coral_core::process::GitRunner::discover().await.unwrap();
+    let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+        .await
+        .unwrap();
+    let settings = coral_app_lib::profile::ProfileSettings {
+        user: Identity {
+            name: None,
+            email: Some("alice@example.invalid".to_owned()),
+        },
+        signing: coral_core::signing::SigningOverrides {
+            key: Some("ALICEKEY".to_owned()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    coral_app_lib::profile::apply_here(&runner, &loc, &settings)
+        .await
+        .unwrap();
+
+    let own = |key: &str| repo.git(["config", "--local", "--no-includes", "--get", key]);
+    assert_eq!(own("user.email"), "alice@example.invalid");
+    assert_eq!(own("user.signingkey"), "ALICEKEY");
+    repo.git(["checkout", "--quiet", "-b", "release/1"]);
+    let read = |key: &str| repo.git(["config", "--get", key]);
+    assert_eq!(read("user.email"), "release-bot@example.invalid");
+    assert_eq!(read("user.signingkey"), "RELEASEKEY");
+}
+
 /// The identity is checked with the rest: an email written after an include that sets one
 /// would take its place, and it went in unchecked ahead of the ssh and signing settings.
 #[tokio::test(flavor = "multi_thread")]
