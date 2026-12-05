@@ -114,8 +114,9 @@ impl RepoLocation {
         let mut left_out = self.symbolic_refs(runner).await?;
         left_out.push(STASH.to_owned());
         let (from, target) = (from.without(&left_out), target.without(&left_out));
-        if let Some(name) =
-            moved_since(&now, &from, &target).or_else(|| head_moved(&now, &from, &target))
+        if let Some(name) = moved_since(&now, &from, &target)
+            .or_else(|| head_moved(&now, &from, &target))
+            .or_else(|| landing_moved(&now, &from, &target))
         {
             return Err(CoralError::Refused {
                 label: verb,
@@ -154,6 +155,35 @@ fn head_moved(now: &RefSnapshot, from: &RefSnapshot, target: &RefSnapshot) -> Op
         .iter()
         .any(|(name, _, _)| Some(name) == on_now.as_ref());
     (at(target) != at(from) || moves_it).then(|| "HEAD".to_owned())
+}
+
+// The branch the step puts HEAD back on, when the step itself leaves it alone. Going back to
+// it resets it to where HEAD was then, so whatever it gained since, from a fetch or a commit in
+// another working tree, was left on no branch at all; one deleted since was read as a folder.
+fn landing_moved(now: &RefSnapshot, from: &RefSnapshot, target: &RefSnapshot) -> Option<String> {
+    let branch = target.head_branch.as_ref()?;
+    if from.head_branch.as_ref() == Some(branch) {
+        return None;
+    }
+    let name = format!("refs/heads/{branch}");
+    let stepped = from.diff(target).iter().any(|(moved, _, _)| *moved == name);
+    (!stepped && now.refs.get(&name) != target.head_oid.as_ref()).then_some(name)
+}
+
+impl RepoLocation {
+    // A cherry-pick or revert of several commits that stopped, concluded with a plain commit:
+    // that removes CHERRY_PICK_HEAD and leaves the rest of the run in `sequencer/todo`, which
+    // git still reads as under way and `--continue` picks onto whatever an undo left. Its
+    // first word is what the run does, as `git status` reads it.
+    fn run_left(&self) -> Option<&'static str> {
+        let todo = std::fs::read(self.git_path("sequencer/todo")).ok()?;
+        let word = todo.split(u8::is_ascii_whitespace).next()?;
+        match word {
+            b"pick" | b"p" => Some("cherry-pick"),
+            b"revert" | b"r" => Some("revert"),
+            _ => None,
+        }
+    }
 }
 
 fn under_way(state: OpState) -> Option<&'static str> {
@@ -227,6 +257,29 @@ fn same_place(tracked: &[u8], untracked: &[u8], fold_case: bool) -> bool {
             && same(&path[..folder.len()], folder)
     };
     same(tracked, untracked) || inside(tracked, untracked) || inside(untracked, tracked)
+}
+
+// What is on disk where a commit puts a file.
+enum Spot {
+    Free,
+    Taken,
+    // Something other than a folder where one of the file's folders goes.
+    Blocked,
+}
+
+fn spot(root: &std::path::Path, path: &str) -> Spot {
+    let parts: Vec<&str> = path.split('/').collect();
+    let mut at = root.to_path_buf();
+    for (i, part) in parts.iter().enumerate() {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Err(_) => return Spot::Free,
+            Ok(_) if i + 1 == parts.len() => return Spot::Taken,
+            Ok(meta) if !meta.is_dir() => return Spot::Blocked,
+            Ok(_) => {}
+        }
+    }
+    Spot::Free
 }
 
 // Which copy of the tracked files a comparison is about.
@@ -949,6 +1002,21 @@ impl RepoLocation {
     // A branch with no commit yet cannot be checked out: git answers "pathspec did not match".
     // HEAD naming it is all there is to it, which is all `git checkout -b` changes before the
     // first commit, and all that is left once the first commit is undone.
+    // A name that is no longer a branch is not read as a folder to check out, nor as a
+    // remote's branch of that name to make one from.
+    async fn switch_to(&self, runner: &GitRunner, rev: &str) -> Result<(), CoralError> {
+        runner
+            .output(GitCommand::write("checkout", self.display_path()).args([
+                "checkout",
+                "--quiet",
+                "--no-guess",
+                rev,
+                "--",
+            ]))
+            .await
+            .map(|_| ())
+    }
+
     async fn point_head_at(&self, runner: &GitRunner, branch: &str) -> Result<(), CoralError> {
         let full = format!("refs/heads/{branch}");
         runner
@@ -1014,10 +1082,10 @@ impl RepoLocation {
     ) -> Result<(), CoralError> {
         match (&target.head_branch, &target.head_oid) {
             (Some(branch), Some(_)) if from.head_branch.as_ref() != Some(branch) => {
-                self.checkout(runner, branch).await
+                self.switch_to(runner, branch).await
             }
             (Some(branch), None) => self.point_head_at(runner, branch).await,
-            (None, Some(oid)) if !detached => self.checkout(runner, oid).await,
+            (None, Some(oid)) if !detached => self.switch_to(runner, oid).await,
             _ => Ok(()),
         }
     }
@@ -1096,6 +1164,7 @@ impl RepoLocation {
         if self
             .overwrites_untracked(runner, target, &untracked)
             .await?
+            || self.overwrites_ignored(runner, target).await?
         {
             return Err(CoralError::Refused {
                 label,
@@ -1232,6 +1301,44 @@ impl RepoLocation {
                 .on_disk_as(runner, oid, &String::from_utf8_lossy(path))
                 .await?
             {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    // `status` lists nothing git ignores, and `reset --hard` writes over an ignored file as
+    // readily as an untracked one. Only a path the commit has and the index does not can be
+    // written, so those few are looked for on disk rather than every ignored file listed: a
+    // built tree ignores tens of thousands.
+    async fn overwrites_ignored(
+        &self,
+        runner: &GitRunner,
+        target: &RefSnapshot,
+    ) -> Result<bool, CoralError> {
+        let (Some(oid), Some(root)) = (target.head_oid.as_deref(), &self.workdir) else {
+            return Ok(false);
+        };
+        let out = runner
+            .output(GitCommand::read("diff-index", self.display_path()).args([
+                "diff-index",
+                "--cached",
+                "--no-renames",
+                "--diff-filter=D",
+                "--name-only",
+                "-z",
+                oid,
+                "--",
+            ]))
+            .await?;
+        for path in out.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+            let path = String::from_utf8_lossy(path);
+            let in_the_way = match spot(root, &path) {
+                Spot::Free => false,
+                Spot::Taken => !self.on_disk_as(runner, oid, &path).await?,
+                Spot::Blocked => true,
+            };
+            if in_the_way {
                 return Ok(true);
             }
         }
@@ -1385,7 +1492,7 @@ impl RepoLocation {
         // An operation under way holds HEAD, the index and state of its own. A step taken
         // under a stopped merge moved the branch and then failed on the conflicts, and one at a
         // rebase's edit stop put the branch back while git went on rebasing it.
-        if let Some(op) = under_way(self.op_state()) {
+        if let Some(op) = under_way(self.op_state()).or_else(|| self.run_left()) {
             let detail = format!("a {op} is under way; finish or abort it first");
             return Err(CoralError::Refused {
                 label: verb,

@@ -663,9 +663,14 @@ exactly as it did.
 
 Nothing is stepped while a merge, rebase, cherry-pick, revert or bisect is under way: the
 operation holds HEAD and the index, and a step under it was half done, or put a branch back
-while git went on rebasing it. Nor once HEAD has moved since the step, in a terminal say, where
-the step would move HEAD or the branch it is on now. A detached HEAD moves as a branch does,
-by a reset that keeps the files the step says to keep.
+while git went on rebasing it, nor while the rest of a cherry-pick or revert of several commits
+waits in `sequencer/todo` after its stop was concluded with a plain commit. Nor once HEAD has
+moved since the step, in a terminal say, where the step would move HEAD or the branch it is on
+now. Nor when the branch a step puts HEAD back on has moved or gone since and the step does not
+move it itself: going back resets it to where HEAD was, and what it had gained since, from a
+fetch or a commit in another working tree, was left on no branch at all. The checkout is
+`--no-guess <name> --`, so a name is never taken for a folder or a remote's branch. A detached
+HEAD moves as a branch does, by a reset that keeps the files the step says to keep.
 
 A step is taken whole or not at all, so a failed one can be tried again: refs moved and then
 left there made every later undo say they had moved since. The refs move in two
@@ -677,6 +682,9 @@ a lock or a branch another tree has checked out, the refs go back while HEAD is 
 was; a branch HEAD would go back to that another tree has is refused before anything moves.
 The guard against writing over an untracked file lists every one by name, whatever
 `status.showUntrackedFiles` says, and a file made executable since is not the commit's copy.
+An ignored file is as much the only copy, and `status` lists none: the paths the commit has and
+the index does not, the only ones a hard reset can write, are looked for on disk instead of
+listing every ignored file a built tree holds.
 
 ## A push is not something undo offers
 

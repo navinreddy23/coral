@@ -2606,3 +2606,220 @@ async fn undoing_a_reset_keeps_a_file_made_executable_since() {
     let mode = std::fs::metadata(&script).unwrap().permissions().mode();
     assert_eq!(mode & 0o111, 0o111, "still executable");
 }
+
+/// main at one commit and feature at another, with HEAD on main, and a commit `elsewhere`
+/// on a branch of its own that main can be moved to from outside the step.
+fn two_branches_and_a_commit_elsewhere() -> (TestRepo, String) {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    repo.git(["checkout", "-q", "-b", "feature"]);
+    let repo = repo.write("f.txt", "feature\n").commit("the feature");
+    repo.git(["checkout", "-q", "-b", "elsewhere", "main"]);
+    let repo = repo
+        .write("e.txt", "fetched\n")
+        .commit("what a fetch brought");
+    let elsewhere = repo.git(["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git(["checkout", "-q", "main"]);
+    repo.git(["branch", "-q", "-D", "elsewhere"]);
+    (repo, elsewhere)
+}
+
+/// Undoing a checkout goes back to the branch, not to the commit it was on then: moving it
+/// back there left what it had gained since on no branch at all.
+#[tokio::test]
+async fn undoing_a_checkout_leaves_a_branch_that_moved_since_where_it_is() {
+    let (repo, elsewhere) = two_branches_and_a_commit_elsewhere();
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "checkout feature",
+        &["checkout", "-q", "feature"],
+    )
+    .await;
+    repo.git(["update-ref", "refs/heads/main", &elsewhere]);
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert!(refused.to_string().contains("main has moved"), "{refused}");
+    assert_eq!(repo.git(["rev-parse", "main"]).trim(), elsewhere);
+    assert_eq!(
+        repo.git(["symbolic-ref", "--short", "HEAD"]).trim(),
+        "feature"
+    );
+}
+
+/// The same going forwards: redoing the checkout once the branch has moved.
+#[tokio::test]
+async fn redoing_a_checkout_leaves_a_branch_that_moved_since_where_it_is() {
+    let (repo, elsewhere) = two_branches_and_a_commit_elsewhere();
+    let (runner, loc) = open(&repo).await;
+    repo.git(["checkout", "-q", "feature"]);
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "checkout main",
+        &["checkout", "-q", "main"],
+    )
+    .await;
+    loc.undo_step(&runner, true).await.unwrap();
+    repo.git(["update-ref", "refs/heads/main", &elsewhere]);
+
+    let refused = loc.undo_step(&runner, false).await.unwrap_err();
+
+    assert!(refused.to_string().contains("main has moved"), "{refused}");
+    assert_eq!(repo.git(["rev-parse", "main"]).trim(), elsewhere);
+    assert_eq!(
+        repo.git(["symbolic-ref", "--short", "HEAD"]).trim(),
+        "feature"
+    );
+}
+
+/// A branch deleted since, with a folder of the same name: `git checkout docs` read the name
+/// as the folder, stayed on feature, and the reset after it moved feature back instead.
+#[tokio::test]
+async fn undoing_a_checkout_of_a_branch_deleted_since_moves_nothing() {
+    let repo = TestRepo::new()
+        .write("docs/index.md", "docs\n")
+        .commit("base");
+    repo.git(["branch", "docs"]);
+    repo.git(["checkout", "-q", "docs"]);
+    repo.git(["checkout", "-q", "-b", "feature"]);
+    let repo = repo.write("f.txt", "feature\n").commit("the feature");
+    let tip = repo.git(["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git(["checkout", "-q", "docs"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "checkout feature",
+        &["checkout", "-q", "feature"],
+    )
+    .await;
+    repo.git(["branch", "-q", "-D", "docs"]);
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    assert_eq!(repo.git(["rev-parse", "feature"]).trim(), tip);
+    assert_eq!(
+        repo.git(["symbolic-ref", "--short", "HEAD"]).trim(),
+        "feature"
+    );
+}
+
+/// A step that makes the branch it checks out moves that branch itself: redoing it is not
+/// going back to a branch that has moved, though the branch is not there to compare.
+#[tokio::test]
+async fn redoing_a_branch_made_and_checked_out_makes_it_again() {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "create branch topic",
+        &["checkout", "-q", "-b", "topic"],
+    )
+    .await;
+    loc.undo_step(&runner, true).await.unwrap();
+
+    loc.undo_step(&runner, false).await.unwrap();
+
+    assert_eq!(
+        repo.git(["symbolic-ref", "--short", "HEAD"]).trim(),
+        "topic"
+    );
+}
+
+/// A file git ignores is still the only copy of what is in it. `status` lists none of them, so
+/// the guard saw nothing where the undo put a tracked file back, and wrote over it.
+#[tokio::test]
+async fn an_ignored_file_where_the_undo_puts_a_tracked_one_refuses() {
+    let repo = TestRepo::new()
+        .write("local.cfg", "default=1\n")
+        .commit("base");
+    repo.git(["rm", "-q", "local.cfg"]);
+    let repo = repo.write(".gitignore", "local.cfg\n");
+    repo.git(["add", ".gitignore"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "commit",
+        &["commit", "-q", "-m", "stop tracking local.cfg"],
+    )
+    .await;
+    let repo = repo.write("local.cfg", "my secret settings\n");
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert!(refused.to_string().contains("does not track"), "{refused}");
+    let kept = std::fs::read_to_string(repo.path().join("local.cfg")).unwrap();
+    assert_eq!(kept, "my secret settings\n");
+}
+
+/// The same for an ignored file where the undo puts back a folder.
+#[tokio::test]
+async fn an_ignored_file_where_the_undo_puts_a_folder_refuses() {
+    let repo = TestRepo::new()
+        .write("build/keep.txt", "kept\n")
+        .commit("base");
+    repo.git(["rm", "-q", "-r", "build"]);
+    let repo = repo.write(".gitignore", "build\n");
+    repo.git(["add", ".gitignore"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "commit",
+        &["commit", "-q", "-m", "stop tracking build"],
+    )
+    .await;
+    let repo = repo.write("build", "a log\n");
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    let kept = std::fs::read_to_string(repo.path().join("build")).unwrap();
+    assert_eq!(kept, "a log\n");
+}
+
+/// A cherry-pick of several commits that stopped, concluded with a plain commit: git has no
+/// `CHERRY_PICK_HEAD` left but the rest of the run is still under way, and `--continue` picks it
+/// onto whatever an undo leaves.
+#[tokio::test]
+async fn nothing_is_undone_while_the_rest_of_a_cherry_pick_run_waits() {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    repo.git(["checkout", "-q", "-b", "side"]);
+    let repo = repo
+        .write("b.txt", "b\n")
+        .commit("side b")
+        .write("a.txt", "side\n")
+        .commit("side a")
+        .write("c.txt", "c\n")
+        .commit("side c");
+    repo.git(["checkout", "-q", "main"]);
+    let repo = repo.write("a.txt", "main\n").commit("main a");
+    let stopped = repo
+        .command(["cherry-pick", "side~2", "side~1", "side"])
+        .output()
+        .unwrap();
+    assert!(!stopped.status.success(), "stops on side a");
+    let repo = repo.write("a.txt", "both\n");
+    repo.git(["add", "a.txt"]);
+    repo.git(["commit", "-q", "--no-edit"]);
+    assert!(repo.path().join(".git/sequencer/todo").exists());
+    let (runner, loc) = open(&repo).await;
+    step(&repo, &loc, &runner, "create tag t", &["tag", "t"]).await;
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert!(
+        refused.to_string().contains("cherry-pick is under way"),
+        "{refused}"
+    );
+    assert!(repo.git(["tag", "--list", "t"]).contains('t'));
+}
