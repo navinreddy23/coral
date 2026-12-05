@@ -6150,3 +6150,43 @@ describe('where the keys go after a question, and what opens over work that wait
     expect(container.querySelector('[role="dialog"]')?.textContent).toContain('Branch for: Fix the thing');
   });
 });
+
+describe('keys typed in the terminal', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('change nothing in the repository', async () => {
+    // xterm passes Ctrl+Shift with a letter on to the window, and one slip in the shell staged
+    // or unstaged every file: a staging built hunk by hunk was thrown away.
+    const status = {
+      entries: [
+        { path: 'a.txt', index: 'unmodified', worktree: 'modified', oldPath: null },
+        { path: 'b.txt', index: 'modified', worktree: 'unmodified', oldPath: null },
+      ],
+      conflicted: [],
+    };
+    const { container } = await shell({
+      repo_status: status,
+      stage_paths: status,
+      terminal_open: { id: 11, shell: '/bin/sh' },
+      terminal_listening: null,
+      terminal_resize: null,
+      terminal_write: null,
+      terminal_close: null,
+    });
+    const keys = await waitFor(() => {
+      const typed = container.querySelector<HTMLTextAreaElement>('[data-panel="terminal"] textarea');
+      if (!typed) throw new Error('no terminal yet');
+      return typed;
+    });
+    keys.focus();
+    invoke.mockClear();
+    for (const key of ['S', 'U']) {
+      await fireEvent.keyDown(keys, { key, code: `Key${key}`, ctrlKey: true, shiftKey: true });
+    }
+    await new Promise((r) => setTimeout(r, 50));
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'stage_paths')).toEqual([]);
+  });
+});

@@ -468,7 +468,8 @@ search, Recover, the activity logs, a new submodule's form), and under any dialo
 not offered, and the status bar's logs and update and the new tab's `+` open nothing: drawn
 beneath it, such a view took the keys out of sight, and Escape closed it rather than the
 dialog in front, and the start page took the place of a request form with what was typed.
-Whatever closes hands the focus back to where it was.
+Whatever closes hands the focus back to where it was. A key typed in the terminal runs none of
+the repository's actions: Ctrl+Shift+S there is the shell's, not Stage all.
 
 ## Profiles
 

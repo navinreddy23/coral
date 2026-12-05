@@ -194,7 +194,7 @@
   import { ViewsState, type PanelState } from '../state/views.svelte';
   import { UpdateState } from '../state/update.svelte';
   import { AutoFetchState } from '../state/autofetch.svelte';
-  import { isTextTarget, keyEventOf, resolve, tabJump } from '../state/shortcuts';
+  import { isTextTarget, keyEventOf, resolve, tabJump, type Binding } from '../state/shortcuts';
   import { land, landOn, placeOf, stayOn } from './rows';
   import { cycleRegion } from './region';
   import Shortcuts from './Shortcuts.svelte';
@@ -408,7 +408,7 @@
     }
 
     const binding = resolve(e, isTextTarget(event.target) ? 'message' : 'global');
-    if (!binding || !LIVE.has(binding.id) || !applies(binding.id, event.target)) return;
+    if (!binding || !LIVE.has(binding.id) || !applies(binding, event.target)) return;
     event.preventDefault();
 
     switch (binding.id) {
@@ -1491,6 +1491,14 @@
    * The graph's rows are kept out of the tab order, so a key meant for it arrives from the
    * page itself or from the row the pointer last clicked.
    */
+  function typedInTerminal(target: EventTarget | null): boolean {
+    return (
+      isTextTarget(target) &&
+      target instanceof Element &&
+      target.closest('[data-panel="terminal"]') !== null
+    );
+  }
+
   function onGraph(target: EventTarget | null): boolean {
     if (target === document.body || target === document.documentElement) return true;
     return target instanceof Element && target.closest('button.hit') !== null;
@@ -1530,7 +1538,10 @@
    * that move the focus or close a view are left alone while something covers the window,
    * which holds the focus itself.
    */
-  function applies(id: string, target: EventTarget | null): boolean {
+  function applies({ id, group }: Binding, target: EventTarget | null): boolean {
+    // A key typed in the shell is the shell's, and xterm passes Ctrl+Shift with a letter on:
+    // one slip there staged or unstaged every file, a staging built hunk by hunk thrown away.
+    if (group === 'Repo actions' && typedInTerminal(target)) return false;
     if (id === 'files.focus') return onGraph(target) && !covered();
     if (id === 'view.close') return (diff.path !== null || grep.at !== null) && !covered();
     if (id === 'pane.next' || id === 'pane.previous') return !covered();

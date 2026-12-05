@@ -1129,6 +1129,11 @@ because WebKitGTK puts a focused text field on a compositing layer of its own, w
 over anything positioned beside it. The summary's character count had been hidden that way
 whenever the summary had focus, which is the only time it was meant to show.
 
+A key typed in the terminal is the shell's. xterm turns no Ctrl+Shift with a letter into
+anything and lets it on to the window, where Ctrl+Shift+S or U, read as a field's key that
+the window's shortcuts still answer, staged or unstaged every file, and a staging built hunk
+by hunk was gone. None of the repository's actions answers a key typed there.
+
 A suggestion is put in with `execCommand('insertText')` so that a field that keeps an undo
 history keeps it. WebKitGTK keeps none for a text field here, so on Linux Ctrl+Z cannot take a
 correction back; it at least no longer undoes the last commit, which it did before.
