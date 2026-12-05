@@ -5555,4 +5555,54 @@ describe('what the palette and the menus offer over a sheet', () => {
 
     expect(view.container.querySelector('.prefs')).toBeNull();
   });
+
+  it('opens no settings from the gear over Recover, which is no sheet but covers the window', async () => {
+    // Preferences came up beneath Recover and took the keys, and Escape closed it rather than
+    // Recover; Ctrl+comma already opened nothing there.
+    const view = await shell(withRequests);
+    const box = await palette(view.container);
+    await fireEvent.input(box, { target: { value: 'recover lost work' } });
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => {
+      if (!document.querySelector('[role="dialog"][aria-label="Recover lost work"]')) throw new Error('no recover');
+    });
+
+    await fireEvent.click(view.getByLabelText('Settings'));
+    const item = await waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>('.menu button.row')].find((b) =>
+        b.textContent?.includes('Settings…'),
+      );
+      if (!found) throw new Error('no settings item yet');
+      return found;
+    });
+    await fireEvent.click(item);
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(view.container.querySelector('.prefs')).toBeNull();
+  });
+
+  it('opens no new tab over the request form, which took what was typed in it', async () => {
+    // The start page replaced the body the form was in, and coming back opened it empty.
+    const { container } = await shell(withRequests);
+    const form = await requestForm(container);
+    const body = form.querySelector('textarea') as HTMLTextAreaElement;
+    await fireEvent.input(body, { target: { value: 'Three paragraphs explaining the change' } });
+
+    await fireEvent.click(container.querySelector('nav button.add') as HTMLButtonElement);
+    await new Promise((r) => setTimeout(r, 30));
+
+    const still = document.querySelector<HTMLElement>('[role="dialog"][aria-label^="New "]');
+    expect(still?.querySelector('textarea')?.value).toBe('Three paragraphs explaining the change');
+  });
+
+  it('opens no activity log from the status bar beneath the request form', async () => {
+    const { container } = await shell(withRequests);
+    await requestForm(container);
+
+    const logs = container.querySelector<HTMLButtonElement>('button[title^="Activity logs"]');
+    await fireEvent.click(logs as HTMLButtonElement);
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(document.querySelector('[role="dialog"][aria-label="Activity logs"]')).toBeNull();
+  });
 });

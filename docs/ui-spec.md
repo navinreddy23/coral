@@ -451,9 +451,11 @@ or a name being edited before the sheet it is in, a sheet first, then a file ope
 graph, then a new tab's start page. The palette opens over a sheet such as Preferences; the
 help sheet and Preferences open over no other dialog, and `Ctrl+/` closes the help sheet again.
 Over a sheet the palette offers no command that opens a view of its own (Preferences, the code
-search, Recover, the activity logs, a new submodule's form), and the gear's Settings and the
-profile chip's Manage profiles are not offered under one: drawn beneath it, such a view took
-the keys out of sight, and Escape closed it rather than the sheet in front.
+search, Recover, the activity logs, a new submodule's form), and under any dialog, as
+`Ctrl+,` opens nothing there, the gear's Settings and the profile chip's Manage profiles are
+not offered, and the status bar's logs and update and the new tab's `+` open nothing: drawn
+beneath it, such a view took the keys out of sight, and Escape closed it rather than the
+dialog in front, and the start page took the place of a request form with what was typed.
 Whatever closes hands the focus back to where it was.
 
 ## Profiles

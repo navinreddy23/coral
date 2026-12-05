@@ -3922,11 +3922,22 @@
   }
 
   /**
-   * Whether a sheet is on top. Preferences, the code search and the other views opened from a
-   * menu or the palette are drawn beneath one, and took the keys there out of sight.
+   * Whether a sheet is on top, the only dialog the palette opens over. Preferences, the code
+   * search and the other views opened from it are drawn beneath one, and took the keys there
+   * out of sight.
    */
   function underSheet(): boolean {
     return topModal()?.dataset.layer === 'sheet';
+  }
+
+  /**
+   * Whether any dialog is on top, where Ctrl+comma opens nothing. The gear, the profile chip
+   * and the status bar are still in reach under Recover, the activity logs, the remotes and
+   * the request form, and Preferences or the logs opened from them came up beneath it with
+   * the keys, so Escape closed what nobody could see.
+   */
+  function underDialog(): boolean {
+    return topModal() !== undefined;
   }
 
   /** Opens the settings page, on a named pane when something asked for one. */
@@ -5562,7 +5573,7 @@
       x: box.right,
       y: box.bottom + 4,
       items: [
-        { kind: 'item', label: 'Settings…', hint: 'Ctrl ,', disabled: underSheet(), run: () => openPreferences() },
+        { kind: 'item', label: 'Settings…', hint: 'Ctrl ,', disabled: underDialog(), run: () => openPreferences() },
         { kind: 'separator' },
         themed('light', 'Light theme'),
         themed('dark', 'Dark theme'),
@@ -5596,7 +5607,7 @@
           run: () => void changeProfile(profile.id),
         })),
         { kind: 'separator' },
-        { kind: 'item', label: 'Manage profiles…', disabled: underSheet(), run: () => openPreferences('profiles') },
+        { kind: 'item', label: 'Manage profiles…', disabled: underDialog(), run: () => openPreferences('profiles') },
       ],
     };
   }
@@ -6622,7 +6633,11 @@
     onDrag={stripDrag}
     onDoubleClick={stripDoubleClick}
     onMenu={stripMenu}
-    onOpenTab={openAnother}
+    onOpenTab={() => {
+      // As Ctrl+T, nothing under a dialog: the start page takes the place of the body the
+      // dialog is in, and a request form came back empty.
+      if (!underDialog()) openAnother();
+    }}
     onCloseNew={() => (showStart = false)}
     onPickTab={() => (showStart = false)}
     onAsk={askText}
@@ -7419,11 +7434,15 @@
       changed={worktree.status?.entries.length ?? 0}
       gitVersion={info.gitVersion}
       host={hosting.view}
-      onLogs={() => openActivity()}
+      onLogs={() => {
+        if (!underDialog()) openActivity();
+      }}
       onHost={() => (showHostAccount = true)}
       onPlace={() => void placeHost()}
       update={updates.available ? (updates.result?.latest ?? null) : null}
-      onUpdate={() => openPreferences('about')}
+      onUpdate={() => {
+        if (!underDialog()) openPreferences('about');
+      }}
       shallow={info.shallow}
       onShallow={(event) => deepenMenu(event)}
       uninitialised={absentSubmodules.length}
