@@ -330,7 +330,9 @@ when it differs from the profile, and offers one button. A repository is somebod
 changing how it records authorship because they looked at it is not a thing to do without
 being asked. That button writes only what the profile sets: a profile that names no ssh key
 leaves the repository's own command, and its public key, where they are, as a profile kept
-from 1.9.4 with a credential helper alone did not.
+from 1.9.4 with a credential helper alone did not, and a signing setting the profile leaves
+unset is the repository's own, where a key alone unset its format, its program and whether
+it signed.
 
 ## What a profile does not own
 

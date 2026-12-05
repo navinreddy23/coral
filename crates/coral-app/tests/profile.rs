@@ -739,3 +739,89 @@ async fn a_profile_whose_identity_would_be_refused_writes_none_of_it() {
     assert!(refused.to_string().contains("id.inc"), "{refused}");
     assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
 }
+
+// One key of the repository's own file, `None` when it sets none.
+fn own_value(repo: &coral_core::testutil::TestRepo, key: &str) -> Option<String> {
+    let out = repo
+        .command(["config", "--local", "--get", key])
+        .output()
+        .unwrap();
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// A profile naming only a signing key keeps the rest of the repository's signing: written as
+/// given, it unset the repository's format, program and switches, and an ssh key went to gpg.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_naming_a_signing_key_alone_keeps_the_repositorys_other_signing() {
+    let repo = coral_core::testutil::TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first");
+    repo.git(["config", "gpg.format", "ssh"]);
+    repo.git(["config", "gpg.ssh.program", "/opt/signer/ssh-sign"]);
+    repo.git(["config", "gpg.program", "/usr/bin/gpg2"]);
+    repo.git(["config", "commit.gpgsign", "true"]);
+    repo.git(["config", "tag.gpgSign", "true"]);
+    let runner = coral_core::process::GitRunner::discover().await.unwrap();
+    let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+        .await
+        .unwrap();
+    let settings = coral_app_lib::profile::ProfileSettings {
+        signing: coral_core::signing::SigningOverrides {
+            key: Some("/keys/alice.pub".to_owned()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    coral_app_lib::profile::apply_here(&runner, &loc, &settings)
+        .await
+        .unwrap();
+
+    let own = |key: &str| own_value(&repo, key);
+    assert_eq!(own("user.signingkey").as_deref(), Some("/keys/alice.pub"));
+    assert_eq!(own("gpg.format").as_deref(), Some("ssh"));
+    assert_eq!(
+        own("gpg.ssh.program").as_deref(),
+        Some("/opt/signer/ssh-sign")
+    );
+    assert_eq!(own("gpg.program").as_deref(), Some("/usr/bin/gpg2"));
+    assert_eq!(own("commit.gpgsign").as_deref(), Some("true"));
+    assert_eq!(own("tag.gpgSign").as_deref(), Some("true"));
+}
+
+/// One naming a format alone leaves the programs where they are: the repository's for the new
+/// format was cleared, as the profile named none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_naming_a_format_alone_leaves_the_repositorys_programs() {
+    let repo = coral_core::testutil::TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first");
+    repo.git(["config", "gpg.format", "openpgp"]);
+    repo.git(["config", "gpg.program", "/usr/bin/gpg2"]);
+    repo.git(["config", "gpg.ssh.program", "/opt/signer/ssh-sign"]);
+    let runner = coral_core::process::GitRunner::discover().await.unwrap();
+    let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+        .await
+        .unwrap();
+    let settings = coral_app_lib::profile::ProfileSettings {
+        signing: coral_core::signing::SigningOverrides {
+            format: Some(coral_core::signing::SigningFormat::Ssh),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    coral_app_lib::profile::apply_here(&runner, &loc, &settings)
+        .await
+        .unwrap();
+
+    let own = |key: &str| own_value(&repo, key);
+    assert_eq!(own("gpg.format").as_deref(), Some("ssh"));
+    assert_eq!(own("gpg.program").as_deref(), Some("/usr/bin/gpg2"));
+    assert_eq!(
+        own("gpg.ssh.program").as_deref(),
+        Some("/opt/signer/ssh-sign")
+    );
+}

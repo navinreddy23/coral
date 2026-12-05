@@ -542,13 +542,14 @@ pub async fn apply_here(
         Some(ssh_from_profile(runner, loc, &settings.ssh).await?)
     };
     let user = identity_from_profile(runner, loc, &settings.user).await?;
+    let signing = signing_from_profile(runner, loc, &settings.signing).await?;
     let format = signing_format(runner, loc, settings).await;
     // The identity is written first and refused, if it is, before anything is written.
     if let Some(ssh) = &ssh {
         loc.ssh_local_writable(runner, ssh).await?;
     }
-    if !settings.signing.is_empty() {
-        loc.signing_local_writable(runner, &settings.signing, format)
+    if let Some((own, signing)) = &signing {
+        loc.signing_local_writable(runner, own, signing, format)
             .await?;
     }
     if let Some(user) = &user {
@@ -557,9 +558,8 @@ pub async fn apply_here(
     if let Some(ssh) = &ssh {
         loc.set_ssh_local(runner, ssh).await?;
     }
-    if !settings.signing.is_empty() {
-        loc.set_signing_local(runner, &settings.signing, format)
-            .await?;
+    if let Some((own, signing)) = &signing {
+        loc.edit_signing_local(runner, own, signing, format).await?;
     }
     Ok(())
 }
@@ -582,6 +582,31 @@ async fn identity_from_profile(
         name: profile.name.clone().or(own.name),
         email: profile.email.clone().or(own.email),
     }))
+}
+
+// The repository's own signing, and what a profile puts over it, `None` when it sets none: a
+// setting it leaves unset is the repository's own, where a key alone unset its format, its
+// program and whether it signs.
+async fn signing_from_profile(
+    runner: &coral_core::process::GitRunner,
+    loc: &coral_core::repo::RepoLocation,
+    profile: &SigningOverrides,
+) -> Result<Option<(SigningOverrides, SigningOverrides)>, coral_core::error::CoralError> {
+    if profile.is_empty() {
+        return Ok(None);
+    }
+    let own = loc
+        .signing_scopes(runner, coral_core::config::AppConfig::default())
+        .await?
+        .local;
+    let over = SigningOverrides {
+        format: profile.format.or(own.format),
+        program: profile.program.clone().or_else(|| own.program.clone()),
+        key: profile.key.clone().or_else(|| own.key.clone()),
+        sign_commits: profile.sign_commits.or(own.sign_commits),
+        sign_tags: profile.sign_tags.or(own.sign_tags),
+    };
+    Ok(Some((own, over)))
 }
 
 /// The ssh settings a profile puts on a repository: a profile that names no key leaves the

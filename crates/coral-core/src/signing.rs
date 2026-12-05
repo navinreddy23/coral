@@ -233,23 +233,19 @@ impl RepoLocation {
             .await
     }
 
-    /// Refuses, writing nothing, what [`Self::set_signing_local`] would refuse.
+    /// Refuses, writing nothing, what [`Self::edit_signing_local`] would refuse.
     ///
     /// # Errors
     /// [`CoralError::Refused`] as the save would be; otherwise git failures.
     pub async fn signing_local_writable(
         &self,
         runner: &GitRunner,
-        overrides: &SigningOverrides,
+        read: &SigningOverrides,
+        edited: &SigningOverrides,
         format: SigningFormat,
     ) -> Result<(), CoralError> {
-        let program = self.program_key(runner, Scope::Repository, format).await?;
-        let entries = local_entries(overrides, &program);
-        let entries: Vec<(&str, Option<&str>)> = entries
-            .iter()
-            .map(|(key, value)| (key.as_str(), *value))
-            .collect();
-        self.config_changes(runner, Scope::Repository, &entries)
+        let (read, entries) = self.local_edit(runner, read, edited, format).await?;
+        self.config_changes(runner, Scope::Repository, &changed(&entries, Some(&read)))
             .await
             .map(|_| ())
     }
@@ -265,6 +261,20 @@ impl RepoLocation {
         edited: &SigningOverrides,
         format: SigningFormat,
     ) -> Result<(), CoralError> {
+        let (read, entries) = self.local_edit(runner, read, edited, format).await?;
+        self.save_signing(runner, Scope::Repository, &entries, Some(&read))
+            .await
+    }
+
+    // The entries of this repository's overrides as a form read them and as it sends them
+    // back, a program left as read under the name it was read under.
+    async fn local_edit<'a>(
+        &self,
+        runner: &GitRunner,
+        read: &'a SigningOverrides,
+        edited: &'a SigningOverrides,
+        format: SigningFormat,
+    ) -> Result<(Entries<'a>, Entries<'a>), CoralError> {
         let read_format = read.format.unwrap_or(format);
         let was = self
             .program_key(runner, Scope::Repository, read_format)
@@ -274,10 +284,7 @@ impl RepoLocation {
         } else {
             self.program_key(runner, Scope::Repository, format).await?
         };
-        let read = local_entries(read, &was);
-        let entries = local_entries(edited, &program);
-        self.save_signing(runner, Scope::Repository, &entries, Some(&read))
-            .await
+        Ok((local_entries(read, &was), local_entries(edited, &program)))
     }
 
     // With what a form read, only the settings it changes: it sends back every one it shows,
@@ -291,13 +298,8 @@ impl RepoLocation {
         entries: &[(String, Option<&str>)],
         read: Option<&[(String, Option<&str>)]>,
     ) -> Result<(), CoralError> {
-        let changing: Vec<(&str, Option<&str>)> = entries
-            .iter()
-            .enumerate()
-            .filter(|(at, entry)| read.is_none_or(|read| read.get(*at) != Some(*entry)))
-            .map(|(_, (key, value))| (key.as_str(), *value))
-            .collect();
-        self.config_save(runner, scope, &changing).await
+        self.config_save(runner, scope, &changed(entries, read))
+            .await
     }
 
     /// One configuration value as it applies here, or empty when unset.
@@ -379,6 +381,22 @@ impl RepoLocation {
         }
         Ok(format!("gpg.{}.program", format.config_value()))
     }
+}
+
+// Each setting with the value written for it, `None` to clear it.
+type Entries<'a> = Vec<(String, Option<&'a str>)>;
+
+// The entries that differ from what was read in the same place, or all of them, read nothing.
+fn changed<'e>(
+    entries: &'e [(String, Option<&'e str>)],
+    read: Option<&[(String, Option<&str>)]>,
+) -> Vec<(&'e str, Option<&'e str>)> {
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(at, entry)| read.is_none_or(|read| read.get(*at) != Some(*entry)))
+        .map(|(_, (key, value))| (key.as_str(), *value))
+        .collect()
 }
 
 // The settings in the order both levels keep them, each under the key git reads: the program's
