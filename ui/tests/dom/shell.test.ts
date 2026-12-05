@@ -5150,4 +5150,105 @@ describe('a refused push among everything else going on', () => {
 
     expect(sent().map((a) => a.kind)).toEqual(['push']);
   });
+
+  it('keeps the tag notice when its replacement is turned away with another tab in front', async () => {
+    // The replacement, refused once the other tab was in front, read as done, and took down
+    // the notice that the remote kept its own v1.
+    const OTHER = '/other';
+    let active = 1;
+    const session = () => ({
+      tabs: [
+        { id: 1, path: REPO, group: null },
+        { id: 2, path: OTHER, group: null },
+      ],
+      active,
+      groups: [],
+    });
+    const { container } = await shell({
+      session_get: () => session(),
+      tab_open: () => session(),
+      tab_activate: (args: { id: number }) => {
+        active = Number(args.id);
+        return session();
+      },
+      open_repo: (args: { path: string }) => ({
+        path: args.path,
+        gitDir: `${args.path}/.git`,
+        gitVersion: '2.43.0',
+        head: { kind: 'branch', name: 'master' },
+        state: 'clean',
+        commitGraph: true,
+      }),
+      repo_refs: (args: { path: string }) =>
+        args.path === REPO
+          ? [
+              {
+                name: 'refs/tags/v1',
+                short: 'v1',
+                kind: { kind: 'tag' },
+                target: frameOids[0] ?? 'e'.repeat(40),
+                peeled: null,
+                upstream: null,
+                ahead: 0,
+                behind: 0,
+                row: 0,
+              },
+            ]
+          : [],
+      repo_action: (args: { action: { kind: string; forceWithLease?: boolean } }) =>
+        args.action.forceWithLease !== true
+          ? {
+              what: 'push',
+              conflicted: true,
+              stopped: false,
+              message: 'refs/tags/v1 -> refs/tags/v1 [rejected] (already exists)',
+            }
+          : new Promise((resolve) =>
+              setTimeout(
+                () =>
+                  resolve({
+                    what: 'push',
+                    conflicted: true,
+                    stopped: false,
+                    message: 'refs/tags/v1 -> refs/tags/v1 [remote rejected] (pre-receive hook declined)',
+                  }),
+                150,
+              ),
+            ),
+    });
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+    const pill = await waitFor(() => {
+      const found = [...container.querySelectorAll('button.pill')].find((b) =>
+        b.getAttribute('title')?.startsWith('v1\n'),
+      );
+      if (!found) throw new Error('no v1 pill');
+      return found as HTMLElement;
+    });
+    await fireEvent.contextMenu(pill);
+    const item = await waitFor(() => {
+      const found = [...container.querySelectorAll('.menu .label')].find(
+        (e) => e.textContent?.trim() === 'Push v1 to origin',
+      );
+      if (!found) throw new Error('no push item');
+      return found.closest('button') as HTMLButtonElement;
+    });
+    await fireEvent.click(item);
+    const asked = await waitFor(() => {
+      const d = container.querySelector('[role="dialog"]');
+      if (!d?.textContent?.includes('The remote refused it')) throw new Error('no question');
+      return d as HTMLElement;
+    });
+    const replace = [...asked.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Replace v1 on the remote',
+    );
+    await fireEvent.click(replace as HTMLButtonElement);
+    const other = [...container.querySelectorAll('.tab .pick')].find(
+      (b) => b.getAttribute('title') === OTHER,
+    ) as HTMLElement;
+    await fireEvent.click(other);
+    await new Promise((r) => setTimeout(r, 300));
+
+    const toasts = [...container.querySelectorAll('.toast')].map((t) => t.textContent ?? '');
+    expect(toasts.some((t) => t.includes('already exists'))).toBe(true);
+  });
 });

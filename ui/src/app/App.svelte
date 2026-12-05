@@ -1779,11 +1779,15 @@
       outcome.stopped,
     );
     const announced = toasts.push(said.kind, said.title, said.detail, path);
+    // A push the remote turned away ran without failing, and says so whichever tab is in
+    // front by now: read as landed, a tag's refused replacement took down the notice that
+    // the remote kept its own.
+    const landed = !((action.kind === 'push' || action.kind === 'forcePush') && outcome.conflicted);
     // An operation that stopped on conflicts says so until it is dismissed, which is right for
     // a failure nobody was watching and wrong once the window itself has settled it: the notice
     // sat in the corner through resolving that merge, committing it and everything after.
     // Only for the tab in front: its dismissal follows this tab's merge state.
-    if (away) return true;
+    if (away) return landed;
     // Not for a push: one the remote turned away comes back marked conflicted too, and a merge
     // begun and ended in the terminal afterwards took its notice down with it.
     if ((outcome.conflicted || outcome.stopped) && action.kind !== 'push' && action.kind !== 'forcePush') {
@@ -1801,7 +1805,7 @@
       wasRejected(outcome.message)
     ) {
       await offerToForce(action, outcome.message, announced, path);
-      if (!here()) return true;
+      if (!here()) return landed;
     }
 
     // Stashes always, not only when a ref moved. The stack is a reflog rather than a ref, so
@@ -1815,20 +1819,20 @@
       bisect.load(path),
       stashes.load(path),
     ]);
-    if (!here()) return true;
+    if (!here()) return landed;
     if (outcome.stopped) merge.stoppedBy(outcome.message, outcome.conflicted);
     // A working tree added or removed moves no ref, so nothing below reloads the list, and the
     // watcher does not see it either: a new working tree from a commit's menu was in git and
     // nowhere in the window until something else happened to read the list again.
     if (action.kind === 'worktreeAdd' || action.kind === 'worktreeRemove') {
       await worktrees.load(path);
-      if (!here()) return true;
+      if (!here()) return landed;
     }
     const after = refSignature();
     // Fetching more of a shallow clone's history moves no ref and makes the walk longer.
     if (action.kind === 'deepen') {
       const opened = await open(path).catch(() => null);
-      if (!here()) return true;
+      if (!here()) return landed;
       if (opened) info = opened;
     }
     if (before !== after || action.kind === 'deepen') {
@@ -1840,7 +1844,7 @@
       // — and the only way anyone found to see the new commits was to close the tab.
       graph.forget();
       await graph.open(path);
-      if (!here()) return true;
+      if (!here()) return landed;
       // Again, after the walk. The row a ref carries belongs to the walk it was read from,
       // and an action that moves a ref usually changes the shape of the walk as well — a
       // fetch that brings one commit in shifts every row below it by one. Read before the
@@ -1857,11 +1861,11 @@
 
     if (movesHead(action)) {
       const opened = await open(path).catch(() => null);
-      if (!here()) return true;
+      if (!here()) return landed;
       if (opened) info = opened;
       await focusHead();
     }
-    return !((action.kind === 'push' || action.kind === 'forcePush') && outcome.conflicted);
+    return landed;
   }
 
   /**
