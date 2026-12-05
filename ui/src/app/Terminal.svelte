@@ -207,11 +207,14 @@
     id = opened.id;
     shell = opened.shell;
     ended = false;
+    // A shell a restart has replaced says nothing over the one that took its place, neither
+    // what it wrote before it was let go nor that it ended.
     const listening = await terminalListen(
       opened.id,
-      (text) => term?.write(text),
+      (text) => {
+        if (mine === starts) term?.write(text);
+      },
       () => {
-        // A shell a restart has replaced says nothing over the one that took its place.
         if (mine !== starts) return;
         term?.writeln('\r\n\x1b[2m[the shell exited]\x1b[0m');
         ended = true;

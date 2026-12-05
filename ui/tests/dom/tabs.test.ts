@@ -788,4 +788,59 @@ describe('restart while the first shell is still being listened to', () => {
     expect(closed).toEqual([11]);
     expect(container.querySelector('.term')?.textContent ?? '').not.toContain('the shell exited');
   });
+
+  it('shows nothing the shell it replaced wrote before it was let go', async () => {
+    // The first start wired the pane to 11 while the restart was closing it, and what 11 had
+    // written, sent once it was let go, landed on the restarted pane's cleared screen.
+    let opened = 0;
+    let releaseListen: () => void = () => undefined;
+    gate.hold = new Promise<void>((r) => (releaseListen = r));
+    let releaseClose: () => void = () => undefined;
+    const closeHeld = new Promise<void>((r) => (releaseClose = r));
+    let closed = false;
+    const { container } = await shell(async (cmd, args) => {
+      if (cmd === 'terminal_open') {
+        opened += 1;
+        if (opened > 1) await new Promise((r) => setTimeout(r, 10));
+        return { id: opened === 1 ? 11 : 33, shell: '/bin/sh' };
+      }
+      if (cmd === 'terminal_close' && args['id'] === 11) {
+        await closeHeld;
+        closed = true;
+        setTimeout(() => listeners.get('terminal://11')?.({ payload: 'OLD-SHELL-11$ ' }), 0);
+        return null;
+      }
+      return undefined;
+    });
+    const again = await waitFor(() => {
+      const found = container.querySelector<HTMLButtonElement>('[aria-label="Start the shell again"]');
+      if (!found) throw new Error('no pane yet');
+      return found;
+    });
+    await waitFor(() => {
+      if (!invoke.mock.calls.some(([c]) => c === 'terminal_open')) throw new Error('not opened');
+    });
+    await fireEvent.click(again);
+    releaseListen();
+    await waitFor(() => {
+      if (!heard.has('terminal://11/closed')) throw new Error('11 not listened yet');
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    releaseClose();
+    await waitFor(() => {
+      if (!closed) throw new Error('not closed yet');
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    await waitFor(() => {
+      if (!listeners.has('terminal://33')) throw new Error('no second shell yet');
+    });
+    listeners.get('terminal://33')?.({ payload: 'NEW-SHELL-33$ ' });
+    await new Promise((r) => setTimeout(r, 100));
+
+    const text = [...container.querySelectorAll('.term .xterm-rows > div')]
+      .map((r) => r.textContent ?? '')
+      .join(' ');
+    expect(text).toContain('NEW-SHELL-33$');
+    expect(text).not.toContain('OLD-SHELL-11$');
+  });
 });
