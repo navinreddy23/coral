@@ -471,7 +471,9 @@ include it changed nothing, or half a save took, a new signing format with the o
 every signed commit failed. A save that would change such a key is refused before anything is
 written, naming the file to change it in. git runs whichever of `gpg.program` and
 `gpg.openpgp.program` it reads last, at every level, so that is the program read, and a change
-goes under that name; cleared, both names go, or the other is the one git runs.
+goes under that name; cleared, both names go, or the other is the one git runs. Every rule
+below weighs the two names as one setting: an include or a working tree's file naming it the
+older way lost it to a program written under the newer.
 
 Where in its file a level's value goes decides what an include does to it, conditional or not,
 and a conditional include that is not this repository's is not seen from it at all. A key new

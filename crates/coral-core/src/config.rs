@@ -95,6 +95,40 @@ pub(crate) async fn get_in(
     }
 }
 
+/// `gpg.program` is the older name of `gpg.openpgp.program`, and git reads the two as one
+/// setting, running whichever it reads last. See `git_gpg_config` in git's gpg-interface.c.
+pub(crate) const OPENPGP_PROGRAM: &str = r"^gpg\.(openpgp\.)?program$";
+
+// A key as git weighs it against others: either name of the openpgp program is that setting.
+fn setting_of(listed: &str) -> &str {
+    if listed == "gpg.program" {
+        "gpg.openpgp.program"
+    } else {
+        listed
+    }
+}
+
+// How git is asked for every entry of the setting `key` is, the one it uses last: both names
+// of the openpgp program, or a set under one name went unseen under the other.
+fn asking_for(key: &str) -> [&str; 2] {
+    if setting_of(&listed_as(key)) == "gpg.openpgp.program" {
+        ["--get-regexp", OPENPGP_PROGRAM]
+    } else {
+        ["--get", key]
+    }
+}
+
+// The first field of the last entry `-z` output with one field ahead of each value gives, which
+// is where git reads the value it uses.
+fn last_field(stdout: &[u8]) -> String {
+    let fields: Vec<&[u8]> = stdout.split(|b| *b == 0).collect();
+    let (entries, _) = fields.as_chunks::<2>();
+    entries
+        .last()
+        .map(|[field, _]| String::from_utf8_lossy(field).into_owned())
+        .unwrap_or_default()
+}
+
 // The file git reads one key's value at a level from, with or without the files it includes.
 async fn origin_in(
     runner: &GitRunner,
@@ -103,13 +137,14 @@ async fn origin_in(
     key: &str,
     includes: bool,
 ) -> Result<Option<String>, CoralError> {
-    let cmd = reader(dir, scope, includes).args(["--show-origin", "-z", "--get", key]);
+    let cmd = reader(dir, scope, includes)
+        .args(["--show-origin", "-z"])
+        .args(asking_for(key));
     match runner.output(cmd).await {
         Ok(out) => {
-            let said = String::from_utf8_lossy(&out.stdout);
-            let origin = said.split('\0').next().unwrap_or_default();
+            let origin = last_field(&out.stdout);
             Ok(Some(
-                origin.strip_prefix("file:").unwrap_or(origin).to_owned(),
+                origin.strip_prefix("file:").unwrap_or(&origin).to_owned(),
             ))
         }
         Err(CoralError::GitExit { code: 1 | 128, .. }) => Ok(None),
@@ -224,13 +259,18 @@ async fn shadowed(
     }
     let entries = own_entries(runner, dir, scope).await?;
     let name = listed_as(key);
-    let lands = match entries.iter().rposition(|e| e.key == name) {
-        // Cleared, the value it was ahead of is git's again.
-        Some(own) if clears => own,
+    let lands = if clears {
+        // Cleared, the value it was ahead of is git's again, whichever name it was under.
+        let own = entries
+            .iter()
+            .rposition(|e| setting_of(&e.key) == setting_of(&name));
+        let Some(own) = own else { return Ok(None) };
+        own
+    } else if entries.iter().any(|e| e.key == name) {
         // Replaced where it stands, ahead of or after whatever it was ahead of or after.
-        Some(_) => return Ok(None),
-        None if clears => return Ok(None),
-        None => landing(runner, dir, &entries, key).await?,
+        return Ok(None);
+    } else {
+        landing(runner, dir, &entries, key).await?
     };
     for entry in entries[..lands].iter().filter(|e| includes(&e.key)) {
         if let Some(file) = setting(runner, dir, included(entry), &name).await? {
@@ -284,7 +324,10 @@ async fn setting(
             continue;
         }
         let entries = file_entries(runner, dir, &file).await?;
-        if entries.iter().any(|e| e.key == name) {
+        if entries
+            .iter()
+            .any(|e| setting_of(&e.key) == setting_of(name))
+        {
             return Ok(Some(file));
         }
         if depth < 10 {
@@ -298,9 +341,11 @@ async fn setting(
 // Whether git reads `key` here from the working tree's own file, which it reads over the
 // repository's once `extensions.worktreeConfig` is on. See git-config(1), "--worktree".
 async fn worktree_s_own(runner: &GitRunner, dir: &Path, key: &str) -> Result<bool, CoralError> {
-    let cmd = GitCommand::read("config", dir).args(["config", "--show-scope", "--get", key]);
+    let cmd = GitCommand::read("config", dir)
+        .args(["config", "--show-scope", "-z"])
+        .args(asking_for(key));
     match runner.output(cmd).await {
-        Ok(out) => Ok(out.stdout.starts_with(b"worktree\t")),
+        Ok(out) => Ok(last_field(&out.stdout) == "worktree"),
         Err(CoralError::GitExit { code: 1, .. }) => Ok(false),
         Err(e) => Err(e),
     }

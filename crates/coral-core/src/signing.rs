@@ -10,7 +10,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 pub use crate::config::AppConfig;
 
-use crate::config::Scope;
+use crate::config::{OPENPGP_PROGRAM, Scope};
 use crate::error::CoralError;
 use crate::process::GitRunner;
 use crate::repo::RepoLocation;
@@ -334,15 +334,11 @@ impl RepoLocation {
     }
 }
 
-// `gpg.program` is the older name of `gpg.openpgp.program`, and git runs whichever of the two it
-// reads last: a repository that set the older name read as setting none, and a key generated
-// there was made by another program than the one git signs with. See `git_gpg_config` in git's
-// gpg-interface.c.
-const OPENPGP_PROGRAM: &str = r"^gpg\.(openpgp\.)?program$";
-
 impl RepoLocation {
     // The program is kept per format: `gpg.ssh.program` is how ssh signing is pointed at a
-    // different binary, and reading only `gpg.program` would report the wrong one.
+    // different binary, and reading only `gpg.program` would report the wrong one. The openpgp
+    // one under either name: a repository that set the older one read as setting none, and a
+    // key generated there was made by another program than the one git signs with.
     async fn program_in(
         &self,
         runner: &GitRunner,

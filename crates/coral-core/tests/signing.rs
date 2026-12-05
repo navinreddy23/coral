@@ -896,3 +896,147 @@ fn a_save_of_another_setting_keeps_a_key_set_since_the_pane_read() {
         "true"
     );
 }
+
+fn saved<T>(
+    repo: &TestRepo,
+    app: AppConfig<'_>,
+    save: impl AsyncFnOnce(&GitRunner, &RepoLocation, coral_core::signing::SigningScopes) -> T,
+) -> T {
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let runner = GitRunner::discover().await.unwrap();
+        let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+        let read = loc.signing_scopes(&runner, app).await.unwrap();
+        save(&runner, &loc, read).await
+    })
+}
+
+/// git reads `gpg.program` and `gpg.openpgp.program` as one setting. A program set for every
+/// repository went in after an include that sets it under the older name for some of them,
+/// and took its place there.
+#[test]
+fn a_program_for_every_repository_is_refused_after_an_include_naming_it_the_older_way() {
+    let (repo, home) = hermetic();
+    let app_path = home.path().join("gitconfig");
+    std::fs::write(
+        home.path().join("work.inc"),
+        "[gpg]\n\tprogram = /opt/work/gpg\n",
+    )
+    .unwrap();
+    let own = format!(
+        "[user]\n\tname = Alice\n[includeIf \"gitdir:{}/\"]\n\tpath = work.inc\n",
+        repo.path().display()
+    );
+    std::fs::write(&app_path, &own).unwrap();
+    let app = AppConfig(Some(&app_path));
+
+    let refused = saved(&repo, app, async |runner, loc, read| {
+        let edited = SigningConfig {
+            program: "/usr/bin/gpg2".to_owned(),
+            ..read.global.clone()
+        };
+        loc.edit_signing_global(runner, app, &read.global, &edited)
+            .await
+    })
+    .unwrap_err();
+
+    assert!(refused.to_string().contains("work.inc"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&app_path).unwrap(), own);
+}
+
+/// Cleared where an include ahead sets it under the older name, that include's program was the
+/// one git ran.
+#[test]
+fn a_program_cleared_ahead_of_an_include_naming_it_the_older_way_is_refused() {
+    let (repo, home) = hermetic();
+    let app_path = home.path().join("gitconfig");
+    std::fs::write(
+        home.path().join("work.inc"),
+        "[gpg]\n\tprogram = /opt/work/gpg\n",
+    )
+    .unwrap();
+    let own = format!(
+        "[includeIf \"gitdir:{}/\"]\n\tpath = work.inc\n[gpg \"openpgp\"]\n\tprogram = /usr/bin/gpg2\n",
+        repo.path().display()
+    );
+    std::fs::write(&app_path, &own).unwrap();
+    let app = AppConfig(Some(&app_path));
+
+    let refused = saved(&repo, app, async |runner, loc, read| {
+        assert_eq!(read.global.program, "/usr/bin/gpg2");
+        let edited = SigningConfig {
+            program: String::new(),
+            ..read.global.clone()
+        };
+        loc.edit_signing_global(runner, app, &read.global, &edited)
+            .await
+    })
+    .unwrap_err();
+
+    assert!(refused.to_string().contains("work.inc"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&app_path).unwrap(), own);
+}
+
+/// The same at the repository level, with an include for release branches.
+#[test]
+fn a_repository_program_is_refused_after_a_branch_include_naming_it_the_older_way() {
+    let (repo, home) = hermetic();
+    let app_path = home.path().join("gitconfig");
+    let release = home.path().join("release.inc");
+    std::fs::write(&release, "[gpg]\n\tprogram = /opt/release/gpg\n").unwrap();
+    repo.git([
+        "config",
+        "includeIf.onbranch:release/**.path",
+        release.to_str().unwrap(),
+    ]);
+    let before = std::fs::read_to_string(repo.path().join(".git/config")).unwrap();
+
+    let refused = saved(
+        &repo,
+        AppConfig(Some(&app_path)),
+        async |runner, loc, read| {
+            let edited = SigningOverrides {
+                program: Some("/usr/bin/gpg2".to_owned()),
+                ..read.local.clone()
+            };
+            loc.edit_signing_local(runner, &read.local, &edited, read.effective.format)
+                .await
+        },
+    )
+    .unwrap_err();
+
+    assert!(refused.to_string().contains("release.inc"), "{refused}");
+    let after = std::fs::read_to_string(repo.path().join(".git/config")).unwrap();
+    assert_eq!(after, before);
+}
+
+/// This working tree's own file names the program the older way, which git reads over the
+/// repository's newer name: saved there, git went on running the working tree's.
+#[test]
+fn a_repository_program_is_refused_where_the_working_tree_names_it_the_older_way() {
+    let (repo, home) = hermetic();
+    let app_path = home.path().join("gitconfig");
+    repo.git(["config", "extensions.worktreeConfig", "true"]);
+    repo.git(["config", "gpg.openpgp.program", "/usr/bin/gpg-local"]);
+    repo.git(["config", "--worktree", "gpg.program", "/opt/worktree/gpg"]);
+
+    let refused = saved(
+        &repo,
+        AppConfig(Some(&app_path)),
+        async |runner, loc, read| {
+            let edited = SigningOverrides {
+                program: Some("/usr/bin/gpg2".to_owned()),
+                ..read.local.clone()
+            };
+            loc.edit_signing_local(runner, &read.local, &edited, read.effective.format)
+                .await
+        },
+    )
+    .unwrap_err();
+
+    assert!(refused.to_string().contains("config.worktree"), "{refused}");
+    assert_eq!(
+        repo.git(["config", "--local", "gpg.openpgp.program"])
+            .trim(),
+        "/usr/bin/gpg-local"
+    );
+}
