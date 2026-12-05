@@ -944,7 +944,9 @@ the step too. A file staged and in no commit is in neither tree a two-way `read-
 and it is replaced without a word where the step puts a file at a folder it is in, deletes a
 file named as that folder, or adds one beneath it once it is gone from the disk; an undo or
 redo that carries what is staged across such a step is refused until it is committed or
-stashed. Every checkout, `read-tree` and reset an undo runs is
+stashed. An untracked file already holding what the step puts at its path is left as it is,
+but a link to such a file is not that file: read through it, the link was written over with a
+copy. Every checkout, `read-tree` and reset an undo runs is
 given `submodule.recurse=false`: with it set, git forces each submodule's files to the
 recorded commit over its edits.
 

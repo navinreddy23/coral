@@ -4453,3 +4453,33 @@ async fn undoing_a_reset_carries_a_staged_folder_over_a_file_the_step_leaves() {
     assert_eq!(read(&repo, "e/z"), "precious\n");
     assert_eq!(repo.git(["show", ":e/z"]), "precious");
 }
+
+/// A link where the step puts a file, to a file outside with the commit's own content: the
+/// content was read through the link and taken for the file already there, and the link was
+/// written over with a plain file.
+#[cfg(unix)]
+#[tokio::test]
+async fn undoing_a_reset_does_not_write_over_a_link_to_the_commit_s_content() {
+    let repo = TestRepo::new()
+        .write("a", "a\n")
+        .commit("c0")
+        .write("p", "same\n")
+        .commit("c1");
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "reset",
+        &["reset", "-q", "--hard", "HEAD~1"],
+    )
+    .await;
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("p"), "same\n").unwrap();
+    std::os::unix::fs::symlink(outside.path().join("p"), repo.path().join("p")).unwrap();
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    let kept = std::fs::symlink_metadata(repo.path().join("p")).unwrap();
+    assert!(kept.file_type().is_symlink());
+}

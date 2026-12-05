@@ -2008,7 +2008,10 @@ impl RepoLocation {
             return Ok(false);
         };
         let name = on_disk(path);
-        if !root.join(&name).is_file() {
+        // Not `is_file`, which follows a link, as `hash-object` does: a link to a file with the
+        // content was taken for the file, and written over.
+        let file = std::fs::symlink_metadata(root.join(&name)).is_ok_and(|m| m.is_file());
+        if !file {
             return Ok(false);
         }
         let mut rev = std::ffi::OsString::from(format!("{oid}:"));
