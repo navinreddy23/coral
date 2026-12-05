@@ -67,6 +67,19 @@ export function topModal(): HTMLElement | undefined {
   return open.at(-1);
 }
 
+/** The dialogs open now, for [`openedSince`] to compare against once a wait is over. */
+export function openDialogs(): readonly HTMLElement[] {
+  return [...open];
+}
+
+/**
+ * Whether a dialog opened since `before` was taken is still open: something waited for, which
+ * opens a dialog of its own when it is done, opened beneath it and took its keys.
+ */
+export function openedSince(before: readonly HTMLElement[]): boolean {
+  return open.some((dialog) => !before.includes(dialog));
+}
+
 /** An attachment: `<div role="dialog" {@attach modal}>`. */
 export function modal(dialog: HTMLElement): () => void {
   if (open.length === 0) document.addEventListener('keydown', onKey, true);

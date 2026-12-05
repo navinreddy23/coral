@@ -84,7 +84,7 @@
   import { repoIdentity } from '../ipc/profiles';
   import type { HostKey, IdentityScopes } from '../ipc/types';
   import Menu, { type MenuItem } from './Menu.svelte';
-  import { topModal } from './modal';
+  import { openDialogs, openedSince, topModal } from './modal';
   import { closeMenus } from './menus';
   import { branchPush, pushedBranch } from './push';
   import HostMark, { hostOf, type HostMarkKind } from './HostMark.svelte';
@@ -2747,6 +2747,7 @@
     if (!info || headName === null) return;
     const repo = info.path;
     const into = headName;
+    const before = openDialogs();
     let merged: string[];
     try {
       merged = await branchesMerged(repo, into);
@@ -2757,10 +2758,11 @@
     // The sheet deletes in whatever repository is in front: opened over another tab, it listed
     // this one's branches and deleted that one's of the same names.
     if (!inFront(repo)) return;
-    // A question that came while the branches were read is on top: opened now, the sheet sat
-    // beneath it holding its keys, and Tab and Enter reached "Delete" behind it. Only a
-    // question: the palette offers this over Preferences, which was there before the read.
-    if (question !== null) return;
+    // A dialog that opened while the branches were read is on top, a question or the tab
+    // search: opened now, the sheet sat beneath it holding its keys, and Tab and Enter reached
+    // "Delete" behind it. Only one that opened since: the palette offers this over
+    // Preferences, which was there before the read.
+    if (question !== null || openedSince(before)) return;
     // The branches a repository lives on are merged into whatever grew from them, which makes
     // deleting them lossless and still nothing anybody means by cleaning up.
     const kept = (name: string) => LONG_LIVED.includes(name);
@@ -3525,14 +3527,15 @@
       ],
     });
     if (choice !== 'gitea' && choice !== 'gitlab' && choice !== 'github') return;
+    const before = openDialogs();
     await hosting.declare(choice);
     if (hosting.error !== null) {
       toasts.push('error', `Could not remember what ${server} is`, hosting.error);
       return;
     }
-    // Not under a question that came while the answer was kept: opened now, the sheet sat
-    // beneath it holding its keys. The status bar still offers it.
-    if (question !== null) return;
+    // Not under a dialog that opened while the answer was kept, a question or a sheet: opened
+    // now, this one sat beneath it holding its keys. The status bar still offers it.
+    if (question !== null || openedSince(before)) return;
     if (hosting.view?.host && hosting.view.token === 'none') showHostAccount = true;
   }
 

@@ -6033,4 +6033,75 @@ describe('where the keys go after a question, and what opens over work that wait
     await escapeFrom(container, asked);
     expect(document.activeElement).toBe(row);
   });
+
+  it('does not open the clean-up sheet beneath a tab search opened while the branches were read', async () => {
+    let release: (v: string[]) => void = () => undefined;
+    const merged = new Promise<string[]>((r) => (release = r));
+    const { container } = await shell({ branches_merged: () => merged });
+    await fireEvent.keyDown(window, { key: 'p', ctrlKey: true });
+    const box = await waitFor(() => {
+      const found = container.querySelector<HTMLInputElement>('input[aria-label="Command palette"]');
+      if (!found) throw new Error('no palette');
+      return found;
+    });
+    await fireEvent.input(box, { target: { value: 'clean up branches' } });
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(container.querySelector('input[aria-label="Command palette"]')).toBeNull());
+    await fireEvent.click(container.querySelector('button.find') as HTMLButtonElement);
+    const field = await waitFor(() => {
+      const f = container.querySelector<HTMLInputElement>('.finder input');
+      if (!f) throw new Error('no tab search');
+      return f;
+    });
+    field.focus();
+    release(['old-one']);
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(container.querySelector('[aria-labelledby="cleanup-title"]')).toBeNull();
+    expect(document.activeElement).toBe(field);
+  });
+
+  it('does not open the account sheet beneath a clean-up sheet opened while the answer was kept', async () => {
+    const { container } = await shell({
+      hosting_status: { host: null, detail: null, token: 'none', unplaced: 'git.example.invalid' },
+      hosting_declare: () =>
+        new Promise((resolve) =>
+          setTimeout(
+            () => resolve({ host: { kind: 'gitea', origin: 'https://git.example.invalid', owner: 'ada', repo: 'notes' }, detail: null, token: 'none' }),
+            200,
+          ),
+        ),
+      branches_merged: ['old-one'],
+    });
+    const place = await waitFor(() => {
+      const found = container.querySelector<HTMLButtonElement>('button[title="Say what git.example.invalid runs"]');
+      if (!found) throw new Error('no server to place');
+      return found;
+    });
+    await fireEvent.click(place);
+    const what = await waitFor(() => {
+      const found = [...container.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === 'Gitea or Forgejo');
+      if (!found) throw new Error('no question');
+      return found;
+    });
+    await fireEvent.click(what);
+    await fireEvent.keyDown(window, { key: 'p', ctrlKey: true });
+    const box = await waitFor(() => {
+      const found = container.querySelector<HTMLInputElement>('input[aria-label="Command palette"]');
+      if (!found) throw new Error('no palette');
+      return found;
+    });
+    await fireEvent.input(box, { target: { value: 'clean up branches' } });
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    const sheet = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[aria-labelledby="cleanup-title"]');
+      if (!found) throw new Error('no clean-up sheet');
+      return found;
+    });
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'hosting_declare')).toBe(true));
+    await new Promise((r) => setTimeout(r, 300));
+
+    expect(container.querySelector('[aria-label="Gitea account"]')).toBeNull();
+    expect(sheet.contains(document.activeElement)).toBe(true);
+  });
 });
