@@ -483,51 +483,103 @@ fn following_the_app_level_leaves_a_helper_only_an_include_lists() {
     assert_eq!(repo.git(["config", "--get", "credential.helper"]), "store");
 }
 
-/// A public key or command only a file the repository includes sets is that file's: following
-/// the app level asked to clear it too, and the include rule refused the whole save, the
-/// repository's own pinned key and helper left in place.
+/// A public key only a file the repository includes sets is that file's, and nothing git
+/// runs: following the app level asked to clear it too, and the include rule refused the whole
+/// save, the repository's own pinned key left in place.
 #[test]
-fn following_the_app_level_leaves_a_key_or_command_only_an_include_sets() {
-    for (key, value, own_key, own_value) in [
-        (
-            "coral.sshPublicKey",
-            "/k/team.pub",
+fn following_the_app_level_leaves_a_public_key_only_an_include_sets() {
+    let repo = fixture();
+    std::fs::write(
+        repo.path().join(".git/team.inc"),
+        "[coral]\n\tsshPublicKey = /k/team.pub\n",
+    )
+    .unwrap();
+    repo.git(["config", "--local", "include.path", "team.inc"]);
+    repo.git([
+        "config",
+        "--local",
+        "core.sshCommand",
+        &command_for("/k/pin"),
+    ]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.set_ssh_local(&runner, &SshOverrides::default())
+            .await
+            .unwrap();
+    });
+
+    let own = repo
+        .command([
+            "config",
+            "--local",
+            "--no-includes",
+            "--get",
             "core.sshCommand",
-            command_for("/k/pin"),
-        ),
-        (
-            "core.sshCommand",
-            "ssh -F team",
-            "credential.helper",
-            "cache".to_owned(),
-        ),
-    ] {
+        ])
+        .output()
+        .unwrap();
+    assert!(!own.status.success(), "the pinned key goes");
+    assert_eq!(
+        repo.git(["config", "--get", "coral.sshPublicKey"]),
+        "/k/team.pub"
+    );
+}
+
+/// A command an included file sets is the one git goes on running after the repository's own
+/// is cleared: following the app level, from the form or not, said it was saved, and every
+/// push still signed in with the include's key. A public key emptied in the form is asked for
+/// as plainly, and came back with the next read.
+#[test]
+fn a_choice_an_included_file_would_overrule_is_refused_naming_it() {
+    for change in ["inherit", "public key", "inherit unread"] {
         let repo = fixture();
         std::fs::write(
             repo.path().join(".git/team.inc"),
-            format!(
-                "[{}]\n\t{} = {value}\n",
-                key.split('.').next().unwrap(),
-                key.split('.').nth(1).unwrap()
-            ),
+            "[core]\n\tsshCommand = ssh -F none -i /k/team\n[coral]\n\tsshPublicKey = /k/team.pub\n",
         )
         .unwrap();
         repo.git(["config", "--local", "include.path", "team.inc"]);
-        repo.git(["config", "--local", own_key, &own_value]);
+        repo.git(["config", "--local", "credential.helper", "cache"]);
+        let config = repo.path().join(".git/config");
+        let before = std::fs::read_to_string(&config).unwrap();
 
-        run(async {
+        let refused = run(async {
             let (runner, loc) = located(&repo).await;
-            loc.set_ssh_local(&runner, &SshOverrides::default())
+            let read = loc
+                .ssh_scopes(&runner, AppConfig::default())
                 .await
-                .unwrap();
-        });
+                .unwrap()
+                .local;
+            match change {
+                "inherit" => {
+                    let edited = SshOverrides {
+                        signs_in: SignsIn::Inherit,
+                        ..read.clone()
+                    };
+                    loc.edit_ssh_local(&runner, &read, &edited).await
+                }
+                "public key" => {
+                    let edited = SshOverrides {
+                        public_key: None,
+                        ..read.clone()
+                    };
+                    loc.edit_ssh_local(&runner, &read, &edited).await
+                }
+                _ => loc.set_ssh_local(&runner, &SshOverrides::default()).await,
+            }
+        })
+        .unwrap_err();
 
-        let own = repo
-            .command(["config", "--local", "--no-includes", "--get", own_key])
-            .output()
-            .unwrap();
-        assert!(!own.status.success(), "{own_key} goes");
-        assert_eq!(repo.git(["config", "--get", key]), value, "{key} stays");
+        assert!(
+            refused.to_string().contains("team.inc"),
+            "{change}: {refused}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            before,
+            "{change}"
+        );
     }
 }
 

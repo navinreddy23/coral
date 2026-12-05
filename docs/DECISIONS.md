@@ -448,9 +448,14 @@ helper changed there replaces the entry the form showed, not one a terminal adde
 since; one typed where the form showed none goes after any added since, where it took that
 one's place. Following the app level again drops the program of every format the repository sets,
 not only the one in effect: another's left behind came back with the next change of format.
-One a file the repository includes sets is that file's, and stays, as does any setting, key
-file, command or helper only an included file sets: asked to clear it too, following the app
-level was refused whole, the repository's own key and command left in place. The repository's
+One a file the repository includes sets is that file's, and stays, as does a public key or
+helper only an included file sets: asked to clear it too, following the app level was refused
+whole, the repository's own key and command left in place. A command only an included file
+sets is another matter: it is what git signs in with once the repository's own is gone, so
+following the app level is refused over it, naming that file; skipped, the save said it was
+done and every push went on with the include's key. A public key emptied in the form is asked
+for as plainly, and refused the same way, where the include brought it back with the next
+read. The repository's
 own helpers go even where an include after them lists one of its own, which stays. One the
 working tree's own `config.worktree` sets is refused, naming that file: left there, it went on
 being used under a save that said it was done.

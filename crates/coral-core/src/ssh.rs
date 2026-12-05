@@ -758,9 +758,12 @@ impl RepoLocation {
             _ => self.command_to_write(runner, at, &form.signs_in).await?,
         };
         let public_now = self.config_get(runner, at, "coral.sshPublicKey").await?;
+        // A field emptied in the form is asked for, and refused where an include would bring
+        // the path back with the next read.
         let public_key = read.is_none_or(|read| shown(read.public_key) != shown(form.public_key))
             && shown(public_now.as_deref()) != shown(form.public_key)
             && (shown(form.public_key).is_some()
+                || read.is_some()
                 || self.clearable(runner, at, "coral.sshPublicKey").await?);
         let helper = self.helper_change(runner, at, form, read).await?;
         let drops_all = matches!(helper, Some(OldHelper(None))) && form.helper.is_none();
@@ -821,7 +824,8 @@ impl RepoLocation {
 
     // Whether a clear at `at` reaches `key`: at the repository, only what its own files set.
     // One only a file it includes sets is that file's, and stays; asking to clear it refused
-    // the whole save, the repository's own pinned key left in place.
+    // the whole save, the repository's own pinned key left in place. Only for what git runs
+    // nothing by: a command an include sets is what git signs in with once the own is gone.
     async fn clearable(
         &self,
         runner: &GitRunner,
@@ -860,9 +864,6 @@ impl RepoLocation {
             && self.config_worktree_sets(runner, "core.sshCommand").await?
         {
             return Ok(Some(command));
-        }
-        if command.is_none() && !self.clearable(runner, at, "core.sshCommand").await? {
-            return Ok(None);
         }
         let now = self.config_get(runner, at, "core.sshCommand").await?;
         let says = match (at, signs_in(now.as_deref())) {
