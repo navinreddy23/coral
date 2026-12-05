@@ -1001,7 +1001,22 @@ since cancelling loses nothing. Counted from the last key before it came instead
 ended a few milliseconds after a question that arrived late in a pause, and one that arrived
 after half a second's pause was not held at all: an Enter that ended a terminal command
 trusted an unknown host key. A question asked by the key or click just made takes Enter at
-once: held, the Enter typed straight after a branch's name was lost.
+once: held, the Enter typed straight after a branch's name was lost. One asked once a host has
+answered, the name of a branch for an issue, is held the same way, and Enter created and
+checked it out unseen. Held, a question that asks for text starts on itself too, not in its
+field, which took the keys still coming for the terminal as the name; and a space typed into
+the field and a newline into a box are text, so the hold keeps only the Enter that would
+answer. Shift+Tab from the question itself goes round to its last button: the trap went round
+only from its first, and from the question, ahead of it, the focus left for the sheet behind.
+
+Whatever opened over the window hands the focus back, when it closes, to what had it when it
+opened. A question asked over another, or one that put a menu away, is built before the first
+is taken down, and noted the panel or the row on its way out: the focus fell to the page,
+where the shell's shortcuts had the keys and Ctrl+Z undid the last operation. One that closes
+under a newer one leaves the focus where it is and passes its place up, and the last to close
+puts it back. A sheet that opens once something it waited for is done, the clean-up sheet when
+the merged branches are read, the host's account when its kind is kept, stays shut when a
+dialog opened meanwhile is up: opened then, it sat beneath that one and took its keys.
 
 ## Deepening a shallow clone is noticed by the file that says where history stops
 
