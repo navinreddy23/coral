@@ -559,7 +559,9 @@ asked nothing at all. Push URLs are compared with the fetch URL as bytes, not as
 an escaped `\xff` equals a URL spelled that way, and one holding a newline, which
 `git remote -v` prints across two lines, is never taken for it, nor is an empty one, which git
 2.46 reads as clearing the list and earlier gits as a URL. The core says this once, as
-`Remote.pushesWhereItFetches`, for the lease, the CLI and the window alike. The CLI has
+`Remote.pushesWhereItFetches`, for the lease, the CLI and the window alike, and the lease reads
+it again as the force runs: a push URL added in a terminal while the question was open took the
+force to a fork the plan never read. The CLI has
 no refusal line either, and a remote and branch named on its command line went unchecked, so
 `coral push origin feature --force-with-lease` replaced a teammate's `feature` where git's
 push of it went to `alice/feature`. It asks git itself, with `git push --dry-run`, where the

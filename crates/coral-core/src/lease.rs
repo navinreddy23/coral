@@ -94,15 +94,7 @@ impl RepoLocation {
         let Some((remote, branch)) = self.force_target(runner, remote, branch).await? else {
             return Ok(None);
         };
-        // A push URL of its own, a fork's say, is a place the tracking ref says nothing of: its
-        // lease was read from the fetch URL, and so was what it would replace. git pushes to
-        // every push URL there is, so one among several is enough.
-        let pulls_where_it_pushes = self
-            .remotes(runner)
-            .await?
-            .iter()
-            .any(|r| r.name == remote && r.pushes_where_it_fetches);
-        if !pulls_where_it_pushes || !self.fetches_as_its_own(runner, &remote, &branch).await? {
+        if !self.reads_where_it_lands(runner, &remote, &branch).await? {
             return Ok(None);
         }
         let Some(tip) = self
@@ -291,6 +283,24 @@ impl RepoLocation {
             .collect())
     }
 
+    // Whether the tracking ref is a reading of where the force lands. A push URL of its own, a
+    // fork's say, is a place the tracking ref says nothing of: its lease was read from the
+    // fetch URL, and so was what it would replace. git pushes to every push URL there is, so
+    // one among several is enough.
+    async fn reads_where_it_lands(
+        &self,
+        runner: &GitRunner,
+        remote: &str,
+        branch: &str,
+    ) -> Result<bool, CoralError> {
+        let pulls_where_it_pushes = self
+            .remotes(runner)
+            .await?
+            .iter()
+            .any(|r| r.name == remote && r.pushes_where_it_fetches);
+        Ok(pulls_where_it_pushes && self.fetches_as_its_own(runner, remote, branch).await?)
+    }
+
     async fn still_stands(&self, runner: &GitRunner, lease: &Lease) -> Result<(), CoralError> {
         let refused = |detail: String| {
             Err(CoralError::Refused {
@@ -314,6 +324,19 @@ impl RepoLocation {
             return refused(format!(
                 "{} is no longer a remote of this repository, so there is nothing to force",
                 lease.remote
+            ));
+        }
+        // Read again: a push URL added in a terminal while the question was open took the
+        // force to a place the lease read nothing of.
+        if !self
+            .reads_where_it_lands(runner, &lease.remote, &lease.branch)
+            .await?
+        {
+            return refused(format!(
+                "where {} pushes, or what it fetches into {}, has changed since Coral read it, so \
+                 the force would land where nothing was read. Push again to see where it stands.",
+                lease.remote,
+                tracking(&lease.remote, &lease.branch)
             ));
         }
         // git pushes every ref to a mirror at once and stops on any one named.

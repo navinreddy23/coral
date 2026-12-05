@@ -661,6 +661,38 @@ async fn a_mirror_is_not_forced_one_branch() {
     assert_eq!(at(&origin, "refs/heads/feature"), pushed);
 }
 
+/// Where the remote pushes is read again as the force runs: a push URL added in a terminal
+/// while the question was open took the force to a fork the plan had read nothing of.
+#[tokio::test]
+async fn a_push_url_added_since_the_plan_refuses_the_force() {
+    let (repo, home, origin) = pushed_feature();
+    let fork = home.path().join("fork.git");
+    repo.git([
+        "clone",
+        "--quiet",
+        "--bare",
+        origin.to_str().unwrap(),
+        fork.to_str().unwrap(),
+    ]);
+    let pushed = at(&origin, "refs/heads/feature");
+    amend(&repo, "b, as reviewed\n");
+    let plan = plan(&repo).await;
+    for url in [&fork, &origin] {
+        repo.git([
+            "config",
+            "--add",
+            "remote.origin.pushurl",
+            url.to_str().unwrap(),
+        ]);
+    }
+
+    let refused = force(&repo, &plan).await.unwrap_err();
+
+    assert!(matches!(refused, CoralError::Refused { .. }), "{refused:?}");
+    assert_eq!(at(&fork, "refs/heads/feature"), pushed);
+    assert_eq!(at(&origin, "refs/heads/feature"), pushed);
+}
+
 /// A personal namespace: git pushes `feature` to `alice/feature` and fetches `alice/*` back as
 /// `origin/*`, so `feature@{push}` reads `origin/feature`, the tracking ref of the plan's own
 /// name. The force went to the shared `feature`, which nobody asked to move.
