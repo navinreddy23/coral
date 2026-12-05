@@ -844,3 +844,79 @@ describe('restart while the first shell is still being listened to', () => {
     expect(text).not.toContain('OLD-SHELL-11$');
   });
 });
+
+// The old shell's output already handed to the pane when Restart is pressed: what xterm is
+// still working through, and the state its parser was left in.
+describe('restart after the old shell has written', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  async function restarted(old: string[], settle: number) {
+    let opened = 0;
+    const view = await shell(async (cmd) => {
+      if (cmd === 'terminal_open') {
+        opened += 1;
+        return { id: opened === 1 ? 11 : 33, shell: '/bin/sh' };
+      }
+      return undefined;
+    });
+    const again = await waitFor(() => {
+      const found = view.container.querySelector<HTMLButtonElement>('[aria-label="Start the shell again"]');
+      if (!found) throw new Error('no pane yet');
+      return found;
+    });
+    await waitFor(() => {
+      if (!listeners.has('terminal://11')) throw new Error('11 not listened yet');
+    });
+    for (const payload of old) listeners.get('terminal://11')?.({ payload });
+    await new Promise((r) => setTimeout(r, settle));
+    await fireEvent.click(again);
+    await waitFor(() => {
+      if (!listeners.has('terminal://33')) throw new Error('no second shell yet');
+    });
+    listeners.get('terminal://33')?.({ payload: 'NEW-SHELL-33$ ' });
+    await new Promise((r) => setTimeout(r, 1500));
+    return [...view.container.querySelectorAll('.term .xterm-rows > div')]
+      .map((r) => r.textContent ?? '')
+      .join(' ');
+  }
+
+  it('shows none of a flood still being drawn', async () => {
+    // xterm's reset() leaves the writes it was handed queued, and they were drawn after it.
+    const flood = Array.from({ length: 20000 }, (_, i) => `OLD-SHELL-11 line ${i}\r\n`);
+    const text = await restarted(flood, 0);
+
+    expect(text).toContain('NEW-SHELL-33$');
+    expect(text).not.toContain('OLD-SHELL-11');
+  });
+
+  it('shows the new prompt after the old shell left a title unfinished', async () => {
+    // reset() leaves the parser where it was, inside the string, and the new prompt went into
+    // it: the pane stayed blank.
+    const text = await restarted(['\x1b]0;half a title'], 300);
+
+    expect(text).toContain('NEW-SHELL-33$');
+  });
+
+  it('sends nothing typed under the exit to the shell that has gone', async () => {
+    // Each key went to the closed shell, whose refusal nobody caught.
+    const { container } = await shell(async (cmd) =>
+      cmd === 'terminal_open' ? { id: 11, shell: '/bin/sh' } : undefined,
+    );
+    await waitFor(() => {
+      if (!listeners.has('terminal://11/closed')) throw new Error('not listening yet');
+    });
+    listeners.get('terminal://11/closed')?.({ payload: null });
+    await new Promise((r) => setTimeout(r, 30));
+    invoke.mockClear();
+
+    const keys = container.querySelector('.term textarea') as HTMLTextAreaElement;
+    await fireEvent.keyDown(keys, { key: 'x', code: 'KeyX', keyCode: 88 });
+    await fireEvent.keyPress(keys, { key: 'x', charCode: 120, keyCode: 120 });
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'terminal_write')).toEqual([]);
+  });
+});

@@ -218,6 +218,10 @@
         if (mine !== starts) return;
         term?.writeln('\r\n\x1b[2m[the shell exited]\x1b[0m');
         ended = true;
+        // Keys typed under it went to the shell that had gone.
+        typing?.dispose();
+        typing = null;
+        id = null;
         void session.stop(path, opened.id);
       },
     );
@@ -251,8 +255,10 @@
     typing = null;
     id = null;
     await session.stop(path);
-    term?.clear();
-    term?.reset();
+    // A full reset written in turn, after whatever of the old shell is still queued, rather
+    // than reset(), which leaves the writes it was handed and the parser as they were: a flood
+    // was drawn over the new shell, and a string left open took its prompt.
+    term?.write('\x1bc');
     await begin();
   }
 

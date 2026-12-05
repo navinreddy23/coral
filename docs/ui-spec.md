@@ -439,7 +439,9 @@ The shell is whatever `$SHELL` names, started interactively so the prompt, alias
 completions are the ones already configured. Preferences names the shell it would use and
 takes another, and says whether the login files are read. That is on by default only on macOS,
 where `/etc/zprofile` runs `path_helper` and a shell that skips it has half a `PATH`; a Linux
-desktop has already read them for the session Coral was started in.
+desktop has already read them for the session Coral was started in. Restarted, the pane shows
+the new shell on a screen cleared after everything the old one wrote; once a shell exits, keys
+typed into the pane go nowhere until it is started again.
 
 ## Command palette and shortcuts
 
