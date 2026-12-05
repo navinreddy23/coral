@@ -119,11 +119,16 @@ export class TerminalState {
     await Promise.all(gone.map((p) => this.stop(p)));
   }
 
-  /** Ends the shell in `path`, for one that exited or a tab that is closing. */
-  async stop(path: string): Promise<void> {
+  /**
+   * Ends the shell in `path`, for one that exited or a tab that is closing; with `id`, only
+   * while that is still the shell there. The end of one a restart replaced arrived after the
+   * new one had started, and stopped that instead.
+   */
+  async stop(path: string, id?: number): Promise<void> {
     const running = this.#shells.get(path);
+    if (running === undefined || (id !== undefined && running.id !== id)) return;
     this.#shells.delete(path);
-    if (running) await terminalClose(running.id);
+    await terminalClose(running.id);
   }
 }
 

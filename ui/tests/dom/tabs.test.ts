@@ -40,8 +40,14 @@ vi.mock('../../src/ipc/invoke', () => ({ invoke, isPreview: () => false }));
 const listeners = vi.hoisted(() => new Map<string, (event: { payload: unknown }) => void>());
 /** How many subscriptions to each channel are live. */
 const live = vi.hoisted(() => new Map<string, number>());
+/** Holds the subscription to shell 11's channels while set, as a slow `listen` would. */
+const gate = vi.hoisted(() => ({ hold: null as Promise<void> | null }));
+/** Every handler ever subscribed, kept after it is dropped, for an event that arrives late. */
+const heard = vi.hoisted(() => new Map<string, (event: { payload: unknown }) => void>());
 vi.mock('@tauri-apps/api/event', () => ({
   listen: async (name: string, handler: (event: { payload: unknown }) => void) => {
+    if (gate.hold !== null && name.startsWith('terminal://11')) await gate.hold;
+    heard.set(name, handler);
     listeners.set(name, handler);
     live.set(name, (live.get(name) ?? 0) + 1);
     return () => {
@@ -721,5 +727,65 @@ describe('the new tab', () => {
     });
     const picked = invoke.mock.calls.filter(([cmd]) => cmd === 'tab_activate').at(-1);
     expect(picked?.[1]).toMatchObject({ id: 1 });
+  });
+});
+
+// The subscription to the first shell is held, Restart is pressed meanwhile, and the first
+// shell's end arrives once the second has started.
+describe('restart while the first shell is still being listened to', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+  afterEach(() => {
+    gate.hold = null;
+  });
+
+  it('leaves the shell it started running when the old one reports its end', async () => {
+    // The old shell's end stopped whichever shell the repository had by then: the new one,
+    // under a screen saying the shell had exited.
+    let opened = 0;
+    let releaseListen: () => void = () => undefined;
+    gate.hold = new Promise<void>((r) => (releaseListen = r));
+    let releaseClose: () => void = () => undefined;
+    const closeHeld = new Promise<void>((r) => (releaseClose = r));
+    const { container } = await shell(async (cmd, args) => {
+      if (cmd === 'terminal_open') {
+        opened += 1;
+        return { id: opened === 1 ? 11 : 33, shell: '/bin/sh' };
+      }
+      if (cmd === 'terminal_close' && args['id'] === 11) {
+        await closeHeld;
+        return null;
+      }
+      return undefined;
+    });
+    const again = await waitFor(() => {
+      const found = container.querySelector<HTMLButtonElement>('[aria-label="Start the shell again"]');
+      if (!found) throw new Error('no pane yet');
+      return found;
+    });
+    await waitFor(() => {
+      if (!invoke.mock.calls.some(([c]) => c === 'terminal_open')) throw new Error('not opened');
+    });
+    await fireEvent.click(again);
+    releaseListen();
+    // The first start finishes subscribing while the restart is still closing that shell.
+    await waitFor(() => {
+      if (!heard.has('terminal://11/closed')) throw new Error('11 not listened yet');
+    });
+    releaseClose();
+    await waitFor(() => {
+      if (!listeners.has('terminal://33/closed')) throw new Error('no second shell yet');
+    });
+    // Its end, sent before it was let go and arriving now.
+    heard.get('terminal://11/closed')?.({ payload: null });
+    await new Promise((r) => setTimeout(r, 50));
+
+    const closed = invoke.mock.calls
+      .filter(([c]) => c === 'terminal_close')
+      .map(([, a]) => (a as { id: number }).id);
+    expect(closed).toEqual([11]);
+    expect(container.querySelector('.term')?.textContent ?? '').not.toContain('the shell exited');
   });
 });

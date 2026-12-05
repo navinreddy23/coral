@@ -57,6 +57,20 @@ describe('the terminal', () => {
     await expect(terminalListen(7, () => undefined, () => undefined)).resolves.toBeTypeOf('function');
   });
 
+  it('leaves a shell running when told to stop another that was there before it', async () => {
+    // A restarted shell's end arrived once its replacement was running, and stopped that.
+    const t = new TerminalState(new ViewsState());
+    const first = await t.start('/r', 80, 24);
+    await t.stop('/r');
+    const second = await t.start('/r', 80, 24);
+    invoke.mockClear();
+
+    await t.stop('/r', first?.id);
+
+    expect(sent('terminal_close')).toEqual([]);
+    expect(await t.start('/r', 80, 24)).toEqual(second);
+  });
+
   it('starts one shell for two starts at once in the same repository', async () => {
     // Two showings of a pane whose shell had exited, or a showing and the restart button,
     // each started one before the other's answer came back; the first was left running with

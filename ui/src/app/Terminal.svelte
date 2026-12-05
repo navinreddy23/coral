@@ -211,9 +211,11 @@
       opened.id,
       (text) => term?.write(text),
       () => {
+        // A shell a restart has replaced says nothing over the one that took its place.
+        if (mine !== starts) return;
         term?.writeln('\r\n\x1b[2m[the shell exited]\x1b[0m');
         ended = true;
-        void session.stop(path);
+        void session.stop(path, opened.id);
       },
     );
     // The pane can go while the listener is being registered — a tab switch, a repository that
