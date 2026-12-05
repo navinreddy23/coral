@@ -596,6 +596,23 @@ describe('the shell', () => {
     expect(container.querySelector('.prefs'), 'Preferences stays').not.toBeNull();
   });
 
+  it('opens the clean-up sheet chosen from the palette over Preferences', async () => {
+    // Kept from a question that came while the branches were read, it was kept from any dialog,
+    // so the palette offered Clean up over Preferences, read the branches and showed nothing.
+    const { container } = await shell({ branches_merged: ['old-one'] });
+    await preferencesOpen(container);
+    await fireEvent.keyDown(document.activeElement ?? window, { key: 'p', ctrlKey: true });
+    const box = await waitFor(() => {
+      const found = container.querySelector<HTMLInputElement>('input[aria-label="Command palette"]');
+      if (!found) throw new Error('no palette');
+      return found;
+    });
+    await fireEvent.input(box, { target: { value: 'clean up branches' } });
+    await fireEvent.keyDown(box, { key: 'Enter' });
+
+    await waitFor(() => expect(container.querySelector('[aria-labelledby="cleanup-title"]')).not.toBeNull());
+  });
+
   it('opens Preferences on Ctrl+comma, as every desktop application does', async () => {
     const { container } = await shell();
     expect(container.querySelector('.prefs')).toBeNull();

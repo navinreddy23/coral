@@ -2752,8 +2752,9 @@
     // this one's branches and deleted that one's of the same names.
     if (!inFront(repo)) return;
     // A question that came while the branches were read is on top: opened now, the sheet sat
-    // beneath it holding its keys, and Tab and Enter reached "Delete" behind it.
-    if (underDialog()) return;
+    // beneath it holding its keys, and Tab and Enter reached "Delete" behind it. Only a
+    // question: the palette offers this over Preferences, which was there before the read.
+    if (question !== null) return;
     // The branches a repository lives on are merged into whatever grew from them, which makes
     // deleting them lossless and still nothing anybody means by cleaning up.
     const kept = (name: string) => LONG_LIVED.includes(name);
@@ -3525,7 +3526,7 @@
     }
     // Not under a question that came while the answer was kept: opened now, the sheet sat
     // beneath it holding its keys. The status bar still offers it.
-    if (underDialog()) return;
+    if (question !== null) return;
     if (hosting.view?.host && hosting.view.token === 'none') showHostAccount = true;
   }
 
