@@ -205,7 +205,9 @@ menu still open over it takes, Escape or Enter on its row, is the menu's, as is 
 the palette that ran the command asking it, and while a dialog stands over the question its
 keys are that dialog's. A question that comes when an operation ends, while keys are still
 being pressed for whatever had the focus, takes no Enter or Space until they stop for half a
-second; Escape puts it away at once. A request opened from a branch the remote
+second; Escape puts it away at once. A sheet whose contents are read first, Clean up
+branches or the host account after its server is placed, does not open under a question that
+came meanwhile; it is opened again from where it was. A request opened from a branch the remote
 does not hold as it is here pushes it first, and opens once that push lands, whether or not
 the clone files a remote branch for it; a push turned away and answered opens it only once
 the remote holds the branch as it is here.

@@ -5313,6 +5313,86 @@ describe('a refused push among everything else going on', () => {
     expect(dialog.contains(document.activeElement), 'the focus is in the question').toBe(true);
   });
 
+  it('opens no clean-up sheet beneath a question that came while the branches were read', async () => {
+    // The sheet came up under the question, drawn beneath it but holding its keys: Enter did
+    // nothing there, and Tab and Enter reached "Delete" behind it.
+    const { container } = await shell({
+      ...onFeature(),
+      force_plan: { lease, replaces: { kind: 'unproven' } },
+      unpushed_merges: false,
+      branches_merged: () => new Promise((resolve) => setTimeout(() => resolve(['old-one']), 300)),
+      repo_action: (args: { action: { kind: string } }) =>
+        args.action.kind === 'push'
+          ? new Promise((resolve) =>
+              setTimeout(() => resolve({ what: 'push', conflicted: true, stopped: false, message: BEHIND }), 100),
+            )
+          : { what: args.action.kind, conflicted: false, stopped: false, message: '' },
+    });
+    await fireEvent.click(toolbarPush(container));
+    await fireEvent.keyDown(window, { key: 'p', ctrlKey: true });
+    const box = await waitFor(() => {
+      const found = container.querySelector<HTMLInputElement>('input[aria-label="Command palette"]');
+      if (!found) throw new Error('no palette');
+      return found;
+    });
+    await fireEvent.input(box, { target: { value: 'clean up branches' } });
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    const dialog = await question(container);
+    await new Promise((r) => setTimeout(r, 400));
+
+    expect(container.querySelector('[aria-labelledby="cleanup-title"]')).toBeNull();
+    expect(dialog.contains(document.activeElement), 'the focus is in the question').toBe(true);
+  });
+
+  it('opens no account sheet beneath a question that came while the server was placed', async () => {
+    // The sheet opened after "What runs it?" was answered and the answer was kept, by which time
+    // a refused push had asked its question: drawn beneath it, the sheet held its keys.
+    const { container } = await shell({
+      ...onFeature(),
+      hosting_status: { host: null, detail: null, token: 'none', unplaced: 'git.example.invalid' },
+      hosting_declare: () =>
+        new Promise((resolve) =>
+          setTimeout(
+            () =>
+              resolve({
+                host: { kind: 'gitea', origin: 'https://git.example.invalid', owner: 'ada', repo: 'notes' },
+                detail: null,
+                token: 'none',
+              }),
+            300,
+          ),
+        ),
+      force_plan: { lease, replaces: { kind: 'unproven' } },
+      unpushed_merges: false,
+      repo_action: (args: { action: { kind: string } }) =>
+        args.action.kind === 'push'
+          ? new Promise((resolve) =>
+              setTimeout(() => resolve({ what: 'push', conflicted: true, stopped: false, message: BEHIND }), 150),
+            )
+          : { what: args.action.kind, conflicted: false, stopped: false, message: '' },
+    });
+    const place = await waitFor(() => {
+      const found = container.querySelector<HTMLButtonElement>('button[title="Say what git.example.invalid runs"]');
+      if (!found) throw new Error('no server to place');
+      return found;
+    });
+    await fireEvent.click(toolbarPush(container));
+    await fireEvent.click(place);
+    const what = await waitFor(() => {
+      const found = [...container.querySelectorAll('[role="dialog"] button')].find(
+        (b) => b.textContent?.trim() === 'Gitea or Forgejo',
+      );
+      if (!found) throw new Error('no question');
+      return found as HTMLButtonElement;
+    });
+    await fireEvent.click(what);
+    const dialog = await question(container);
+    await new Promise((r) => setTimeout(r, 400));
+
+    expect(container.querySelector('[aria-label="Gitea account"]')).toBeNull();
+    expect(dialog.contains(document.activeElement), 'the focus is in the question').toBe(true);
+  });
+
   // Both are drawn above a question: the search took its first click, and Escape in either
   // answered the question with Cancel while it stayed hidden beneath them.
   const popups = {

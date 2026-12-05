@@ -2771,6 +2771,9 @@
     // The sheet deletes in whatever repository is in front: opened over another tab, it listed
     // this one's branches and deleted that one's of the same names.
     if (!inFront(repo)) return;
+    // A question that came while the branches were read is on top: opened now, the sheet sat
+    // beneath it holding its keys, and Tab and Enter reached "Delete" behind it.
+    if (underDialog()) return;
     // The branches a repository lives on are merged into whatever grew from them, which makes
     // deleting them lossless and still nothing anybody means by cleaning up.
     const kept = (name: string) => LONG_LIVED.includes(name);
@@ -3540,6 +3543,9 @@
       toasts.push('error', `Could not remember what ${server} is`, hosting.error);
       return;
     }
+    // Not under a question that came while the answer was kept: opened now, the sheet sat
+    // beneath it holding its keys. The status bar still offers it.
+    if (underDialog()) return;
     if (hosting.view?.host && hosting.view.token === 'none') showHostAccount = true;
   }
 
