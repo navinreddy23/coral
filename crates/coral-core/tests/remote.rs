@@ -747,6 +747,50 @@ async fn a_pull_stashes_around_uncommitted_work_when_asked() {
     );
 }
 
+/// A pull from a named remote takes the remote's branch, not a tag of the same name: git
+/// reads a short name as a tag first, and `v1.0` came down at the release tag's commit while
+/// the teammate's commit on the branch that refused the push stayed up there.
+#[tokio::test]
+async fn a_pull_from_a_named_remote_takes_the_branch_not_a_tag_of_its_name() {
+    let (repo, _home, origin) = with_origin();
+    repo.git(["checkout", "-q", "-b", "v1.0"]);
+    repo.git([
+        "push",
+        "-q",
+        "-u",
+        "origin",
+        "refs/heads/v1.0:refs/heads/v1.0",
+    ]);
+    let other = Teammate::of(&origin);
+    other.write("release.txt", "release\n");
+    other.git(&["add", "--all"]);
+    other.git(&["commit", "--quiet", "-m", "release work"]);
+    other.git(&["tag", "v1.0"]);
+    other.git(&["push", "--quiet", "origin", "main", "refs/tags/v1.0"]);
+    other.git(&[
+        "checkout",
+        "--quiet",
+        "-b",
+        "on-branch",
+        "refs/remotes/origin/v1.0",
+    ]);
+    other.write("bob.txt", "bob\n");
+    other.git(&["add", "--all"]);
+    other.git(&["commit", "--quiet", "-m", "bob on v1.0"]);
+    other.git(&["push", "--quiet", "origin", "on-branch:refs/heads/v1.0"]);
+    let (runner, loc) = open(&repo).await;
+
+    loc.pull(&runner, Some("origin"), PullMode::FfOnly, false, |_| {})
+        .await
+        .unwrap();
+
+    assert_eq!(repo.git(["log", "-1", "--format=%s"]), "bob on v1.0");
+    assert!(
+        !repo.path().join("release.txt").exists(),
+        "nothing of the tag's"
+    );
+}
+
 #[tokio::test]
 async fn pull_fast_forwards_and_refuses_to_diverge() {
     let (repo, _home, origin) = with_origin();

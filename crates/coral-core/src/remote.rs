@@ -803,10 +803,14 @@ impl RepoLocation {
             // tracking information for the current branch" and pulls nothing. That is every
             // pull from a second remote, which is the only reason to name one at all.
             // An unborn branch counts. `git pull origin main` into a fresh repository is how
-            // one is seeded, and it is the case with no upstream by definition.
+            // one is seeded, and it is the case with no upstream by definition. Named in full:
+            // git reads a short name as a tag first, and a branch `v1.0` pulled the release
+            // tag (the order is in gitrevisions(7), `<refname>`).
             match self.head(runner).await? {
                 crate::repo::Head::Branch { name: branch }
-                | crate::repo::Head::Unborn { name: branch } => cmd = cmd.arg(branch),
+                | crate::repo::Head::Unborn { name: branch } => {
+                    cmd = cmd.arg(format!("refs/heads/{branch}"));
+                }
                 // Nothing to integrate into, and git says so better than a guess would.
                 crate::repo::Head::Detached { .. } => {}
             }
