@@ -429,7 +429,9 @@ and a save leaves `core.sshCommand` alone unless the choice was changed, compari
 value there amounts to rather than its spelling. Coral never writes such a command, only
 keeps one.
 
-A pane's save writes only what was changed in the pane. It sends back what it was filled
+A pane's save writes only what was changed in the pane, and only into the repository it was
+filled from: a save waiting on its key's check while another tab came to the front wrote one
+repository's key into the other. It sends back what it was filled
 from with what it holds, and a setting left alone is not written, whatever is there now: one
 edited or unset in a terminal since is the newer word, so a save of something else leaves it.
 Sent back as read and compared with what was there, a command written since unset itself on a

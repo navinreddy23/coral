@@ -305,6 +305,36 @@ describe('another repository opened while something is under way', () => {
     expect(ssh.tested, 'and the other repository’s result is not shown here').toBeNull();
   });
 
+  it('saves nothing into another repository opened while the key was checked', async () => {
+    // A key on a slow mount: the check before the save outlasted a change of tab, and one
+    // repository's form was saved into the next, its pinned key replaced.
+    let found: (v: unknown) => void = () => undefined;
+    const { view, ssh } = await sshPane();
+    await fireEvent.click(view.getByLabelText('The key below'));
+    const priv = view.container.querySelector('.row input') as HTMLInputElement;
+    await fireEvent.input(priv, { target: { value: FAR.path } });
+    invoke.mockImplementationOnce(() => new Promise((resolve) => (found = resolve)));
+    await fireEvent.click(view.getByText('Save for this repository'));
+
+    await ssh.load('/work/other');
+    found(FAR);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(calls.filter((c) => c.cmd === 'ssh_set_repo')).toEqual([]);
+  });
+
+  it('still saves when the key was checked with nothing else opened', async () => {
+    const { view } = await sshPane();
+    await fireEvent.click(view.getByLabelText('The key below'));
+    const priv = view.container.querySelector('.row input') as HTMLInputElement;
+    await fireEvent.input(priv, { target: { value: FAR.path } });
+    await fireEvent.click(view.getByText('Save for this repository'));
+    await waitFor(() => {
+      if (!calls.some((c) => c.cmd === 'ssh_set_repo')) throw new Error('not saved');
+    });
+    expect(calls.find((c) => c.cmd === 'ssh_set_repo')?.args).toMatchObject({ path: '/work/repo' });
+  });
+
   it('does not show a save of the other repository here, nor save it into this one', async () => {
     // Shown here, the other repository's key reseeded this form, and the next Save wrote it.
     const theirs = { ...SCOPES, local: { ...SCOPES.local, signsIn: { kind: 'key', path: '/keys/theirs' } } };

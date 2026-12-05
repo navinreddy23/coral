@@ -110,7 +110,10 @@
   }
 
   async function save() {
-    if (!(await checked())) return;
+    // The repository the form is of, noted before the key is checked: a check outlasting a
+    // change of tab saved one repository's choice into the next, its pinned key replaced.
+    const of = ssh.path;
+    if (!(await checked()) || ssh.path !== of) return;
     if (ssh.level === 'app') {
       await ssh.saveApp({
         useAgent,

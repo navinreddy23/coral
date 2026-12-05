@@ -69,6 +69,11 @@ export class SshState {
   #path = '';
   #askTrust: AskTrust;
 
+  /** The repository read, which a save writes to. */
+  get path(): string {
+    return this.#path;
+  }
+
   /** `askTrust` is put to the user when a test meets a host ssh has not seen. */
   constructor(askTrust: AskTrust = neverTrust) {
     this.#askTrust = askTrust;
