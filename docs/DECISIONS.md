@@ -1008,6 +1008,9 @@ field, which took the keys still coming for the terminal as the name; and a spac
 the field and a newline into a box are text, so the hold keeps only the Enter that would
 answer. Shift+Tab from the question itself goes round to its last button: the trap went round
 only from its first, and from the question, ahead of it, the focus left for the sheet behind.
+On Linux it went round from nowhere at all: WebKitGTK 2.52 reports Shift+Tab, GTK's
+ISO_Left_Tab, with the key "Unidentified" on the Tab key's code, and every dialog let it out. The
+trap reads a key as the shortcuts do, which already took that for Tab.
 
 Whatever opened over the window hands the focus back, when it closes, to what had it when it
 opened. A question asked over another, or one that put a menu away, is built before the first

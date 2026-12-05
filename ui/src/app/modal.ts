@@ -12,6 +12,8 @@
  * opened last holds the keys, and a menu opened over it keeps its own.
  */
 
+import { keyEventOf } from '../state/shortcuts';
+
 const FOCUSABLE =
   'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), ' +
   'textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
@@ -26,7 +28,10 @@ function controls(dialog: HTMLElement): HTMLElement[] {
 }
 
 function onKey(event: KeyboardEvent) {
-  if (event.key !== 'Tab' || event.ctrlKey || event.altKey || event.metaKey) return;
+  // Read as the shortcuts read it: WebKitGTK reports Shift+Tab with no Tab key, and the trap
+  // let it out of every dialog on Linux.
+  const { key, ctrl, alt, meta } = keyEventOf(event);
+  if (key !== 'Tab' || ctrl || alt || meta) return;
   const dialog = open.at(-1);
   if (dialog === undefined) return;
   const target = event.target instanceof Element ? event.target : null;
