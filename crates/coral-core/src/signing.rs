@@ -233,6 +233,18 @@ impl RepoLocation {
             let named: Vec<String> = entries.iter().map(|(key, _)| key.clone()).collect();
             let others = self.programs_set_here(runner, &named).await?;
             entries.extend(others.into_iter().map(|key| (key, None)));
+            // Only what the repository's own file sets: signing turned on by a file it includes
+            // is that file's, and asking to clear it refused the whole of following the app.
+            let mut own = Vec::with_capacity(entries.len());
+            for entry in entries {
+                if self
+                    .config_sets(runner, Scope::Repository, &entry.0)
+                    .await?
+                {
+                    own.push(entry);
+                }
+            }
+            entries = own;
         }
         self.save_signing(runner, Scope::Repository, &entries, None)
             .await

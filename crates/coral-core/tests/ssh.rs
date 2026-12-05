@@ -448,6 +448,41 @@ fn following_the_app_level_again_drops_every_helper_the_repository_lists() {
     );
 }
 
+/// A helper only a file the repository includes lists is that file's: following the app level
+/// again asked to clear it, and the include rule refused the whole of it, pinned key and all.
+#[test]
+fn following_the_app_level_leaves_a_helper_only_an_include_lists() {
+    let repo = fixture();
+    std::fs::write(
+        repo.path().join(".git/team.inc"),
+        "[credential]\n\thelper = store\n",
+    )
+    .unwrap();
+    repo.git(["config", "--local", "include.path", "team.inc"]);
+    let pinned = command_for("/k/pin");
+    repo.git(["config", "--local", "core.sshCommand", &pinned]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.set_ssh_local(&runner, &SshOverrides::default())
+            .await
+            .unwrap();
+    });
+
+    let own = repo
+        .command([
+            "config",
+            "--local",
+            "--no-includes",
+            "--get",
+            "core.sshCommand",
+        ])
+        .output()
+        .unwrap();
+    assert!(!own.status.success(), "the pinned key goes");
+    assert_eq!(repo.git(["config", "--get", "credential.helper"]), "store");
+}
+
 #[test]
 fn using_the_agent_says_nothing_rather_than_saying_something_empty() {
     // An empty `core.sshCommand` still shadows whatever the user configured by hand, so the

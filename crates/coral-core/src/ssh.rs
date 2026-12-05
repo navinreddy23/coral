@@ -764,13 +764,16 @@ impl RepoLocation {
             && shown(public_now.as_deref()) != shown(form.public_key);
         // A repository told to follow the app level drops every helper it lists, whether by
         // Inherit or by its field emptied: an empty one left ahead of the rest still turns the
-        // app level's away. See gitcredentials(7).
-        let drops_all = matches!(at, Scope::Repository)
-            && form.helper.is_none()
-            && helper_now.is_some()
-            && edited(|f| shown(f.helper));
+        // app level's away. See gitcredentials(7). Only those its own file lists: one a file it
+        // includes lists is that file's, and asking to clear it refused the whole save.
+        let follows = matches!(at, Scope::Repository) && form.helper.is_none();
+        let drops_all = follows
+            && edited(|f| shown(f.helper))
+            && self.config_sets(runner, at, "credential.helper").await?;
         let helper = drops_all
-            || edited(|f| shown(f.helper)) && shown(helper_now.as_deref()) != shown(form.helper);
+            || !follows
+                && edited(|f| shown(f.helper))
+                && shown(helper_now.as_deref()) != shown(form.helper);
         // The entry changed is the one the form showed: one a terminal added after it since is
         // the newer word, and the change went in its place while the one replaced stayed.
         let was = read

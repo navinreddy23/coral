@@ -134,6 +134,45 @@ fn hermetic() -> (TestRepo, tempfile::TempDir) {
     (repo, home)
 }
 
+/// Signing turned on by a file the repository includes is that file's: following the app level
+/// again asked to clear it too, and was refused whole, the repository's own key left in place.
+#[test]
+fn following_the_app_level_leaves_what_an_include_sets() {
+    let (repo, _home) = hermetic();
+    std::fs::write(
+        repo.path().join(".git/team.inc"),
+        "[commit]\n\tgpgsign = true\n",
+    )
+    .unwrap();
+    repo.git(["config", "--local", "include.path", "team.inc"]);
+    repo.git(["config", "--local", "user.signingkey", "K"]);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let runner = GitRunner::discover().await.unwrap();
+        let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+        loc.set_signing_local(
+            &runner,
+            &SigningOverrides::default(),
+            SigningFormat::OpenPgp,
+        )
+        .await
+        .unwrap();
+    });
+
+    let own = repo
+        .command([
+            "config",
+            "--local",
+            "--no-includes",
+            "--get",
+            "user.signingkey",
+        ])
+        .output()
+        .unwrap();
+    assert!(!own.status.success(), "the repository's own key goes");
+    assert_eq!(repo.git(["config", "--get", "commit.gpgsign"]), "true");
+}
+
 #[test]
 fn a_repository_inherits_the_app_level_settings() {
     let (repo, home) = hermetic();

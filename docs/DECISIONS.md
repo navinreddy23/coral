@@ -447,7 +447,9 @@ sets. The helper field emptied in the repository's form drops the list the same 
 helper changed there replaces the entry the form showed, not one a terminal added after it
 since. Following the app level again drops the program of every format the repository sets,
 not only the one in effect: another's left behind came back with the next change of format.
-One a file the repository includes sets is that file's, and stays.
+One a file the repository includes sets is that file's, and stays, as does any setting or helper
+only an included file sets: asked to clear it too, following the app level was refused whole,
+the repository's own key and command left in place.
 `coral signing-set` changes only what it names; the rest, written as unset, stopped commits
 being signed.
 
