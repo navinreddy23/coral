@@ -1062,7 +1062,7 @@ fn judged(
                 && let Some(last) = test.connections.last_mut()
                 && let crate::sshlog::SshOutcome::CouldNotSign { key } = &last.outcome
             {
-                last.outcome = crate::sshlog::SshOutcome::StillSigning { key: key.clone() };
+                last.outcome = still_on(key.clone());
             }
             test.verdict = stopped(test.connections.last(), is_ssh(&test.command));
             let secs = limit.as_secs();
@@ -1073,6 +1073,18 @@ fn judged(
         }
     }
     Ok(test)
+}
+
+// Where ssh stopped on a key the server would take. The agent may be asking whether to sign,
+// and a security key waits for a touch; a key from a file signs at once, and the test answers
+// no passphrase, so the signature had gone and the server was the one not answering. The kind
+// is ssh's `sshkey_type`: `ED25519-SK`, `ECDSA-SK`, and their `-CERT`s.
+fn still_on(key: crate::sshlog::OfferedKey) -> crate::sshlog::SshOutcome {
+    if key.agent || key.kind.to_ascii_uppercase().contains("-SK") {
+        crate::sshlog::SshOutcome::StillSigning { key }
+    } else {
+        crate::sshlog::SshOutcome::Unanswered { key }
+    }
 }
 
 // A test stopped at its limit. One whose connection had signed in was let in and then left
@@ -1293,6 +1305,72 @@ mod tests {
         let said = said.unwrap_or_default();
         assert!(said.contains("still signing"), "{said}");
         assert!(!said.contains("could not sign"), "{said}");
+    }
+
+    /// A key from a file signs at once, and nothing in the test waits on a passphrase, so ssh
+    /// stopped there had sent its signature and the server had not answered. It was put down to
+    /// a security key waiting for a touch.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_key_test_stopped_after_a_file_key_was_taken_says_the_server_did_not_answer() {
+        use super::SshVerdict;
+        let (_repo, runner, loc, remote) = an_ssh_remote().await;
+        let bin = tempfile::tempdir().unwrap();
+        let waiting = an_ssh_that_hangs_after(
+            bin.path(),
+            &[
+                "debug1: Connecting to example.invalid [192.0.2.1] port 22.",
+                "debug1: Offering public key: /k/id ED25519 SHA256:abc explicit",
+                "debug1: Server accepts key: /k/id ED25519 SHA256:abc explicit",
+            ],
+        );
+
+        let test = loc
+            .test_ssh_within(
+                &runner,
+                &remote,
+                &waiting,
+                std::time::Duration::from_secs(2),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(test.verdict, SshVerdict::Unanswered, "{test:?}");
+        let said = test
+            .connections
+            .last()
+            .map(super::super::sshlog::SshConnection::summary)
+            .unwrap_or_default();
+        assert!(!said.contains("still signing"), "{said}");
+    }
+
+    /// The agent signs, and may be asking whether to: still signing, whatever the key.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_key_test_stopped_while_the_agent_signs_says_so() {
+        use super::SshVerdict;
+        let (_repo, runner, loc, remote) = an_ssh_remote().await;
+        let bin = tempfile::tempdir().unwrap();
+        let confirming = an_ssh_that_hangs_after(
+            bin.path(),
+            &[
+                "debug1: Connecting to example.invalid [192.0.2.1] port 22.",
+                "debug1: Offering public key: work ED25519 SHA256:abc agent",
+                "debug1: Server accepts key: work ED25519 SHA256:abc agent",
+            ],
+        );
+
+        let test = loc
+            .test_ssh_within(
+                &runner,
+                &remote,
+                &confirming,
+                std::time::Duration::from_secs(2),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(test.verdict, SshVerdict::StillSigning, "{test:?}");
     }
 
     /// Stopped after ssh had heard the server turn the key down and gone on to a password: it
