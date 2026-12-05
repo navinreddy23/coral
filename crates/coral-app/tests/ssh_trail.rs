@@ -79,6 +79,7 @@ fn signed_in(name: &str, fingerprint: &str) -> SshConnection {
         kind: "ED25519".to_owned(),
         fingerprint: fingerprint.to_owned(),
         agent: false,
+        token: false,
     };
     SshConnection {
         host: "background.example.org".to_owned(),

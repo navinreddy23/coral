@@ -19,6 +19,8 @@ pub struct OfferedKey {
     pub fingerprint: String,
     /// Held by the agent rather than read from a file.
     pub agent: bool,
+    /// Held on a PKCS#11 token, which may wait for its PIN or a touch before it signs.
+    pub token: bool,
 }
 
 /// How one connection ended, as far as keys are concerned.
@@ -312,10 +314,12 @@ fn described(text: &str) -> OfferedKey {
     let (fingerprint, after) = back.split_once(' ').unwrap_or((back, ""));
     let flags = ["explicit", "agent", "token", "cert", "authenticator"];
     let mut agent = false;
+    let mut token = false;
     let mut trailing_name = Vec::new();
     for word in after.split(' ').filter(|w| !w.is_empty()) {
         match word {
             "agent" => agent = true,
+            "token" => token = true,
             w if flags.contains(&w) => {}
             w => trailing_name.push(w),
         }
@@ -332,6 +336,7 @@ fn described(text: &str) -> OfferedKey {
         kind,
         fingerprint: fingerprint.to_owned(),
         agent,
+        token,
     }
 }
 

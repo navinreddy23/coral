@@ -7,6 +7,7 @@ const key = (name: string, fingerprint: string, agent = false): OfferedKey => ({
   kind: 'ED25519',
   fingerprint,
   agent,
+  token: false,
 });
 
 function tested(over: Partial<SshTest>): SshTest {

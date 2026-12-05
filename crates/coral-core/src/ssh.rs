@@ -1076,11 +1076,12 @@ fn judged(
 }
 
 // Where ssh stopped on a key the server would take. The agent may be asking whether to sign,
-// and a security key waits for a touch; a key from a file signs at once, and the test answers
-// no passphrase, so the signature had gone and the server was the one not answering. The kind
-// is ssh's `sshkey_type`: `ED25519-SK`, `ECDSA-SK`, and their `-CERT`s.
+// a security key waits for a touch, and a PKCS#11 token for its PIN or one; a key from a file
+// signs at once, and a passphrase is asked of Coral's askpass, which answers none, so the
+// signature had gone and the server was the one not answering. The kind is ssh's
+// `sshkey_type`: `ED25519-SK`, `ECDSA-SK`, and their `-CERT`s.
 fn still_on(key: crate::sshlog::OfferedKey) -> crate::sshlog::SshOutcome {
-    if key.agent || key.kind.to_ascii_uppercase().contains("-SK") {
+    if key.agent || key.token || key.kind.to_ascii_uppercase().contains("-SK") {
         crate::sshlog::SshOutcome::StillSigning { key }
     } else {
         crate::sshlog::SshOutcome::Unanswered { key }
@@ -1339,6 +1340,37 @@ mod tests {
             .map(super::super::sshlog::SshConnection::summary)
             .unwrap_or_default();
         assert!(!said.contains("still signing"), "{said}");
+    }
+
+    /// A key on a PKCS#11 token signs on the token, which may wait for its PIN or a touch, as
+    /// a PIV key set to need one does: still signing, where it read as the server not
+    /// answering.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_key_test_stopped_while_a_token_signs_says_so() {
+        use super::SshVerdict;
+        let (_repo, runner, loc, remote) = an_ssh_remote().await;
+        let bin = tempfile::tempdir().unwrap();
+        let touching = an_ssh_that_hangs_after(
+            bin.path(),
+            &[
+                "debug1: Connecting to example.invalid [192.0.2.1] port 22.",
+                "debug1: Offering public key: /usr/lib/opensc-pkcs11.so ECDSA SHA256:abc token",
+                "debug1: Server accepts key: /usr/lib/opensc-pkcs11.so ECDSA SHA256:abc token",
+            ],
+        );
+
+        let test = loc
+            .test_ssh_within(
+                &runner,
+                &remote,
+                &touching,
+                std::time::Duration::from_secs(2),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(test.verdict, SshVerdict::StillSigning, "{test:?}");
     }
 
     /// The agent signs, and may be asking whether to: still signing, whatever the key.

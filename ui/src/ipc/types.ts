@@ -446,7 +446,11 @@ fingerprint: string,
 /**
  * Held by the agent rather than read from a file.
  */
-agent: boolean, };
+agent: boolean, 
+/**
+ * Held on a PKCS#11 token, which may wait for its PIN or a touch before it signs.
+ */
+token: boolean, };
 
 /**
  * The result of an operation that may stop for conflicts.

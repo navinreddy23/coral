@@ -387,6 +387,7 @@ const FIXTURES: Record<string, unknown> = {
               kind: 'ED25519',
               fingerprint: 'SHA256:PreviewKeyNotARealFingerprint0000000000000',
               agent: false,
+              token: false,
             },
           ],
           outcome: {
@@ -396,6 +397,7 @@ const FIXTURES: Record<string, unknown> = {
               kind: 'ED25519',
               fingerprint: 'SHA256:PreviewKeyNotARealFingerprint0000000000000',
               agent: false,
+              token: false,
             },
           },
         },

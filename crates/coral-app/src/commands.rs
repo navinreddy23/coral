@@ -551,6 +551,7 @@ mod tests {
             kind: "ED25519".to_owned(),
             fingerprint: "SHA256:bob".to_owned(),
             agent: false,
+            token: false,
         };
         SshConnection {
             host: "clone.example.org".to_owned(),

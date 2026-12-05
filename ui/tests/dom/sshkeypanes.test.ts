@@ -272,8 +272,8 @@ describe('an ssh command Coral was started with', () => {
   });
 });
 
-const BOB = { name: '/keys/bob', kind: 'ED25519', fingerprint: 'SHA256:bob', agent: false };
-const CAROL = { name: 'carol', kind: 'ED25519', fingerprint: 'SHA256:carol', agent: true };
+const BOB = { name: '/keys/bob', kind: 'ED25519', fingerprint: 'SHA256:bob', agent: false, token: false };
+const CAROL = { name: 'carol', kind: 'ED25519', fingerprint: 'SHA256:carol', agent: true, token: false };
 
 describe('the app level', () => {
   it('is read with no repository open, and follows a save', async () => {
