@@ -86,6 +86,7 @@
   import Menu, { type MenuItem } from './Menu.svelte';
   import { topModal } from './modal';
   import { closeMenus } from './menus';
+  import { branchPush, pushedBranch } from './push';
   import HostMark, { hostOf, type HostMarkKind } from './HostMark.svelte';
   import RefMark from './RefMark.svelte';
   import Toasts from './Toasts.svelte';
@@ -2057,7 +2058,9 @@
     // opened was answered with a pull from where the push no longer goes.
     const [merged, plan] = await Promise.all([
       from.kind === 'elsewhere' ? false : unpushedMerges(at).catch(() => false),
-      forcePlan(at, action.remote, action.refspec).catch(() => null),
+      forcePlan(at, action.remote, action.refspec === null ? null : pushedBranch(action.refspec)).catch(
+        () => null,
+      ),
       remotes.load(at),
     ]);
     if (!inFront(at)) return;
@@ -2127,7 +2130,7 @@
   /** Which branch a push sent, as far as the question about its refusal is concerned. */
   function pushedFrom(action: Extract<Action, { kind: 'push' }>): PushedFrom {
     if (action.remote === null && action.refspec === null) return { kind: 'toolbar' };
-    const branch = action.refspec === null ? headName : action.refspec.replace(/^refs\/heads\//u, '');
+    const branch = action.refspec === null ? headName : pushedBranch(action.refspec);
     return branch === null || branch === headName ? { kind: 'checkedOut' } : { kind: 'elsewhere', branch };
   }
 
@@ -2642,17 +2645,7 @@
    * a branch being pushed for the first time is the case this is for.
    */
   function pushBranchItems(name: string): MenuItem[] {
-    return remoteChoice(`Push ${name}`, (remote) =>
-      void act({
-        kind: 'push',
-        remote,
-        setUpstream: true,
-        refspec: `refs/heads/${name}`,
-        tags: false,
-        forceWithLease: false,
-        delete: false,
-      }),
-    );
+    return remoteChoice(`Push ${name}`, (remote) => void act(branchPush(remote, name, true)));
   }
 
   /** The same list again for taking the tag off a remote, which is the other half of pushing. */
@@ -4117,16 +4110,9 @@
           // to a second remote until one exists.
           hint: 'the upstream stays where it is',
           disabled: headName === null || actions.busy || worktree.busy,
-          run: () =>
-            void act({
-              kind: 'push',
-              remote,
-              setUpstream: false,
-              refspec: headName,
-              tags: false,
-              forceWithLease: false,
-              delete: false,
-            }),
+          run: () => {
+            if (headName !== null) void act(branchPush(remote, headName, false));
+          },
         },
         {
           kind: 'item',
@@ -5116,18 +5102,7 @@
     // The branch dropped, to the remote dropped on. Sent as the toolbar's push, it pushed
     // whatever was checked out, to origin, whichever pill was dragged onto which.
     if (sameBranch && from === null && onto !== null) {
-      await act(
-        {
-          kind: 'push',
-          remote: onto.remote,
-          setUpstream: true,
-          refspec: `refs/heads/${source}`,
-          tags: false,
-          forceWithLease: false,
-          delete: false,
-        },
-        at,
-      );
+      await act(branchPush(onto.remote, source, true), at);
       return;
     }
     // From the remote dragged, which the branch need not follow.
@@ -6923,15 +6898,7 @@
           const at = info?.path;
           const remote = unpushedTo(branch);
           if (remote === null || branch === null) return true;
-          const landed = await act({
-            kind: 'push',
-            remote,
-            setUpstream: true,
-            refspec: `refs/heads/${branch}`,
-            tags: false,
-            forceWithLease: false,
-            delete: false,
-          });
+          const landed = await act(branchPush(remote, branch, true));
           // Only with its tab in front, whose branches are the ones read: another clone's read
           // as the push landed. A push that landed is its own proof: a shallow or single-branch
           // clone files no remote branch for it, and the form said it was not pushed, every

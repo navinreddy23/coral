@@ -1049,7 +1049,7 @@ describe('the branch and tag menu', () => {
         kind: 'push',
         remote: 'origin',
         setUpstream: true,
-        refspec: 'refs/heads/topic',
+        refspec: 'refs/heads/topic:refs/heads/topic',
         tags: false,
         forceWithLease: false,
         delete: false,

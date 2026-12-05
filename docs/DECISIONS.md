@@ -600,6 +600,18 @@ still a lease on what was read, and still never the button Enter presses.
 Anything unproven falls back to the pull-first question, which is always safe. Enter answers
 nothing when Force leads, so a key pressed to dismiss the dialog replaces nothing.
 
+## A branch the window pushes by name is named at both ends
+
+The toolbar's push is git's own, and goes where the user's configuration sends it. Every other
+push names a branch and a remote: the branch's menu, the remote's, a branch dropped on its
+remote branch, and the request form's. Those send `refs/heads/<b>:refs/heads/<b>`, never the
+branch alone. Named at one end, git picks the other: a `remote.<name>.push` mapping sends it
+where the mapping says, forced with no lease where the mapping starts with `+`, and under
+`push.default=upstream` it goes to the branch's upstream, so `feature` following
+`origin/main`, dropped on `origin/feature`, fast-forwarded the remote's `main`. The request
+form then opened a request from a `feature` the push never reached, or from a teammate's of
+that name. The upstream is set as `--set-upstream` sets it, to the branch pushed to.
+
 ## Which key was offered is read from ssh, through a relay on PATH
 
 What decides which key reaches a host is ssh, and only ssh says what it did: git prints nothing

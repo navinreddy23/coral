@@ -391,10 +391,19 @@ impl Action {
                 refspec: Some(refspec),
                 ..
             } => format!("delete {} from the remote", bare_ref(refspec)),
+            // The window names a branch at both ends, `refs/heads/x:refs/heads/x`; the
+            // label names what was sent.
             Self::Push {
                 refspec: Some(refspec),
                 ..
-            } => format!("push {}", bare_ref(refspec)),
+            } => format!(
+                "push {}",
+                bare_ref(
+                    refspec
+                        .split_once(':')
+                        .map_or(refspec.as_str(), |(sent, _)| sent)
+                )
+            ),
             Self::Push { tags: true, .. } => "push every tag".to_owned(),
             Self::Push {
                 force_with_lease: true,
@@ -1354,6 +1363,16 @@ mod tests {
             delete: false,
         };
         assert_eq!(action.label(), "push v1.0");
+
+        let both_ends = Action::Push {
+            remote: Some("origin".to_owned()),
+            set_upstream: true,
+            refspec: Some("refs/heads/fix/login:refs/heads/fix/login".to_owned()),
+            tags: false,
+            force_with_lease: false,
+            delete: false,
+        };
+        assert_eq!(both_ends.label(), "push fix/login");
 
         let all = Action::Push {
             remote: None,

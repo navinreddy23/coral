@@ -1995,7 +1995,7 @@ describe('the shell', () => {
           kind: 'push',
           remote: 'origin',
           setUpstream: true,
-          refspec: 'refs/heads/topic',
+          refspec: 'refs/heads/topic:refs/heads/topic',
           tags: false,
           forceWithLease: false,
           delete: false,
@@ -2034,6 +2034,44 @@ describe('the shell', () => {
       await fireEvent.keyDown(window, { key: 'Enter' });
       await new Promise((r) => setTimeout(r, 30));
       expect(sent().map((a) => a.kind)).toEqual(['push']);
+      // The branch the push named, not the refspec naming both its ends.
+      expect(invoke.mock.calls.find(([cmd]) => cmd === 'force_plan')?.[1]).toEqual({
+        path: expect.any(String),
+        remote: 'origin',
+        branch: 'topic',
+      });
+    });
+
+    it("pushes the branch checked out to a remote's branch of its own name from the remote's menu", async () => {
+      const { container } = await shell(topicRefused);
+      await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+      await fireEvent.click(container.querySelector('[title="Remotes"]') as HTMLElement);
+      const dots = await waitFor(() => {
+        const found = container.querySelector('[title="What can be done with origin"]');
+        if (!found) throw new Error('no origin yet');
+        return found as HTMLElement;
+      });
+      await fireEvent.click(dots);
+      const item = await waitFor(() => {
+        const found = [...container.querySelectorAll('.menu .label')].find(
+          (e) => e.textContent?.trim() === 'Push master to origin',
+        );
+        if (!found) throw new Error('no push item');
+        return found.closest('button') as HTMLButtonElement;
+      });
+      await fireEvent.click(item);
+
+      await waitFor(() =>
+        expect(sent()[0]).toEqual({
+          kind: 'push',
+          remote: 'origin',
+          setUpstream: false,
+          refspec: 'refs/heads/master:refs/heads/master',
+          tags: false,
+          forceWithLease: false,
+          delete: false,
+        }),
+      );
     });
 
     it('asks nothing about the branch when only a tag sent with it was refused', async () => {
@@ -2272,6 +2310,12 @@ describe('the shell', () => {
 
       await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'hosting_create')).toBe(true));
       expect(container.textContent).not.toContain('topic was not pushed to origin');
+      // Named at one end, git sent it where its mappings said, `master` under
+      // `push.default=upstream`, and the request opened from a `topic` it never reached.
+      const push = invoke.mock.calls.find(
+        ([cmd, args]) => cmd === 'repo_action' && (args as { action: { kind: string } }).action.kind === 'push',
+      );
+      expect((push?.[1] as { action: { refspec: string } }).action.refspec).toBe('refs/heads/topic:refs/heads/topic');
     });
 
     it('says what went wrong when the force cannot be read', async () => {
@@ -2722,7 +2766,11 @@ describe('the shell', () => {
 
       await waitFor(() =>
         expect(sent()).toEqual([
-          expect.objectContaining({ kind: 'push', remote: 'origin', refspec: 'refs/heads/fix/login' }),
+          expect.objectContaining({
+            kind: 'push',
+            remote: 'origin',
+            refspec: 'refs/heads/fix/login:refs/heads/fix/login',
+          }),
         ]),
       );
     });

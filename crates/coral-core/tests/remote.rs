@@ -300,6 +300,54 @@ async fn pushes_a_new_branch_and_reports_it() {
     assert!(seen.lock().unwrap().iter().all(|p| p.total > 0));
 }
 
+/// The window names a branch at both ends. Named at one, git picks the other: under
+/// `push.default=upstream` a branch following `origin/main` fast-forwarded main, and a
+/// `remote.origin.push` with a `+` forced the branch onto a name of its own, with no lease.
+#[tokio::test]
+async fn a_branch_named_at_both_ends_goes_there_whatever_the_mappings_say() {
+    for (key, value) in [
+        ("push.default", "upstream"),
+        ("remote.origin.push", "+refs/heads/*:refs/heads/alice/*"),
+    ] {
+        let (repo, _home, origin) = with_origin();
+        let (runner, loc) = open(&repo).await;
+        repo.git(["checkout", "--quiet", "-b", "feature", "origin/main"]);
+        let repo = repo.write("f.txt", "feature work\n").commit("feature");
+        repo.git(["config", key, value]);
+        let remote = |rev: &str| {
+            repo.git([
+                "--git-dir",
+                origin.to_str().unwrap(),
+                "for-each-ref",
+                "--format=%(objectname)",
+                rev,
+            ])
+        };
+        let main = remote("refs/heads/main");
+
+        loc.push(
+            &runner,
+            &PushOpts {
+                remote: Some("origin".into()),
+                refspec: Some("refs/heads/feature:refs/heads/feature".into()),
+                set_upstream: true,
+                ..PushOpts::default()
+            },
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            remote("refs/heads/feature"),
+            repo.git(["rev-parse", "feature"]),
+            "{key}"
+        );
+        assert_eq!(remote("refs/heads/main"), main, "{key}: main moved");
+        assert_eq!(remote("refs/heads/alice"), "", "{key}: pushed under alice/");
+    }
+}
+
 #[tokio::test]
 async fn an_up_to_date_push_is_reported_rather_than_failing() {
     let (repo, _home, _origin) = with_origin();
