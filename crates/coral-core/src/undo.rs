@@ -256,6 +256,27 @@ fn same_place(tracked: &[u8], untracked: &[u8], fold_case: bool) -> bool {
     same(tracked, untracked) || inside(tracked, untracked) || inside(untracked, tracked)
 }
 
+// A tree part way through a rebase or a bisect shows as detached, but the branch is still its:
+// the rebase writes it at the end, and git's own `branch -f` refuses to move it meanwhile. So
+// are the branches an `--update-refs` rebase will move as it ends, which
+// `rebase-merge/update-refs` lists as a name and two commits each.
+fn being_worked_on(admin: &Path) -> Vec<String> {
+    let read = |name: &str| std::fs::read_to_string(admin.join(name)).ok();
+    let rebased = read("rebase-merge/head-name").or_else(|| read("rebase-apply/head-name"));
+    let Some(name) = rebased else {
+        // The branch the bisect started on, or a commit when it started detached.
+        return read("BISECT_START")
+            .map(|name| name.trim().to_owned())
+            .into_iter()
+            .collect();
+    };
+    let updated = read("rebase-merge/update-refs").unwrap_or_default();
+    std::iter::once(name.trim())
+        .chain(updated.lines().step_by(3))
+        .filter_map(|name| name.strip_prefix("refs/heads/").map(str::to_owned))
+        .collect()
+}
+
 // What is on disk where a commit puts a file.
 enum Spot {
     Free,
@@ -750,48 +771,44 @@ impl RepoLocation {
             Head::Branch { name } | Head::Unborn { name } => Some(name),
             Head::Detached { .. } => None,
         };
-        for tree in self.worktrees(runner).await? {
-            let branches = match tree.branch {
-                Some(branch) => vec![branch],
-                None if tree.bare || tree.head.is_empty() => continue,
-                None => self.being_worked_on(runner, &tree.path).await,
-            };
-            let held = branches
-                .into_iter()
-                .find(|b| moving.contains(b) && here.as_deref() != Some(b.as_str()));
-            if let Some(branch) = held {
-                return Ok(Some((branch, tree.path)));
+        let held = |b: &String| moving.contains(b) && here.as_deref() != Some(b.as_str());
+        let trees = self.worktrees(runner).await?;
+        for tree in &trees {
+            if let Some(branch) = tree.branch.as_ref().filter(|b| held(b)) {
+                return Ok(Some((branch.clone(), tree.path.clone())));
+            }
+        }
+        let main = trees
+            .iter()
+            .find(|t| t.main && !t.bare)
+            .map(|t| t.path.as_str());
+        for (admin, path) in self.trees_at_work(main) {
+            if let Some(branch) = being_worked_on(&admin).into_iter().find(|b| held(b)) {
+                return Ok(Some((branch, path)));
             }
         }
         Ok(None)
     }
 
-    // A tree part way through a rebase or a bisect shows as detached, but the branch is still
-    // its: the rebase writes it at the end, and git's own `branch -f` refuses to move it
-    // meanwhile. So are the branches an `--update-refs` rebase will move as it ends, which
-    // `rebase-merge/update-refs` lists as a name and two commits each. This tree's own stop is
-    // refused by the undo itself, so it is left out.
-    async fn being_worked_on(&self, runner: &GitRunner, tree: &str) -> Vec<String> {
-        let Ok(there) = RepoLocation::discover(runner, Path::new(tree)).await else {
-            return Vec::new();
-        };
-        if there.git_dir == self.git_dir {
-            return Vec::new();
+    // Every working tree's own git directory, with where its files are. Read where git keeps
+    // them rather than opened at the path listed: a tree moved with `mv` still works, and is
+    // still listed where it was. This tree's is among them, and holds nothing by now: a step
+    // is refused while an operation of its own is under way.
+    fn trees_at_work(&self, main: Option<&str>) -> Vec<(PathBuf, String)> {
+        let mut trees: Vec<(PathBuf, String)> = main
+            .map(|path| (self.common_dir.clone(), path.to_owned()))
+            .into_iter()
+            .collect();
+        let linked = std::fs::read_dir(self.common_dir.join("worktrees"));
+        for admin in linked.into_iter().flatten().flatten().map(|e| e.path()) {
+            let Ok(gitdir) = std::fs::read(admin.join("gitdir")) else {
+                continue;
+            };
+            let gitdir = gitdir.trim_ascii_end();
+            let files = gitdir.strip_suffix(b"/.git").unwrap_or(gitdir);
+            trees.push((admin, String::from_utf8_lossy(files).into_owned()));
         }
-        let read = |name: &str| std::fs::read_to_string(there.git_dir.join(name)).ok();
-        let rebased = read("rebase-merge/head-name").or_else(|| read("rebase-apply/head-name"));
-        let Some(name) = rebased else {
-            // The branch the bisect started on, or a commit when it started detached.
-            return read("BISECT_START")
-                .map(|name| name.trim().to_owned())
-                .into_iter()
-                .collect();
-        };
-        let updated = read("rebase-merge/update-refs").unwrap_or_default();
-        std::iter::once(name.trim())
-            .chain(updated.lines().step_by(3))
-            .filter_map(|name| name.strip_prefix("refs/heads/").map(str::to_owned))
-            .collect()
+        trees
     }
 
     /// Restores refs to a snapshot.

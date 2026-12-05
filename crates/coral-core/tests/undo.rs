@@ -3167,3 +3167,112 @@ async fn the_branch_checked_out_renamed_into_its_own_directory_is_renamed_back()
 
     assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]).trim(), "foo");
 }
+
+// A branch made as a journaled step, then rebased in another working tree at `tree` until the
+// rebase stops; the tree is then wherever `settle` leaves it.
+async fn being_rebased_at(
+    tree: &std::path::Path,
+    settle: impl FnOnce(&std::path::Path),
+) -> (TestRepo, GitRunner, RepoLocation, String) {
+    let repo = TestRepo::new()
+        .write("a.txt", "1\n")
+        .commit("one")
+        .write("b.txt", "2\n")
+        .commit("two");
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "create branch feature",
+        &["branch", "feature", "HEAD~1"],
+    )
+    .await;
+    let feature = repo.git(["rev-parse", "feature"]);
+    let added = repo
+        .command([
+            "worktree".as_ref(),
+            "add".as_ref(),
+            "-q".as_ref(),
+            tree.as_os_str(),
+            "feature".as_ref(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    // Stopped at a `break` before anything is picked, as at an edit stop.
+    repo.command([
+        "-C".as_ref(),
+        tree.as_os_str(),
+        "rebase".as_ref(),
+        "-i".as_ref(),
+        "main".as_ref(),
+    ])
+    .env("GIT_SEQUENCE_EDITOR", "sed -i 1ibreak")
+    .output()
+    .unwrap();
+    let attached = repo
+        .command([
+            "-C".as_ref(),
+            tree.as_os_str(),
+            "symbolic-ref".as_ref(),
+            "-q".as_ref(),
+            "HEAD".as_ref(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !attached.status.success(),
+        "the rebase has stopped with HEAD detached"
+    );
+    settle(tree);
+    (repo, runner, loc, feature)
+}
+
+/// A tree moved with `mv` still works, and git lists it at the path it had. Undo looked for
+/// its rebase there, found nothing, and deleted the branch it was part way through.
+#[tokio::test]
+async fn a_branch_rebased_in_a_tree_moved_since_is_not_undone() {
+    let trees = tempfile::tempdir().unwrap();
+    let (repo, runner, loc, feature) = being_rebased_at(&trees.path().join("other"), |tree| {
+        std::fs::rename(tree, tree.with_extension("moved")).unwrap();
+    })
+    .await;
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert_eq!(refused.code(), "refused", "{refused}");
+    assert!(refused.to_string().contains("feature"), "{refused}");
+    assert_eq!(repo.git(["rev-parse", "feature"]), feature);
+}
+
+/// And one whose path is not UTF-8, which read as text named a folder that is not there.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_branch_rebased_in_a_tree_whose_path_is_not_utf8_is_not_undone() {
+    use std::os::unix::ffi::OsStrExt;
+    let trees = tempfile::tempdir().unwrap();
+    let tree = trees.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    let (repo, runner, loc, feature) = being_rebased_at(&tree, |_| {}).await;
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert_eq!(refused.code(), "refused", "{refused}");
+    assert_eq!(repo.git(["rev-parse", "feature"]), feature);
+}
+
+/// The tree in its place is still refused, as before.
+#[tokio::test]
+async fn a_branch_rebased_in_another_tree_is_not_undone() {
+    let trees = tempfile::tempdir().unwrap();
+    let (repo, runner, loc, feature) = being_rebased_at(&trees.path().join("other"), |_| {}).await;
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert!(refused.to_string().contains("other"), "{refused}");
+    assert_eq!(repo.git(["rev-parse", "feature"]), feature);
+}
