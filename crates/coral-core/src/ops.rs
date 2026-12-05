@@ -166,10 +166,21 @@ impl RepoLocation {
         at: Option<&str>,
         checkout: bool,
     ) -> Result<(), CoralError> {
+        // `--end-of-options` ahead of every name the command line was given: one spelled like an
+        // option was read as one, and `-f` moved the branch named as where the new one goes.
         let mut cmd = if checkout {
-            GitCommand::write("checkout", self.display_path()).args(["checkout", "-b", name])
+            GitCommand::write("checkout", self.display_path()).args([
+                "checkout",
+                "-b",
+                name,
+                "--end-of-options",
+            ])
         } else {
-            GitCommand::write("branch", self.display_path()).args(["branch", name])
+            GitCommand::write("branch", self.display_path()).args([
+                "branch",
+                "--end-of-options",
+                name,
+            ])
         };
         if let Some(rev) = at {
             cmd = cmd.arg(rev);
@@ -229,9 +240,13 @@ impl RepoLocation {
         to: &str,
     ) -> Result<(), CoralError> {
         runner
-            .output(
-                GitCommand::write("branch", self.display_path()).args(["branch", "-m", from, to]),
-            )
+            .output(GitCommand::write("branch", self.display_path()).args([
+                "branch",
+                "-m",
+                "--end-of-options",
+                from,
+                to,
+            ]))
             .await
             .map(|_| ())
     }
@@ -279,7 +294,7 @@ impl RepoLocation {
         runner
             .output(
                 GitCommand::write("checkout", self.display_path())
-                    .args(["checkout", "--quiet"])
+                    .args(["checkout", "--quiet", "--end-of-options"])
                     .arg(rev),
             )
             .await
@@ -308,7 +323,7 @@ impl RepoLocation {
             Some(m) => cmd = cmd.args(["-a", "-m", m]),
             None => cmd = cmd.arg("--no-sign"),
         }
-        cmd = cmd.arg(name);
+        cmd = cmd.arg("--end-of-options").arg(name);
         if let Some(rev) = at {
             cmd = cmd.arg(rev);
         }
@@ -525,7 +540,7 @@ impl RepoLocation {
         runner
             .output(
                 GitCommand::write("reset", self.display_path())
-                    .args(["reset", "--quiet", mode.flag()])
+                    .args(["reset", "--quiet", mode.flag(), "--end-of-options"])
                     .arg(rev),
             )
             .await

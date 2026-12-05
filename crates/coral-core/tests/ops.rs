@@ -34,6 +34,50 @@ fn conflicting() -> TestRepo {
     r.write("f.txt", "main\n").commit("main change")
 }
 
+/// A name the command line took after `--` reached git as an option: a branch or tag named
+/// `-f` moved the one named as where it goes, a rename from `-M` took another branch's name
+/// with its commits, and a checkout of `-f`, one to a new branch at `-f`, or a soft reset to
+/// `--hard` threw an edit away.
+#[tokio::test]
+async fn a_name_spelled_like_an_option_is_not_read_as_one() {
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    repo.git(["tag", "v1.0"]);
+    repo.git(["branch", "old"]);
+    repo.git(["branch", "keep"]);
+    let repo = repo.write("a.txt", "b\n").commit("second");
+    let first = repo.git(["rev-parse", "old"]);
+    std::fs::write(repo.path().join("a.txt"), "an edit\n").unwrap();
+    let (runner, loc) = open(&repo).await;
+
+    assert!(
+        loc.branch_create(&runner, "-f", Some("old"), false)
+            .await
+            .is_err()
+    );
+    assert!(
+        loc.tag_create(&runner, "-f", Some("v1.0"), None)
+            .await
+            .is_err()
+    );
+    assert!(loc.branch_rename(&runner, "-M", "keep").await.is_err());
+    assert!(loc.checkout(&runner, "-f").await.is_err());
+    assert!(
+        loc.branch_create(&runner, "new", Some("-f"), true)
+            .await
+            .is_err()
+    );
+    assert!(loc.reset(&runner, "--hard", ResetMode::Soft).await.is_err());
+
+    assert_eq!(repo.git(["rev-parse", "old"]), first);
+    assert_eq!(repo.git(["rev-parse", "v1.0^{commit}"]), first);
+    assert_eq!(repo.git(["rev-parse", "keep"]), first);
+    assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "an edit\n"
+    );
+}
+
 #[tokio::test]
 async fn commits_amends_and_signs_off() {
     let repo = TestRepo::new().write("a.txt", "1\n");

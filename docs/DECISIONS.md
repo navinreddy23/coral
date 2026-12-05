@@ -627,7 +627,10 @@ no refusal line either, and a remote and branch named on its command line went u
 push of it went to `alice/feature`. It asks git itself, with `git push --dry-run`, where the
 push would send the branch, and forces only when that is its own name. What the user names
 goes after `--end-of-options`: `coral push origin -- --force` reached git as `--force` and
-replaced a teammate's commit with no lease at all. The window does not:
+replaced a teammate's commit with no lease at all. So does every name the command line hands
+on: a branch or tag named `-f` moved the one named as where it goes, `coral checkout -- -f`
+and a soft reset to `--hard` threw an edit away, a fetch from `--prune-tags` deleted the tags
+only here, and asking a remote named `--upload-pack=…` for a tag ran the command. The window does not:
 the dry run is another connection, and another credential prompt, for an answer its refusal
 line already gave.
 

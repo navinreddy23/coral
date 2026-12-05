@@ -1209,6 +1209,28 @@ async fn a_refspec_spelled_like_an_option_is_not_read_as_one() {
     }
 }
 
+/// A remote named like an option reached git as one: a fetch from `--prune-tags` deleted the
+/// tags only here, and asking a remote spelled `--upload-pack=…` for a tag ran the command.
+#[tokio::test]
+async fn a_remote_spelled_like_an_option_is_not_read_as_one() {
+    let (repo, home, _origin) = with_origin();
+    let (runner, loc) = open(&repo).await;
+    repo.git(["tag", "only-here"]);
+    let marker = home.path().join("ran");
+
+    let _ = loc.fetch(&runner, Some("--prune-tags"), true, |_| {}).await;
+    let _ = loc
+        .remote_tag(
+            &runner,
+            &format!("--upload-pack=touch {}", marker.display()),
+            "v1",
+        )
+        .await;
+
+    assert_eq!(repo.git(["tag", "--list", "only-here"]), "only-here");
+    assert!(!marker.exists(), "the command ran");
+}
+
 /// A bare lease stands on wherever the remote-tracking ref is when the push runs, and a `+` in
 /// `remote.<name>.push` lifts it: a teammate's commit nobody here had fetched was forced away.
 #[tokio::test]

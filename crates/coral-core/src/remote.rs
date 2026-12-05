@@ -537,7 +537,7 @@ impl RepoLocation {
             .args(["fetch", "--progress"])
             .args(extra);
         cmd = match remote {
-            Some(name) => cmd.arg(name),
+            Some(name) => cmd.arg("--end-of-options").arg(name),
             None => cmd.arg("--all"),
         };
 
@@ -597,7 +597,7 @@ impl RepoLocation {
         let out = runner
             .output(
                 GitCommand::network("ls-remote", self.display_path())
-                    .args(["ls-remote", "--tags", remote])
+                    .args(["ls-remote", "--tags", "--end-of-options", remote])
                     .arg(format!("refs/tags/{tag}")),
             )
             .await?;
