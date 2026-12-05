@@ -34,3 +34,22 @@ async fn undoing_a_commit_keeps_its_change_beside_other_work() {
         "committed\n"
     );
 }
+
+/// A checkout whose post-checkout hook fails has still switched branches: git gives the hook's
+/// exit as its own. Not journaled, `coral undo` then said there was nothing to undo.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_checkout_that_failed_after_switching_can_be_undone() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    repo.git(["branch", "other"]);
+    let hook = repo.path().join(".git/hooks/post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    coral_cli::run(argv(&repo, &["checkout", "other"])).await;
+    assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]), "other");
+
+    coral_cli::run(argv(&repo, &["undo"])).await;
+
+    assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]), "main");
+}

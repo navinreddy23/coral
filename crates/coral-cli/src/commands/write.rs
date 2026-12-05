@@ -135,11 +135,17 @@ where
     let loc = RepoLocation::discover(&runner, path).await?;
     let before = loc.snapshot_refs(&runner).await?;
 
-    let result = f(runner.clone(), loc.clone()).await?;
+    // Journaled whether it failed or not: one that failed after moving a ref still moved it,
+    // as a checkout whose post-checkout hook fails has switched. See githooks(5).
+    let result = f(runner.clone(), loc.clone()).await;
 
-    let after = loc.snapshot_refs(&runner).await?;
-    loc.journal_change(label, before, after, restore)?;
-    Ok(result)
+    let journaled = match loc.snapshot_refs(&runner).await {
+        Ok(after) => loc.journal_change(label, before, after, restore),
+        Err(e) => Err(e),
+    };
+    let done = result?;
+    journaled?;
+    Ok(done)
 }
 
 /// Records a commit.
