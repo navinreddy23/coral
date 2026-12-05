@@ -803,8 +803,14 @@ impl RepoLocation {
         // A repository told to follow the app level drops every helper it lists, whether by
         // Inherit or by its field emptied: an empty one left ahead of the rest still turns the
         // app level's away. See gitcredentials(7). Only those its own file lists: one a file it
-        // includes lists is that file's, and asking to clear it refused the whole save.
+        // includes lists is that file's, and asking to clear it refused following the app level
+        // whole. The field emptied in the form is refused over one, as an emptied public key is:
+        // the save said it was done while git went on asking the include's helper.
         if matches!(at, Scope::Repository) && form.helper.is_none() {
+            if read.is_some() {
+                self.no_included_entry(runner, at, "credential.helper")
+                    .await?;
+            }
             let own = self.config_sets(runner, at, "credential.helper").await?;
             return Ok(own.then_some(OldHelper(None)));
         }

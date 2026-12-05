@@ -129,6 +129,32 @@ fn last_field(stdout: &[u8]) -> String {
         .unwrap_or_default()
 }
 
+// The file of every entry of `key` at a level, with or without the files it includes.
+async fn origins(
+    runner: &GitRunner,
+    dir: &Path,
+    scope: Scope<'_>,
+    key: &str,
+    includes: bool,
+) -> Result<Vec<String>, CoralError> {
+    let cmd = reader(dir, scope, includes).args(["--show-origin", "-z", "--get-all", key]);
+    match runner.output(cmd).await {
+        Ok(out) => {
+            let fields: Vec<&[u8]> = out.stdout.split(|b| *b == 0).collect();
+            let (entries, _) = fields.as_chunks::<2>();
+            Ok(entries
+                .iter()
+                .map(|[origin, _]| {
+                    let origin = String::from_utf8_lossy(origin);
+                    origin.strip_prefix("file:").unwrap_or(&origin).to_owned()
+                })
+                .collect())
+        }
+        Err(CoralError::GitExit { code: 1 | 128, .. }) => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
 // The file git reads one key's value at a level from, with or without the files it includes.
 async fn origin_in(
     runner: &GitRunner,
@@ -476,6 +502,27 @@ impl RepoLocation {
             Ok(_) => Ok(true),
             Err(CoralError::GitExit { code: 1 | 128, .. }) => Ok(false),
             Err(e) => Err(e),
+        }
+    }
+
+    /// Refuses where a file the level includes lists an entry of `key`, a list git asks in
+    /// turn: emptied at the level, git goes on asking that file's.
+    pub(crate) async fn no_included_entry(
+        &self,
+        runner: &GitRunner,
+        scope: Scope<'_>,
+        key: &str,
+    ) -> Result<(), CoralError> {
+        let dir = self.display_path();
+        let own = origins(runner, dir, scope, key, false).await?;
+        let read = origins(runner, dir, scope, key, true).await?;
+        match read.into_iter().find(|origin| !own.contains(origin)) {
+            Some(file) => Err(refused(format!(
+                "{key} is also listed in {file}, which {} includes; emptied here, git would go \
+                 on asking that one. Change it there",
+                scope.named()
+            ))),
+            None => Ok(()),
         }
     }
 

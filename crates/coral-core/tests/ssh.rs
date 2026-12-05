@@ -583,6 +583,41 @@ fn a_choice_an_included_file_would_overrule_is_refused_naming_it() {
     }
 }
 
+/// A helper emptied in the form where only an included file lists one: the save said it was
+/// done, and git went on asking that file's helper, which the next read showed again. Refused
+/// as an emptied public key is, naming the file.
+#[test]
+fn a_helper_emptied_where_only_an_include_lists_one_is_refused_naming_it() {
+    let repo = fixture();
+    std::fs::write(
+        repo.path().join(".git/team.inc"),
+        "[credential]\n\thelper = team-helper\n",
+    )
+    .unwrap();
+    repo.git(["config", "--local", "include.path", "team.inc"]);
+    let config = repo.path().join(".git/config");
+    let before = std::fs::read_to_string(&config).unwrap();
+
+    let refused = run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = loc
+            .ssh_scopes(&runner, AppConfig::default())
+            .await
+            .unwrap()
+            .local;
+        assert_eq!(read.credential_helper.as_deref(), Some("team-helper"));
+        let edited = SshOverrides {
+            credential_helper: None,
+            ..read.clone()
+        };
+        loc.edit_ssh_local(&runner, &read, &edited).await
+    })
+    .unwrap_err();
+
+    assert!(refused.to_string().contains("team.inc"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+}
+
 /// Every helper is asked in turn, so one an include after the repository's own lists is still
 /// asked once they go: dropping them was refused as though the include's were the only one.
 #[test]
