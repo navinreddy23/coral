@@ -667,11 +667,10 @@ impl RepoLocation {
         {
             cmd = cmd.arg(remote);
         }
-        if let Some(refspec) = opts
-            .refspec
-            .as_deref()
-            .or(chosen.as_ref().map(|c| c.1.as_str()))
-        {
+        // Named in full, still at one end so git maps it as it would the branch: short, a
+        // branch with a tag's name matched both and was refused.
+        let branch = chosen.map(|(_, branch)| format!("refs/heads/{branch}"));
+        if let Some(refspec) = opts.refspec.as_deref().or(branch.as_deref()) {
             cmd = cmd.arg(refspec);
         }
         self.send_push(runner, cmd, on_progress).await

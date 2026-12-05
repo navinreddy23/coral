@@ -747,6 +747,41 @@ async fn a_pull_stashes_around_uncommitted_work_when_asked() {
     );
 }
 
+/// The toolbar's push of a new branch names it for `--set-upstream`, and named short, a branch
+/// with a tag's name was refused as matching more than one.
+#[tokio::test]
+async fn a_new_branch_with_a_tag_s_name_is_pushed_and_followed() {
+    let (repo, _home, _origin) = with_origin();
+    repo.git(["tag", "v1.0"]);
+    repo.git(["checkout", "-q", "-b", "v1.0"]);
+    let repo = repo
+        .write("f.txt", "on the branch\n")
+        .commit("on the branch");
+    let (runner, loc) = open(&repo).await;
+
+    loc.push(
+        &runner,
+        &PushOpts {
+            set_upstream: true,
+            ..PushOpts::default()
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        repo.git(["rev-parse", "--abbrev-ref", "v1.0@{upstream}"]),
+        "origin/v1.0"
+    );
+    assert_eq!(
+        repo.git(["ls-remote", "origin", "refs/heads/v1.0"])
+            .split('\t')
+            .next(),
+        Some(repo.git(["rev-parse", "refs/heads/v1.0"]).as_str())
+    );
+}
+
 /// A pull from a named remote takes the remote's branch, not a tag of the same name: git
 /// reads a short name as a tag first, and `v1.0` came down at the release tag's commit while
 /// the teammate's commit on the branch that refused the push stayed up there.

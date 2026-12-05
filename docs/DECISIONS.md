@@ -621,6 +621,11 @@ where the mapping says, forced with no lease where the mapping starts with `+`, 
 form then opened a request from a `feature` the push never reached, or from a teammate's of
 that name. The upstream is set as `--set-upstream` sets it, to the branch pushed to.
 
+The toolbar's push with a remote chosen, and a pull from a named remote, name the branch in
+full, `refs/heads/<b>`, still at one end so that git maps the push as it would the branch.
+Short, git reads a name as a tag before a branch (gitrevisions(7), `<refname>`): a pull of a
+branch with a tag's name took the tag, and its push was refused as matching more than one.
+
 ## Which key was offered is read from ssh, through a relay on PATH
 
 What decides which key reaches a host is ssh, and only ssh says what it did: git prints nothing
