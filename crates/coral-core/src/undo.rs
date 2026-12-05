@@ -1158,7 +1158,9 @@ impl RepoLocation {
             .entries
             .iter()
             .partition(|e| e.worktree == Change::Untracked);
-        let files = if tracked.is_empty() || self.already_holds(runner, target).await? {
+        let trusted = !self.edited_unseen(runner).await?;
+        let files = if trusted && (tracked.is_empty() || self.already_holds(runner, target).await?)
+        {
             Files::Hard
         } else if let Some(from) = self.carries(runner, target, from).await? {
             Files::Carry { from }
@@ -1181,6 +1183,49 @@ impl RepoLocation {
             });
         }
         Ok(files)
+    }
+
+    // Whether a file marked `--assume-unchanged` has been edited. `status` and `diff` take such
+    // a file on trust and `reset --hard` writes over it all the same: undoing a merge took a
+    // local setting kept out of commits that way. Asked of a copy of the index with the marks
+    // taken off, so git compares the files as it would any other, its filters and all.
+    async fn edited_unseen(&self, runner: &GitRunner) -> Result<bool, CoralError> {
+        let listed = runner
+            .output(
+                GitCommand::read("ls-files", self.display_path()).args(["ls-files", "-v", "-z"]),
+            )
+            .await?;
+        // `-v` tags a marked entry in lower case: `h` for `H`.
+        let marked: Vec<&[u8]> = listed
+            .stdout
+            .split(|b| *b == 0)
+            .filter_map(|entry| match entry {
+                [tag, b' ', path @ ..] if tag.is_ascii_lowercase() => Some(path),
+                _ => None,
+            })
+            .collect();
+        if marked.is_empty() {
+            return Ok(false);
+        }
+        let copy = tempfile::NamedTempFile::new()?;
+        std::fs::copy(self.git_path("index"), copy.path())?;
+        runner
+            .output(
+                GitCommand::write("update-index", self.display_path())
+                    .args(["update-index", "--no-assume-unchanged", "-z", "--stdin"])
+                    .env("GIT_INDEX_FILE", copy.path())
+                    .stdin_bytes(marked.join(&0)),
+            )
+            .await?;
+        let compared = runner
+            .output_allowing(
+                GitCommand::read("diff-files", self.display_path())
+                    .args(["diff-files", "--quiet", "--"])
+                    .env("GIT_INDEX_FILE", copy.path()),
+                &[1],
+            )
+            .await?;
+        Ok(compared.code == 1)
     }
 
     // Only for a step that leaves HEAD on its branch, or detached, and not while an

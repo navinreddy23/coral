@@ -2897,3 +2897,63 @@ async fn an_undo_that_fails_after_switching_can_be_redone() {
         "feature"
     );
 }
+
+/// A merge on `main`, with `config.ini` edited here and marked `--assume-unchanged`, as a
+/// local setting kept out of commits is. `edited` leaves the file as committed instead.
+fn merged_beside_a_file_taken_on_trust(edited: bool) -> TestRepo {
+    let repo = TestRepo::new()
+        .write("a.txt", "base\n")
+        .write("config.ini", "secret=default\n")
+        .commit("base");
+    repo.git(["checkout", "-q", "-b", "feat"]);
+    let repo = repo.write("b.txt", "feat\n").commit("feat");
+    repo.git(["checkout", "-q", "main"]);
+    let repo = repo.write("a.txt", "base\nmain\n").commit("main");
+    repo.git(["update-index", "--assume-unchanged", "config.ini"]);
+    if edited {
+        std::fs::write(repo.path().join("config.ini"), "secret=MINE\n").unwrap();
+    }
+    repo
+}
+
+/// `status` and `diff` take a file marked `--assume-unchanged` on trust, and `reset --hard`
+/// writes over it all the same: undoing a merge took the local edit kept out of commits.
+#[tokio::test]
+async fn undoing_a_merge_keeps_an_edit_to_a_file_marked_assume_unchanged() {
+    let repo = merged_beside_a_file_taken_on_trust(true);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "merge feat",
+        &["merge", "-q", "--no-ff", "-m", "merge feat", "feat"],
+    )
+    .await;
+
+    let _ = loc.undo_step(&runner, true).await;
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("config.ini")).unwrap(),
+        "secret=MINE\n"
+    );
+}
+
+/// Marked but not edited, the file is no reason to refuse.
+#[tokio::test]
+async fn a_file_marked_assume_unchanged_and_left_alone_does_not_stop_an_undo() {
+    let repo = merged_beside_a_file_taken_on_trust(false);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "merge feat",
+        &["merge", "-q", "--no-ff", "-m", "merge feat", "feat"],
+    )
+    .await;
+
+    loc.undo_step(&runner, true).await.unwrap();
+
+    assert!(!repo.path().join("b.txt").exists());
+}
