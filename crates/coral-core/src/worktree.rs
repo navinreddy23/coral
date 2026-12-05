@@ -74,7 +74,8 @@ pub fn parse_list(stdout: &[u8]) -> Vec<Worktree> {
             }
             b"branch" => {
                 if let Some(w) = current.as_mut() {
-                    w.branch = Some(value.trim_start_matches("refs/heads/").to_owned());
+                    let name = value.strip_prefix("refs/heads/").unwrap_or(&value);
+                    w.branch = Some(name.to_owned());
                 }
             }
             b"locked" => {

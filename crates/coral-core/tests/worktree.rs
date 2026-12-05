@@ -61,6 +61,15 @@ fn the_porcelain_listing_survives_a_path_with_spaces_in_it() {
 }
 
 #[test]
+fn a_branch_named_like_a_full_ref_keeps_its_name() {
+    // The prefix was stripped as often as it repeated: `refs/heads/refs/heads/x` read as `x`,
+    // so the tree that had it checked out was not seen, and an undo deleted it under that tree.
+    let out = b"worktree /tmp/wt\0HEAD abc123\0branch refs/heads/refs/heads/x\0\0";
+    let list = parse_list(out);
+    assert_eq!(list[0].branch.as_deref(), Some("refs/heads/x"));
+}
+
+#[test]
 fn only_the_first_tree_listed_is_the_repositorys_own() {
     // git marks the main working tree no other way than by listing it first, and telling it
     // apart by its path does not work: inside a submodule git reports the gitdir under
