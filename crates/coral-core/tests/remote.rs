@@ -46,7 +46,7 @@ async fn lists_adds_renames_and_removes_remotes() {
     assert_eq!(remotes.len(), 1, "one remote, not one per fetch/push line");
     assert_eq!(remotes[0].name, "origin");
     assert_eq!(remotes[0].fetch_url, "https://example.com/a.git");
-    assert_eq!(remotes[0].push_url, remotes[0].fetch_url);
+    assert_eq!(remotes[0].push_urls, [remotes[0].fetch_url.clone()]);
 
     loc.remote_set_url(&runner, "origin", "https://example.com/b.git")
         .await
@@ -85,7 +85,37 @@ async fn a_separate_push_url_is_reported_on_the_same_remote() {
     let remotes = loc.remotes(&runner).await.unwrap();
     assert_eq!(remotes.len(), 1);
     assert_eq!(remotes[0].fetch_url, "https://example.com/read.git");
-    assert_eq!(remotes[0].push_url, "ssh://example.com/write.git");
+    assert_eq!(remotes[0].push_urls, ["ssh://example.com/write.git"]);
+}
+
+/// git pushes to every push URL a remote has, in order; only the last was kept.
+#[tokio::test]
+async fn every_push_url_is_listed_in_the_order_git_pushes_to_them() {
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    let runner = GitRunner::discover().await.unwrap();
+    let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+    repo.git(["remote", "add", "origin", "/srv/a.git"]);
+    repo.git([
+        "remote",
+        "set-url",
+        "--add",
+        "--push",
+        "origin",
+        "/srv/b.git",
+    ]);
+    repo.git([
+        "remote",
+        "set-url",
+        "--add",
+        "--push",
+        "origin",
+        "/srv/a.git",
+    ]);
+
+    let remotes = loc.remotes(&runner).await.unwrap();
+
+    assert_eq!(remotes[0].fetch_url, "/srv/a.git");
+    assert_eq!(remotes[0].push_urls, ["/srv/b.git", "/srv/a.git"]);
 }
 
 #[tokio::test]

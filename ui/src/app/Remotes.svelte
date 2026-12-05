@@ -20,7 +20,6 @@
 
   let name = $state('');
   let url = $state('');
-  let pushUrl = $state('');
 
   /**
    * Opens on the remote the panel was reached from, and on the add form otherwise: every other
@@ -45,7 +44,6 @@
     editing = remote;
     name = found?.name ?? '';
     url = found?.fetchUrl ?? '';
-    pushUrl = found?.pushUrl ?? '';
   }
 
   /**
@@ -57,7 +55,6 @@
     editing = null;
     name = remotes.list.length === 0 ? 'origin' : '';
     url = '';
-    pushUrl = '';
   }
 
   const chosen = $derived(remotes.list.find((r) => r.name === editing) ?? null);
@@ -187,13 +184,16 @@
           Fetch URL
           <input bind:value={url} spellcheck="false" />
         </label>
-        {#if chosen.pushUrl !== chosen.fetchUrl}
-          <label>
-            Push URL
-            <input value={pushUrl} readonly spellcheck="false" />
-          </label>
+        {#if chosen.pushUrls.some((push) => push !== chosen.fetchUrl)}
+          {#each chosen.pushUrls as push, i (i)}
+            <label>
+              Push URL
+              <input value={push} readonly spellcheck="false" />
+            </label>
+          {/each}
           <p class="hint">
-            This remote pushes somewhere else. Coral does not change a separate push URL.
+            This remote pushes {chosen.pushUrls.length > 1 ? 'to each of these' : 'somewhere else'}.
+            Coral does not change a separate push URL.
           </p>
         {/if}
       {:else if remotes.list.length === 0}

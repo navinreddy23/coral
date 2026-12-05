@@ -839,8 +839,8 @@ impl RepoLocation {
         key: &KeyToTry,
         limit: std::time::Duration,
     ) -> Result<SshTest, CoralError> {
-        let url = [&remote.fetch_url, &remote.push_url]
-            .into_iter()
+        let url = std::iter::once(&remote.fetch_url)
+            .chain(&remote.push_urls)
             .find(|url| crate::remote::over_ssh(url));
         let command = match key {
             KeyToTry::AsConfigured => self.ssh_scopes(runner, AppConfig::default()).await?.runs(),

@@ -250,12 +250,12 @@ const REMOTES = [
   {
     name: 'origin',
     fetchUrl: 'git@github.com:coral-dev/coral.git',
-    pushUrl: 'git@github.com:coral-dev/coral.git',
+    pushUrls: ['git@github.com:coral-dev/coral.git'],
   },
   {
     name: 'upstream',
     fetchUrl: 'https://gitlab.com/open-source-23/coral.git',
-    pushUrl: 'https://gitlab.com/open-source-23/coral.git',
+    pushUrls: ['https://gitlab.com/open-source-23/coral.git'],
   },
 ];
 

@@ -95,12 +95,13 @@ impl RepoLocation {
             return Ok(None);
         };
         // A push URL of its own, a fork's say, is a place the tracking ref says nothing of: its
-        // lease was read from the fetch URL, and so was what it would replace.
+        // lease was read from the fetch URL, and so was what it would replace. git pushes to
+        // every push URL there is, so one among several is enough.
         let pulls_where_it_pushes = self
             .remotes(runner)
             .await?
             .iter()
-            .any(|r| r.name == remote && r.push_url == r.fetch_url);
+            .any(|r| r.name == remote && r.push_urls.iter().all(|url| *url == r.fetch_url));
         if !pulls_where_it_pushes || !self.fetches_as_its_own(runner, &remote, &branch).await? {
             return Ok(None);
         }

@@ -987,7 +987,7 @@ describe('the branch and tag menu', () => {
       {
         repo_refs: [on('v1.2.0', { kind: 'tag', annotated: false })],
         remote_list: [
-          { name: 'origin', fetchUrl: 'git@example.com:x.git', pushUrl: 'git@example.com:x.git' },
+          { name: 'origin', fetchUrl: 'git@example.com:x.git', pushUrls: ['git@example.com:x.git'] },
         ],
       },
       true,
@@ -1030,7 +1030,7 @@ describe('the branch and tag menu', () => {
         ],
         repo_head: { name: 'main', detached: false },
         remote_list: [
-          { name: 'origin', fetchUrl: 'git@example.com:x.git', pushUrl: 'git@example.com:x.git' },
+          { name: 'origin', fetchUrl: 'git@example.com:x.git', pushUrls: ['git@example.com:x.git'] },
         ],
       },
       true,

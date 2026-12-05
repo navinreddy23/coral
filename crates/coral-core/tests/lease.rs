@@ -734,6 +734,41 @@ async fn a_remote_pushing_to_another_url_is_not_planned() {
     );
 }
 
+/// Two push URLs, the second the fetch URL: git pushes to both, and only the remote list's
+/// last line was kept, which named the fetch URL, so a plan was made for the other as well.
+#[tokio::test]
+async fn a_remote_pushing_to_its_own_url_and_another_is_not_planned() {
+    let (repo, home, origin) = pushed_feature();
+    let (runner, loc) = open(&repo).await;
+    let fork = home.path().join("fork.git");
+    repo.git([
+        "clone",
+        "--quiet",
+        "--bare",
+        origin.to_str().unwrap(),
+        fork.to_str().unwrap(),
+    ]);
+    repo.git([
+        "remote",
+        "set-url",
+        "--add",
+        "--push",
+        "origin",
+        fork.to_str().unwrap(),
+    ]);
+    repo.git([
+        "remote",
+        "set-url",
+        "--add",
+        "--push",
+        "origin",
+        origin.to_str().unwrap(),
+    ]);
+    amend(&repo, "b2\n");
+
+    assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
+}
+
 /// A fetch of one branch alone leaves the others' tracking refs where they were last put,
 /// which neither a fetch nor a push moves again.
 #[tokio::test]

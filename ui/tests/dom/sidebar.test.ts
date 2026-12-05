@@ -712,7 +712,7 @@ describe('the filter and the counts beside each section', () => {
         tags: [],
         stashes: [],
       },
-      remotes: [{ name: 'origin', fetchUrl: 'https://example.invalid/x.git', pushUrl: null }],
+      remotes: [{ name: 'origin', fetchUrl: 'https://example.invalid/x.git', pushUrls: [] }],
       stashes: [stash('stash@{0}', 'a'.repeat(40)), stash('stash@{1}', 'b'.repeat(40))],
       collapsed: {},
     });

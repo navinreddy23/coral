@@ -41,8 +41,10 @@ impl crate::output::Human for RemoteList {
         let mut s = format!("{} remotes", self.remotes.len());
         for r in &self.remotes {
             let _ = write!(s, "\n  {:<12} {}", r.name, r.fetch_url);
-            if r.push_url != r.fetch_url {
-                let _ = write!(s, "\n  {:<12} {} (push)", "", r.push_url);
+            if r.push_urls != [r.fetch_url.clone()] {
+                for url in &r.push_urls {
+                    let _ = write!(s, "\n  {:<12} {url} (push)", "");
+                }
             }
         }
         s

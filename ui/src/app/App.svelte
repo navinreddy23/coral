@@ -2047,15 +2047,11 @@
       forcePlan(at, action.remote, action.refspec).catch(() => null),
     ]);
     if (!inFront(at)) return;
-    const pull = pullAnswering(
-      message,
-      plan,
-      from,
-      action.remote,
-      head,
-      upstream,
-      (name) => !remotes.list.some((r) => r.name === name && r.pushUrl !== r.fetchUrl),
-    );
+    // git pushes to every push URL a remote has, and a pull from the fetch URL answers none
+    // but that one.
+    const pullsWherePushed = (name: string) =>
+      !remotes.list.some((r) => r.name === name && r.pushUrls.some((url) => url !== r.fetchUrl));
+    const pull = pullAnswering(message, plan, from, action.remote, head, upstream, pullsWherePushed);
     const { detail, choices } = branchRefusal(message, plan, merged, from, pull !== null);
     if (choices.length === 0) return;
     const { choice } = await ask({

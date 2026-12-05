@@ -11,15 +11,16 @@ use crate::repo::RepoLocation;
 pub struct Remote {
     pub name: String,
     pub fetch_url: String,
-    /// Differs from `fetch_url` when the user configured a separate push URL.
-    pub push_url: String,
+    /// Where a push goes, in git's order: `fetch_url` alone, unless push URLs are configured,
+    /// when it goes to every one of them.
+    pub push_urls: Vec<String>,
 }
 
 impl Remote {
     /// Whether git reaches it over ssh, to fetch or to push.
     #[must_use]
     pub fn over_ssh(&self) -> bool {
-        over_ssh(&self.fetch_url) || over_ssh(&self.push_url)
+        over_ssh(&self.fetch_url) || self.push_urls.iter().any(|url| over_ssh(url))
     }
 }
 
@@ -234,7 +235,7 @@ impl RepoLocation {
             .output(GitCommand::read("remote", self.display_path()).args(["remote", "--verbose"]))
             .await?;
 
-        // Two lines per remote: "<name>\t<url> (fetch)" then "(push)".
+        // "<name>\t<url> (fetch)", then a "(push)" line for each URL a push goes to.
         let mut remotes: Vec<Remote> = Vec::new();
         for line in out.stdout.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
             let text = line.to_str_lossy();
@@ -246,12 +247,12 @@ impl RepoLocation {
             };
 
             match remotes.iter_mut().find(|r| r.name == name) {
-                Some(existing) if kind == "(push)" => url.clone_into(&mut existing.push_url),
+                Some(existing) if kind == "(push)" => existing.push_urls.push(url.to_owned()),
                 Some(_) => {}
                 None => remotes.push(Remote {
                     name: name.to_owned(),
                     fetch_url: url.to_owned(),
-                    push_url: url.to_owned(),
+                    push_urls: Vec::new(),
                 }),
             }
         }

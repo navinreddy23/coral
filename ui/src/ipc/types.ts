@@ -580,9 +580,10 @@ lost: boolean, };
  */
 export type Remote = { name: string, fetchUrl: string, 
 /**
- * Differs from `fetch_url` when the user configured a separate push URL.
+ * Where a push goes, in git's order: `fetch_url` alone, unless push URLs are configured,
+ * when it goes to every one of them.
  */
-pushUrl: string, };
+pushUrls: Array<string>, };
 
 /**
  * Whose commits a force would take off the remote.
