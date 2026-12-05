@@ -897,6 +897,21 @@ fn a_save_of_another_setting_keeps_a_key_set_since_the_pane_read() {
     );
 }
 
+// Every entry of the openpgp program, under either of its names, as git run in `repo` reads
+// them with `app` for the user's own file, last the one it runs.
+fn openpgp_programs(repo: &TestRepo, app: &std::path::Path) -> String {
+    let out = repo
+        .command([
+            "config",
+            "--get-regexp",
+            r"^gpg\.(openpgp\.|ssh\.)?program$",
+        ])
+        .env("GIT_CONFIG_GLOBAL", app)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
 fn saved<T>(
     repo: &TestRepo,
     app: AppConfig<'_>,
@@ -1038,5 +1053,108 @@ fn a_repository_program_is_refused_where_the_working_tree_names_it_the_older_way
         repo.git(["config", "--local", "gpg.openpgp.program"])
             .trim(),
         "/usr/bin/gpg-local"
+    );
+}
+
+/// Only the format changed: the form showed the program of the format it read, and the save
+/// wrote that under the new format's name, or cleared the new format's program it never showed.
+#[test]
+fn a_format_changed_alone_leaves_every_program_as_it_was() {
+    let (repo, home) = hermetic();
+    let app_path = home.path().join("gitconfig");
+    std::fs::write(
+        &app_path,
+        "[gpg]\n\tformat = openpgp\n[gpg \"ssh\"]\n\tprogram = /opt/1password/op-ssh-sign\n",
+    )
+    .unwrap();
+    repo.git(["config", "gpg.format", "openpgp"]);
+    repo.git(["config", "gpg.program", "/usr/bin/gpg2"]);
+    repo.git(["config", "gpg.ssh.program", "/opt/signer/ssh-sign"]);
+    let app = AppConfig(Some(&app_path));
+    let before = openpgp_programs(&repo, &app_path);
+
+    saved(&repo, app, async |runner, loc, read| {
+        let edited = SigningConfig {
+            format: SigningFormat::Ssh,
+            ..read.global.clone()
+        };
+        loc.edit_signing_global(runner, app, &read.global, &edited)
+            .await
+            .unwrap();
+        // As the repository form sends it: the format changed, the rest the repository's own.
+        let edited = SigningOverrides {
+            format: Some(SigningFormat::Ssh),
+            ..read.local.clone()
+        };
+        loc.edit_signing_local(runner, &read.local, &edited, SigningFormat::Ssh)
+            .await
+            .unwrap();
+    });
+
+    assert_eq!(openpgp_programs(&repo, &app_path), before);
+    assert_eq!(
+        effective(&repo, &app_path, "gpg.format").as_deref(),
+        Some("ssh")
+    );
+}
+
+/// Back the other way, with no program shown: the older name was cleared as if the openpgp
+/// program had been.
+#[test]
+fn a_format_changed_back_to_openpgp_leaves_its_program_as_it_was() {
+    let (repo, home) = hermetic();
+    let app_path = home.path().join("gitconfig");
+    std::fs::write(
+        &app_path,
+        "[gpg]\n\tformat = ssh\n\tprogram = /usr/bin/gpg2\n",
+    )
+    .unwrap();
+    let app = AppConfig(Some(&app_path));
+
+    saved(&repo, app, async |runner, loc, read| {
+        assert_eq!(read.global.program, "");
+        let edited = SigningConfig {
+            format: SigningFormat::OpenPgp,
+            ..read.global.clone()
+        };
+        loc.edit_signing_global(runner, app, &read.global, &edited)
+            .await
+            .unwrap();
+    });
+
+    assert_eq!(
+        effective(&repo, &app_path, "gpg.program").as_deref(),
+        Some("/usr/bin/gpg2")
+    );
+}
+
+/// The older name is cleared with an openpgp program, and only with one.
+#[test]
+fn an_ssh_program_cleared_leaves_the_openpgp_program() {
+    let (repo, home) = hermetic();
+    let app_path = home.path().join("gitconfig");
+    repo.git(["config", "gpg.format", "ssh"]);
+    repo.git(["config", "gpg.program", "/usr/bin/gpg2"]);
+    repo.git(["config", "gpg.ssh.program", "/opt/signer/ssh-sign"]);
+
+    saved(
+        &repo,
+        AppConfig(Some(&app_path)),
+        async |runner, loc, read| {
+            assert_eq!(read.local.program.as_deref(), Some("/opt/signer/ssh-sign"));
+            let edited = SigningOverrides {
+                program: None,
+                ..read.local.clone()
+            };
+            loc.edit_signing_local(runner, &read.local, &edited, SigningFormat::Ssh)
+                .await
+                .unwrap();
+        },
+    );
+
+    assert_eq!(effective(&repo, &app_path, "gpg.ssh.program"), None);
+    assert_eq!(
+        effective(&repo, &app_path, "gpg.program").as_deref(),
+        Some("/usr/bin/gpg2")
     );
 }

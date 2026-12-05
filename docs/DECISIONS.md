@@ -473,7 +473,10 @@ written, naming the file to change it in. git runs whichever of `gpg.program` an
 `gpg.openpgp.program` it reads last, at every level, so that is the program read, and a change
 goes under that name; cleared, both names go, or the other is the one git runs. Every rule
 below weighs the two names as one setting: an include or a working tree's file naming it the
-older way lost it to a program written under the newer.
+older way lost it to a program written under the newer. The program is kept per format and the
+form shows the one of the format it read, so a program left as read is no change, whatever
+the format: changed alone, the format wrote the old format's program under the new one's name,
+or cleared the new one's program the form had never shown.
 
 Where in its file a level's value goes decides what an include does to it, conditional or not,
 and a conditional include that is not this repository's is not seen from it at all. A key new

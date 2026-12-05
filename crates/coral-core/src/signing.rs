@@ -190,7 +190,8 @@ impl RepoLocation {
     }
 
     /// Saves a form of the app-level settings: only what `edited` changes from `read`, what
-    /// the form was filled from. A setting changed elsewhere since is left as it now is.
+    /// the form was filled from. A setting changed elsewhere since is left as it now is, and a
+    /// program left as read is no change, whatever the format: it was read under the old one.
     ///
     /// # Errors
     /// Propagates git failures.
@@ -203,7 +204,11 @@ impl RepoLocation {
     ) -> Result<(), CoralError> {
         let at = Scope::App(app);
         let was = self.program_key(runner, at, read.format).await?;
-        let program = self.program_key(runner, at, edited.format).await?;
+        let program = if edited.program == read.program {
+            was.clone()
+        } else {
+            self.program_key(runner, at, edited.format).await?
+        };
         let read = app_entries(read, &was);
         self.save_signing(runner, at, &app_entries(edited, &program), Some(&read))
             .await
@@ -223,7 +228,7 @@ impl RepoLocation {
         format: SigningFormat,
     ) -> Result<(), CoralError> {
         let program = self.program_key(runner, Scope::Repository, format).await?;
-        let entries = local_entries(overrides, format, &program);
+        let entries = local_entries(overrides, &program);
         self.save_signing(runner, Scope::Repository, &entries, None)
             .await
     }
@@ -239,7 +244,7 @@ impl RepoLocation {
         format: SigningFormat,
     ) -> Result<(), CoralError> {
         let program = self.program_key(runner, Scope::Repository, format).await?;
-        let entries = local_entries(overrides, format, &program);
+        let entries = local_entries(overrides, &program);
         let entries: Vec<(&str, Option<&str>)> = entries
             .iter()
             .map(|(key, value)| (key.as_str(), *value))
@@ -264,9 +269,13 @@ impl RepoLocation {
         let was = self
             .program_key(runner, Scope::Repository, read_format)
             .await?;
-        let program = self.program_key(runner, Scope::Repository, format).await?;
-        let read = local_entries(read, read_format, &was);
-        let entries = local_entries(edited, format, &program);
+        let program = if edited.program == read.program {
+            was.clone()
+        } else {
+            self.program_key(runner, Scope::Repository, format).await?
+        };
+        let read = local_entries(read, &was);
+        let entries = local_entries(edited, &program);
         self.save_signing(runner, Scope::Repository, &entries, Some(&read))
             .await
     }
@@ -386,27 +395,23 @@ fn app_entries<'a>(config: &'a SigningConfig, program: &str) -> Vec<(String, Opt
         ),
         ("tag.gpgSign".to_owned(), Some(bool_str(config.sign_tags))),
     ];
-    entries.extend(other_name(config.format, program, named));
+    entries.extend(other_name(program, named));
     entries
 }
 
-// Cleared, an openpgp program goes under its other name too, or that is the one git runs.
-fn other_name<'a>(
-    format: SigningFormat,
-    program: &str,
-    named: Option<&str>,
-) -> Option<(String, Option<&'a str>)> {
-    let other = if program == "gpg.program" {
-        "gpg.openpgp.program"
-    } else {
-        "gpg.program"
+// Cleared, an openpgp program goes under its other name too, or that is the one git runs. Told
+// by the name rather than the format, which a program left as read under another does not have.
+fn other_name<'a>(program: &str, named: Option<&str>) -> Option<(String, Option<&'a str>)> {
+    let other = match program {
+        "gpg.program" => "gpg.openpgp.program",
+        "gpg.openpgp.program" => "gpg.program",
+        _ => return None,
     };
-    (format == SigningFormat::OpenPgp && named.is_none()).then(|| (other.to_owned(), None))
+    named.is_none().then(|| (other.to_owned(), None))
 }
 
 fn local_entries<'a>(
     overrides: &'a SigningOverrides,
-    format: SigningFormat,
     program: &str,
 ) -> Vec<(String, Option<&'a str>)> {
     let named = overrides.program.as_deref().and_then(some_unless_empty);
@@ -426,7 +431,7 @@ fn local_entries<'a>(
         ),
         ("tag.gpgSign".to_owned(), overrides.sign_tags.map(bool_str)),
     ];
-    entries.extend(other_name(format, program, named));
+    entries.extend(other_name(program, named));
     entries
 }
 
