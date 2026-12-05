@@ -2509,6 +2509,44 @@ async fn an_undo_stopped_by_a_lock_changes_nothing_and_can_be_tried_again() {
     assert_eq!(repo.git(["status", "--porcelain"]), "");
 }
 
+/// A `HEAD.lock` a git that died left behind: `checkout` writes the other branch's files and
+/// then cannot move HEAD, and the undo put its refs back over those files, staged against the
+/// branch it never left.
+#[tokio::test]
+async fn an_undo_that_switches_branches_under_a_stale_head_lock_changes_nothing() {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    repo.git(["checkout", "-q", "-b", "feature"]);
+    let repo = repo
+        .write("a.txt", "feature\n")
+        .write("b.txt", "b\n")
+        .commit("feature");
+    repo.git(["checkout", "-q", "main"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "checkout feature",
+        &["checkout", "-q", "feature"],
+    )
+    .await;
+    let lock = repo.path().join(".git/HEAD.lock");
+    std::fs::write(&lock, "").unwrap();
+
+    assert!(
+        loc.undo_step(&runner, true).await.is_err(),
+        "the lock stops it"
+    );
+
+    assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]), "feature");
+    assert_eq!(repo.git(["status", "--porcelain"]), "", "nothing changed");
+    std::fs::remove_file(&lock).unwrap();
+    loc.undo_step(&runner, true)
+        .await
+        .expect("tried again, it applies");
+    assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]), "main");
+}
+
 /// Undoing `checkout -b foo` deleted foo, then could not check main out, which another
 /// working tree had: HEAD was left on a branch that no longer existed.
 #[tokio::test]

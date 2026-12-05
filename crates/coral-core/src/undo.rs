@@ -107,6 +107,19 @@ impl RepoLocation {
         label: &str,
         verb: &'static str,
     ) -> Result<(RefSnapshot, RefSnapshot), CoralError> {
+        // git's word that HEAD is being changed, or was by a git that stopped: `checkout` writes
+        // the other branch's files and only then fails on it, past where a step is put back.
+        let head_lock = self.git_path("HEAD.lock");
+        if head_lock.exists() {
+            return Err(CoralError::Refused {
+                label: verb,
+                detail: format!(
+                    "another git is changing HEAD here, or one that stopped left {} behind; \
+                     delete it if no git is running",
+                    head_lock.display()
+                ),
+            });
+        }
         let now = self.snapshot_refs(runner).await?;
         let (from, target) = without_refetched(&now, from, target);
         // A symbolic ref follows its target, and snapshots leave them out, as they do the
