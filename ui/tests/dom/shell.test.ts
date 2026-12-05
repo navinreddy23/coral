@@ -6104,4 +6104,49 @@ describe('where the keys go after a question, and what opens over work that wait
     expect(container.querySelector('[aria-label="Gitea account"]')).toBeNull();
     expect(sheet.contains(document.activeElement)).toBe(true);
   });
+
+  it('takes no Enter typed elsewhere as the branch named for an issue arrives', async () => {
+    // Asked once the host had answered, it started on its field with the name selected, and
+    // an Enter meant for something else created the branch and checked it out.
+    const { container } = await shell({
+      hosting_status: {
+        host: { kind: 'gitea', origin: 'https://git.example.invalid', owner: 'ada', repo: 'notes' },
+        detail: null,
+        token: 'stored',
+      },
+      hosting_issue: () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve({ issue: { number: 42, title: 'Fix the thing', state: 'open', webUrl: '' }, branch: '42-fix-the-thing' }), 100),
+        ),
+      repo_action: { what: 'x', conflicted: false, stopped: false, message: '' },
+    });
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'hosting_status')).toBe(true));
+    await fireEvent.keyDown(window, { key: 'p', ctrlKey: true });
+    const box = await waitFor(() => {
+      const found = container.querySelector<HTMLInputElement>('input[aria-label="Command palette"]');
+      if (!found) throw new Error('no palette');
+      return found;
+    });
+    await fireEvent.input(box, { target: { value: 'branch from an issue' } });
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    const first = await waitFor(() => {
+      const d = container.querySelector<HTMLElement>('[role="dialog"]');
+      if (!d?.textContent?.includes('Create a branch from an issue')) throw new Error('no question');
+      return d;
+    });
+    const number = first.querySelector('input') as HTMLInputElement;
+    await fireEvent.input(number, { target: { value: '42' } });
+    await fireEvent.keyDown(number, { key: 'Enter' });
+    const named = await waitFor(() => {
+      const d = container.querySelector<HTMLElement>('[role="dialog"]');
+      if (!d?.textContent?.includes('Branch for: Fix the thing')) throw new Error('no name question yet');
+      return d;
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    await fireEvent.keyDown(document.activeElement ?? named, { key: 'Enter' });
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(sentKinds()).not.toContain('branchCreate');
+    expect(container.querySelector('[role="dialog"]')?.textContent).toContain('Branch for: Fix the thing');
+  });
 });

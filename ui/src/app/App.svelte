@@ -3471,12 +3471,17 @@
       toasts.push('error', `Could not read issue ${number}`, 'It may not exist, or the token cannot see it.');
       return;
     }
-    const name = await askText(
-      `Branch for: ${found.issue.title}`,
-      'Created at HEAD and checked out.',
-      found.branch,
-    );
-    if (name === null || name.trim() === '') return;
+    // Asked once the host has answered, which takes a moment of its own.
+    const { choice, text: name } = await ask({
+      title: `Branch for: ${found.issue.title}`,
+      detail: 'Created at HEAD and checked out.',
+      asksText: true,
+      placeholder: '',
+      initial: found.branch,
+      choices: [{ id: 'ok', label: 'OK', primary: true }],
+      arrived: true,
+    });
+    if (choice === null || name.trim() === '') return;
     await act({ kind: 'branchCreate', name: name.trim(), at: null, checkout: true }, at);
   }
 
