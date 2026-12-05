@@ -258,6 +258,9 @@
     typing = null;
     id = null;
     await session.stop(path);
+    // The pane went while the old shell ended, its tab closed: a shell started now would run
+    // with no tab to end it.
+    if (!term) return;
     // A full reset written in turn, after whatever of the old shell is still queued, rather
     // than reset(), which leaves the writes it was handed and the parser as they were: a flood
     // was drawn over the new shell, and a string left open took its prompt.

@@ -205,6 +205,31 @@ describe('the terminal', () => {
       expect(sent('terminal_close')).toEqual([]);
     });
 
+    it('starts another for a tab back while the shell it left is being ended', async () => {
+      // The start stayed under way while the shell no tab wanted was closed, and the pane that
+      // asked then was handed that end: it showed no shell until it was hidden and shown again.
+      let closing = () => {};
+      const opening = invoke.getMockImplementation();
+      invoke.mockImplementation(async (cmd: string, args: unknown) => {
+        if (cmd !== 'terminal_close') return opening?.(cmd, args);
+        await new Promise<void>((resolve) => (closing = resolve));
+        return null;
+      });
+      const term = new TerminalState(new ViewsState());
+      const starting = term.start('/beta', 80, 24);
+      await term.keepOnly(new Set(['/alpha']));
+      answer();
+      await vi.waitFor(() => expect(sent('terminal_close')).toEqual([{ id: 1 }]));
+
+      const again = term.start('/beta', 80, 24);
+      await vi.waitFor(() => expect(sent('terminal_open')).toHaveLength(2));
+      answer();
+      closing();
+
+      expect(await starting).toBeNull();
+      expect(await again).toEqual({ id: 2, shell: '/bin/zsh' });
+    });
+
     it('keeps a shell a pane asks for again while it was starting', async () => {
       const term = new TerminalState(new ViewsState());
       void term.start('/beta', 80, 24);

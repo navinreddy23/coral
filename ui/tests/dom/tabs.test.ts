@@ -635,6 +635,79 @@ describe('two repositories in two tabs', () => {
     expect(container.querySelector('.prefs')?.contains(document.activeElement)).toBe(true);
   });
 
+  it('keeps the shell of a repository opened through a link', async () => {
+    // git names a repository by its own path, links resolved, and its pane and shell go by
+    // that; the tabs were held against the path they were opened by, so every change to them
+    // ended the shell as one whose tab had gone, and on launch there was no pane at all.
+    const { container } = await shell((cmd, args) => {
+      if (cmd === 'open_repo' && String(args['path']) === A) {
+        return {
+          path: '/real/alpha',
+          gitDir: '/real/alpha/.git',
+          gitVersion: '2.43.0',
+          head: { kind: 'branch', name: 'alpha-main' },
+          state: 'clean',
+          commitGraph: true,
+        };
+      }
+      if (cmd === 'terminal_open') return { id: String(args['path']) === '/real/alpha' ? 11 : 22, shell: '/bin/sh' };
+      return undefined;
+    });
+    await waitFor(() => {
+      if (!listeners.has('terminal://11/closed')) throw new Error('no shell in alpha yet');
+    });
+    await switchTo(container, 'beta');
+    await waitFor(() => {
+      if (!container.textContent?.includes('beta commit')) throw new Error('not beta yet');
+    });
+    await switchTo(container, 'alpha');
+    await waitFor(() => {
+      if (!container.querySelector('.status')?.textContent?.includes('alpha-main')) throw new Error('not alpha yet');
+    });
+    await new Promise((r) => setTimeout(r, 100));
+
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'terminal_close')).toEqual([]);
+    const alpha = invoke.mock.calls.filter(([cmd, args]) => cmd === 'terminal_open' && args?.['path'] === '/real/alpha');
+    expect(alpha, 'started once and kept').toHaveLength(1);
+  });
+
+  it('starts no shell for a tab closed while its terminal restarted', async () => {
+    // The restart waited for the old shell to end, Ctrl+W closed the tab meanwhile, and the new
+    // shell started after it, for a tab that had gone, and ran until the tabs next changed.
+    let closing = () => {};
+    let closed = false;
+    let opened = 0;
+    const onlyBeta = { tabs: [{ id: 2, path: B, group: null }], active: 2, groups: [] };
+    const { container } = await shell(async (cmd, args) => {
+      if (cmd === 'terminal_open') {
+        opened += 1;
+        return { id: opened === 1 ? 11 : opened === 2 ? 22 : 33, shell: '/bin/sh' };
+      }
+      if (cmd === 'terminal_close' && args['id'] === 11) {
+        await new Promise<void>((resolve) => (closing = resolve));
+        return null;
+      }
+      if (cmd === 'tab_close' || (closed && (cmd === 'session_get' || cmd === 'tab_activate'))) {
+        closed = true;
+        return onlyBeta;
+      }
+      return undefined;
+    });
+    await waitFor(() => {
+      if (!listeners.has('terminal://11')) throw new Error('no shell in alpha yet');
+    });
+    await fireEvent.click(container.querySelector('[aria-label="Start the shell again"]') as HTMLButtonElement);
+    await fireEvent.keyDown(window, { key: 'w', ctrlKey: true });
+    await waitFor(() => {
+      if (!closed) throw new Error('tab not closed yet');
+    });
+    closing();
+    await new Promise((r) => setTimeout(r, 100));
+
+    const alpha = invoke.mock.calls.filter(([cmd, a]) => cmd === 'terminal_open' && a?.['path'] === A);
+    expect(alpha, 'only the shell the restart ended').toHaveLength(1);
+  });
+
   it('starts a shell on the next showing when the last start failed', async () => {
     // Only a shell's exit marked the pane as needing one, so a start that failed was never
     // tried again until the tab was closed.

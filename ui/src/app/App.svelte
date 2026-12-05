@@ -1045,6 +1045,11 @@
    * shell's output, and neither survives being unmounted.
    */
   let terminalsFor = $state<string[]>([]);
+  // Where each tab's repository was found, by the path the tab holds. git names a repository
+  // by its own path, links resolved, and a pane and its shell go by that: held against the
+  // tab's path alone, a repository opened through a link had its shell ended at every change
+  // to the tabs.
+  const foundAt = new Map<string, string>();
 
   $effect(() => {
     const path = info?.path;
@@ -1057,7 +1062,8 @@
   // close, the command — rather than each of them having to remember. A tab showing one of its
   // submodules still holds its own repository, and the shell running there with it.
   $effect(() => {
-    const open = new Set(tabs.session.tabs.flatMap((t) => [t.path, TabsState.workingPath(t)]));
+    const tabbed = tabs.session.tabs.flatMap((t) => [t.path, TabsState.workingPath(t)]);
+    const open = new Set(tabbed.flatMap((p) => [p, foundAt.get(p) ?? p]));
     void terminal.keepOnly(open);
     const kept = untrack(() => terminalsFor).filter((p) => open.has(p));
     if (kept.length !== untrack(() => terminalsFor).length) terminalsFor = kept;
@@ -5392,6 +5398,7 @@
       const opened = await open(path);
       if (left()) return;
       front.alias(opened.path);
+      foundAt.set(path, opened.path);
       info = opened;
       if (tabs.active?.missing === true) void tabs.refresh();
       // Read once, here. Every await below is a turn in which another tab can be chosen, and

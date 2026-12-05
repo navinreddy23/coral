@@ -84,11 +84,12 @@ export class TerminalState {
     this.#abandoned.delete(path);
     const running = this.#shells.get(path);
     if (running) return Promise.resolve(running);
-    let starting = this.#starting.get(path);
-    if (starting === undefined) {
-      starting = this.#open(path, cols, rows).finally(() => this.#starting.delete(path));
-      this.#starting.set(path, starting);
-    }
+    const under = this.#starting.get(path);
+    if (under !== undefined) return under;
+    const starting: Promise<Opened | null> = this.#open(path, cols, rows).finally(() => {
+      if (this.#starting.get(path) === starting) this.#starting.delete(path);
+    });
+    this.#starting.set(path, starting);
     return starting;
   }
 
@@ -103,6 +104,9 @@ export class TerminalState {
         this.#views.current.terminalLogin,
       );
       if (this.#abandoned.delete(path)) {
+        // No longer this path's start while it is ended: a tab back meanwhile was handed the
+        // end, and its pane showed no shell.
+        this.#starting.delete(path);
         await terminalClose(opened.id);
         return null;
       }
