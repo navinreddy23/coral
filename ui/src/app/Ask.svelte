@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { modal } from './modal';
+  import { modal, topModal } from './modal';
   import { handBackFocus } from './handback.svelte';
   /**
    * One question, asked in the window rather than by the platform.
@@ -93,6 +93,13 @@
   }
 
   function key(event: KeyboardEvent) {
+    // Not a key something ahead of it took, as a menu takes Escape and the palette the Enter
+    // that ran a command asking this; nor one on a menu's row, or for a dialog over this one.
+    // Each answered the question unseen, or ran its primary from a menu left open over it.
+    const target = event.target instanceof Element ? event.target : null;
+    if (event.defaultPrevented || target?.closest('[role="menu"]') || topModal() !== panel) {
+      return;
+    }
     if (event.key === 'Escape') answer(null);
     // In a box, Enter is a newline and Ctrl+Enter is the answer — the same pair the commit
     // panel uses, and the only arrangement in which a body can be typed at all.

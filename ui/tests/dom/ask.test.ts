@@ -12,6 +12,7 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
 
 import Ask from '../../src/app/Ask.svelte';
+import { modal } from '../../src/app/modal';
 
 type Answer = { choice: string | null; text: string };
 
@@ -139,6 +140,55 @@ describe('asking a question in the window', () => {
     const { answers, container } = ask();
     await fireEvent.click(container.querySelector('.scrim') as HTMLElement);
     expect(answers.at(-1)?.choice).toBeNull();
+  });
+});
+
+describe('keys that are not the question\'s', () => {
+  it('leaves a key something ahead of it took', async () => {
+    // A menu takes Escape on the way down, and the palette its Enter, running a command that
+    // asks at once: the same key then answered the question it put up, unseen.
+    const { answers, unmount } = ask();
+    const take = (event: KeyboardEvent) => event.preventDefault();
+    window.addEventListener('keydown', take, { capture: true });
+    try {
+      await fireEvent.keyDown(window, { key: 'Escape' });
+      await fireEvent.keyDown(window, { key: 'Enter' });
+    } finally {
+      window.removeEventListener('keydown', take, { capture: true });
+    }
+    expect(answers).toEqual([]);
+    unmount();
+  });
+
+  it('leaves Enter on a menu row to the row', async () => {
+    // A menu left open over the question: Enter on its row ran the question's primary.
+    const { answers, unmount } = ask();
+    const menu = document.createElement('div');
+    menu.setAttribute('role', 'menu');
+    const row = document.createElement('button');
+    menu.append(row);
+    document.body.append(menu);
+    row.focus();
+    await fireEvent.keyDown(row, { key: 'Enter' });
+    menu.remove();
+    expect(answers).toEqual([]);
+    unmount();
+  });
+
+  it('leaves its keys to a dialog opened over it', async () => {
+    const { answers, unmount } = ask();
+    const over = document.createElement('div');
+    document.body.append(over);
+    const gone = modal(over);
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    await fireEvent.keyDown(window, { key: 'Enter' });
+    gone();
+    over.remove();
+    expect(answers).toEqual([]);
+
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    expect(answers.at(-1)?.choice).toBeNull();
+    unmount();
   });
 });
 

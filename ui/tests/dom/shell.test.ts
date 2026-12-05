@@ -5052,3 +5052,102 @@ describe('a gone tab chosen again', () => {
     );
   });
 });
+
+describe('a refused push among everything else going on', () => {
+  const BEHIND = 'refs/heads/feature -> refs/heads/feature [rejected] (non-fast-forward)';
+  const lease = { remote: 'origin', branch: 'feature', expect: 'a'.repeat(40), tip: 'b'.repeat(40) };
+
+  function onFeature() {
+    const ref = (name: string, short: string, kind: Record<string, string>, row: number) => ({
+      name,
+      short,
+      kind,
+      target: frameOids[row] ?? 'c'.repeat(40),
+      peeled: null,
+      upstream: name === 'refs/heads/feature' ? 'origin/feature' : null,
+      ahead: 0,
+      behind: 0,
+      row,
+    });
+    return {
+      open_repo: {
+        path: REPO,
+        gitDir: `${REPO}/.git`,
+        gitVersion: '2.43.0',
+        head: { kind: 'branch', name: 'feature' },
+        state: 'clean',
+        commitGraph: true,
+      },
+      repo_refs: [
+        ref('refs/heads/feature', 'feature', { kind: 'local_branch' }, 0),
+        ref('refs/remotes/origin/feature', 'origin/feature', { kind: 'remote_branch', remote: 'origin' }, 1),
+      ],
+    };
+  }
+
+  const sent = () =>
+    invoke.mock.calls
+      .filter(([cmd]) => cmd === 'repo_action')
+      .map(([, args]) => (args as { action: { kind: string } }).action);
+  const toolbarPush = (container: HTMLElement) =>
+    [...container.querySelectorAll('.actions button')].find(
+      (b) => b.textContent?.trim() === 'Push',
+    ) as HTMLButtonElement;
+  const question = (container: HTMLElement) =>
+    waitFor(() => {
+      const d = [...container.querySelectorAll('[role="dialog"]')].find((x) =>
+        x.textContent?.includes('The remote refused it'),
+      );
+      if (!d) throw new Error('no question');
+      return d as HTMLElement;
+    });
+  const slowRefusal = (args: { action: { kind: string } }) =>
+    args.action.kind === 'push'
+      ? new Promise((resolve) =>
+          setTimeout(() => resolve({ what: 'push', conflicted: true, stopped: false, message: BEHIND }), 80),
+        )
+      : { what: args.action.kind, conflicted: false, stopped: false, message: '' };
+
+  it('leaves Escape to a tab menu open over the question, and the question up', async () => {
+    // The menu, opened while the push was on its way, stayed over the question, and the
+    // Escape meant for it put the question away.
+    const { container } = await shell({
+      ...onFeature(),
+      force_plan: { lease, replaces: { kind: 'unproven' } },
+      unpushed_merges: false,
+      repo_action: slowRefusal,
+    });
+    await fireEvent.click(toolbarPush(container));
+    await fireEvent.contextMenu(container.querySelector('.tab') as HTMLElement);
+    await waitFor(() => expect(container.querySelector('[role="menu"]')).not.toBeNull());
+    const dialog = await question(container);
+
+    await fireEvent.keyDown(document.activeElement ?? window, { key: 'Escape' });
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(container.querySelector('[role="menu"]')).toBeNull();
+    expect(dialog.isConnected, 'the question is still asked').toBe(true);
+  });
+
+  it('answers nothing for Enter on a tab menu row over the question', async () => {
+    // It ran the question's pull from the menu's row.
+    const { container } = await shell({
+      ...onFeature(),
+      force_plan: { lease, replaces: { kind: 'unproven' } },
+      unpushed_merges: false,
+      repo_action: slowRefusal,
+    });
+    await fireEvent.click(toolbarPush(container));
+    await fireEvent.contextMenu(container.querySelector('.tab') as HTMLElement);
+    await waitFor(() => expect(container.querySelector('[role="menu"]')).not.toBeNull());
+    await question(container);
+    await fireEvent.keyDown(document.activeElement ?? window, { key: 'ArrowDown' });
+    const row = document.activeElement as HTMLElement;
+    expect(row.closest('[role="menu"]'), 'the focus is on a row of the menu').not.toBeNull();
+
+    await fireEvent.keyDown(row, { key: 'Enter' });
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(sent().map((a) => a.kind)).toEqual(['push']);
+  });
+});
