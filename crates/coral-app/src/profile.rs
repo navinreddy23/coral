@@ -525,7 +525,8 @@ pub async fn profile_apply_here(
         loc.set_identity_local(&runner, &settings.user).await?;
     }
     if !settings.ssh.is_empty() {
-        loc.set_ssh_local(&runner, &settings.ssh).await?;
+        let ssh = ssh_from_profile(&runner, &loc, &settings.ssh).await?;
+        loc.set_ssh_local(&runner, &ssh).await?;
     }
     if !settings.signing.is_empty() {
         loc.set_signing_local(
@@ -538,6 +539,36 @@ pub async fn profile_apply_here(
     Ok(loc
         .identity_scopes(&runner, coral_core::config::AppConfig::default())
         .await?)
+}
+
+/// The ssh settings a profile puts on a repository: a profile that names no key leaves the
+/// repository's own, and its public half, where they are, and a helper it leaves unset is the
+/// repository's. Written as given, a profile kept from 1.9.4 with a helper alone unset the
+/// repository's own `core.sshCommand`.
+///
+/// # Errors
+/// Propagates git failures.
+pub async fn ssh_from_profile(
+    runner: &coral_core::process::GitRunner,
+    loc: &coral_core::repo::RepoLocation,
+    profile: &SshOverrides,
+) -> Result<SshOverrides, coral_core::error::CoralError> {
+    let own = loc
+        .ssh_scopes(runner, coral_core::config::AppConfig::default())
+        .await?
+        .local;
+    let credential_helper = profile.credential_helper.clone().or(own.credential_helper);
+    if profile.signs_in == coral_core::ssh::SignsIn::Inherit {
+        return Ok(SshOverrides {
+            signs_in: own.signs_in,
+            public_key: own.public_key,
+            credential_helper,
+        });
+    }
+    Ok(SshOverrides {
+        credential_helper,
+        ..profile.clone()
+    })
 }
 
 /// Stamps a repository that has just been made, where there is nothing to overwrite.

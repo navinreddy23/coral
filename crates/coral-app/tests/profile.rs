@@ -507,3 +507,71 @@ fn deleting_another_profile_leaves_the_one_in_use_alone() {
     assert_eq!(switched.session.tabs.len(), 1);
     assert!(!profiles.session_path(&work).parent().unwrap().exists());
 }
+
+/// A profile kept from 1.9.4 holds a credential helper and no key. Applied to a repository with
+/// a command of its own, the key it names no part of was unset with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn applying_a_profile_that_names_no_key_keeps_the_repositorys_own() {
+    use coral_core::ssh::{SignsIn, SshOverrides};
+    let repo = coral_core::testutil::TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first");
+    repo.git(["config", "core.sshCommand", "ssh -p 2222 -i ~/.ssh/own"]);
+    repo.git(["config", "coral.sshPublicKey", "/keys/own.pub"]);
+    let runner = coral_core::process::GitRunner::discover().await.unwrap();
+    let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+        .await
+        .unwrap();
+    let profile = SshOverrides {
+        signs_in: SignsIn::Inherit,
+        public_key: None,
+        credential_helper: Some("store".to_owned()),
+    };
+
+    let ssh = coral_app_lib::profile::ssh_from_profile(&runner, &loc, &profile)
+        .await
+        .unwrap();
+    loc.set_ssh_local(&runner, &ssh).await.unwrap();
+
+    assert_eq!(
+        repo.git(["config", "--local", "core.sshCommand"]).trim(),
+        "ssh -p 2222 -i ~/.ssh/own"
+    );
+    assert_eq!(
+        repo.git(["config", "--local", "coral.sshPublicKey"]).trim(),
+        "/keys/own.pub"
+    );
+    assert_eq!(
+        repo.git(["config", "--local", "credential.helper"]).trim(),
+        "store"
+    );
+}
+
+/// One that names a key puts it, and its public half, in place of the repository's.
+#[tokio::test(flavor = "multi_thread")]
+async fn applying_a_profile_that_names_a_key_puts_it_in_place() {
+    use coral_core::ssh::{SignsIn, SshOverrides};
+    let repo = coral_core::testutil::TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first");
+    repo.git(["config", "core.sshCommand", "ssh -p 2222 -i ~/.ssh/own"]);
+    repo.git(["config", "coral.sshPublicKey", "/keys/own.pub"]);
+    let runner = coral_core::process::GitRunner::discover().await.unwrap();
+    let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+        .await
+        .unwrap();
+    let profile = SshOverrides {
+        signs_in: SignsIn::Key {
+            path: "/keys/work".to_owned(),
+        },
+        public_key: None,
+        credential_helper: None,
+    };
+
+    let ssh = coral_app_lib::profile::ssh_from_profile(&runner, &loc, &profile)
+        .await
+        .unwrap();
+
+    assert_eq!(ssh.signs_in, profile.signs_in);
+    assert_eq!(ssh.public_key, None);
+}
