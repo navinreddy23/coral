@@ -387,6 +387,59 @@ describe('the commit signing pane', () => {
     expect(listed.format).toBe('openpgp');
   });
 
+  it('lists a key generated for every repository under that level, where this one overrides it', async () => {
+    // The listing followed this repository's own ssh format, and the openpgp key just set for
+    // every repository read as one the program could not see.
+    const ssh = { ...scopes().global, format: 'ssh' as const, key: '~/.ssh/id_ed25519.pub' };
+    const overrides = { format: 'ssh' as const, program: null, key: ssh.key, signCommits: null, signTags: null };
+    const signing = new SigningState();
+    invoke.mockImplementation(async (command: string) => {
+      if (command === 'signing_keys') return KEYS;
+      if (command === 'signing_generate') return { id: OLD, label: 'New', expires: null, expired: false };
+      return scopes({ effective: ssh, local: overrides });
+    });
+    await signing.load('/work/one');
+    signing.level = 'app';
+
+    await signing.generate('', '');
+
+    const listed = invoke.mock.calls.filter(([cmd]) => cmd === 'signing_keys').at(-1)?.[1] as { format: string };
+    expect(listed.format).toBe('openpgp');
+  });
+
+  it('keeps a key made in one repository out of the next one opened while it is listed', async () => {
+    let release: (keys: SigningKey[]) => void = () => undefined;
+    let generated = false;
+    const signing = new SigningState();
+    invoke.mockImplementation(async (command: string, args: { path?: string } = {}) => {
+      if (command === 'signing_generate') {
+        generated = true;
+        return { id: OLD, label: 'New', expires: null, expired: false };
+      }
+      if (command === 'signing_keys') {
+        if (generated && signing.level === 'app') return new Promise<SigningKey[]>((r) => (release = r));
+        return [];
+      }
+      return args.path === '/work/two' ? scopes({ effective: { ...scopes().global, format: 'ssh' } }) : scopes();
+    });
+    await signing.load('/work/one');
+    signing.level = 'app';
+    const made = signing.generate('', '');
+    await vi.waitFor(() => {
+      if (!generated || invoke.mock.calls.filter(([cmd]) => cmd === 'signing_keys').length < 2) {
+        throw new Error('not listing yet');
+      }
+    });
+    signing.level = 'repo';
+    await signing.load('/work/two');
+
+    release(KEYS);
+    await made;
+
+    expect(signing.keys).toEqual([]);
+    expect(signing.done).toBeNull();
+  });
+
   it('offers no key generation before the settings are read', async () => {
     const { container, signing } = pane();
     await waitFor(() => field(container, '#pass'));

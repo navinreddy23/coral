@@ -71,7 +71,7 @@ export class SigningState {
       const scopes = await signingRead(path);
       if (!current()) return;
       this.scopes = scopes;
-      await this.refreshKeys();
+      await this.refreshKeys(scopes.effective, current);
     } catch (e) {
       if (current()) this.error = message(e);
     }
@@ -93,18 +93,22 @@ export class SigningState {
    */
   async refreshKeys(
     config: Pick<SigningConfig, 'format' | 'program'> | null = this.scopes?.effective ?? null,
+    current: () => boolean = () => true,
   ): Promise<void> {
     if (!config) return;
     this.loadingKeys = true;
     try {
-      this.keys = await signingKeys(config.format, config.program);
+      const keys = await signingKeys(config.format, config.program);
+      if (current()) this.keys = keys;
     } catch (e) {
       // A missing or misnamed program is the usual cause, and it is worth saying so rather
       // than showing an empty list that looks like "you have no keys".
-      this.error = message(e);
-      this.keys = [];
+      if (current()) {
+        this.error = message(e);
+        this.keys = [];
+      }
     } finally {
-      this.loadingKeys = false;
+      if (current()) this.loadingKeys = false;
     }
   }
 
@@ -164,9 +168,11 @@ export class SigningState {
       const read = await signingRead(path);
       if (!current()) return;
       this.scopes = read;
-      // Under the format the key is set under: listed before it changed, the new key read as
-      // one the program could not see.
-      await this.refreshKeys();
+      // Under the format the key is set under, at the level it was set on: listed before it
+      // changed, or under this repository's own ssh format, the new key read as one the
+      // program could not see. Only while this is still the repository it was made in.
+      await this.refreshKeys(level === 'app' ? read.global : read.effective, current);
+      if (!current()) return;
       this.done = `Created ${key.label} and set it as the signing key`;
     } catch (e) {
       if (current()) this.error = message(e);
