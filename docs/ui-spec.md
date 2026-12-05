@@ -204,8 +204,8 @@ open when it came. A key a
 menu still open over it takes, Escape or Enter on its row, is the menu's, as is the Enter of
 the palette that ran the command asking it, and while a dialog stands over the question its
 keys are that dialog's. A question that comes when an operation ends starts on none of its
-buttons and takes no Enter or Space until it has been up for half a second with no key pressed;
-asking for text, it starts on itself, not in its field, and keeps a space or a newline typed
+buttons and takes no Enter or Space until it has been up for half a second with no key pressed,
+a Tab that moves the focus inside it counted too; asking for text, it starts on itself, not in its field, and keeps a space or a newline typed
 there. Escape puts it away at once, and Shift+Tab goes round inside it. A sheet whose contents
 are read first, Clean up branches or the host account after its server is placed, does not
 open under a question or another dialog that came meanwhile; it is opened again from where it

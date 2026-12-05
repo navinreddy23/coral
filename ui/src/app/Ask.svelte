@@ -115,6 +115,9 @@
   }
 
   function key(event: KeyboardEvent) {
+    // Every key is one still coming, whatever takes it: a Tab the trap went round on, never
+    // counted, put the focus on Force push, and a space a moment later pressed it.
+    const typing = stillTyping();
     // Not a key something ahead of it took, as a menu takes Escape and the palette the Enter
     // that ran a command asking this; nor one on a menu's row, or for a dialog over this one.
     // Each answered the question unseen, or ran its primary from a menu left open over it.
@@ -123,7 +126,7 @@
       return;
     }
     if (event.key === 'Escape') answer(null);
-    else if (stillTyping()) {
+    else if (typing) {
       // What answers, not what is typed: a space in its field and a newline in its box are
       // text, and swallowed they made a name typed quickly come out wrong.
       const field = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;

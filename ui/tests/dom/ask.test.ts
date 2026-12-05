@@ -110,6 +110,23 @@ describe('a question that arrives on its own', () => {
     restore();
   });
 
+  it('counts a Tab it went round on as a key still coming', async () => {
+    // The trap takes the Tab and moves the focus, and the hold never heard of it: Shift+Tab
+    // put the focus on Force push, and a space a moment later pressed it.
+    const { at, restore } = clock();
+    const { answers, container } = ask({ asksText: false, choices: pulls, arrived: true });
+    const panel = container.querySelector('[role="dialog"]') as HTMLElement;
+    at.now += 430;
+    await fireEvent.keyDown(panel, { key: 'Tab', shiftKey: true });
+    const force = document.activeElement as HTMLElement;
+    expect(force.textContent?.trim()).toBe('Force push');
+    at.now += 100;
+    expect(await fireEvent.keyDown(force, { key: ' ' }), 'the space is kept from the button').toBe(false);
+    expect(await fireEvent.keyDown(force, { key: 'Enter' })).toBe(false);
+    expect(answers).toEqual([]);
+    restore();
+  });
+
   it('asking for a name, starts on itself rather than in its field', () => {
     // In its field, the keys still coming for the terminal typed themselves into the name.
     const { container } = ask({ arrived: true, initial: 'fix/42-crash' });
