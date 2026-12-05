@@ -344,6 +344,54 @@ async fn setting(
     Ok(None)
 }
 
+// The user's other file at the app level, which git reads ahead of `~/.gitconfig` and `--global`
+// leaves out once that exists: `$XDG_CONFIG_HOME/git/config`. Absent where the app level is a
+// file of the app's, where `GIT_CONFIG_GLOBAL` names the one file git reads, and where there is
+// no `~/.gitconfig`, as `--global` then reads and writes this one. See git-config(1), "FILES".
+fn read_ahead_of_own(scope: Scope<'_>) -> Option<std::path::PathBuf> {
+    if !matches!(scope, Scope::App(AppConfig(None)))
+        || std::env::var_os("GIT_CONFIG_GLOBAL").is_some()
+    {
+        return None;
+    }
+    let home = dirs::home_dir()?;
+    if !home.join(".gitconfig").exists() {
+        return None;
+    }
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|named| !named.is_empty())
+        .map_or_else(|| home.join(".config"), std::path::PathBuf::from);
+    let file = config.join("git").join("config");
+    file.exists().then_some(file)
+}
+
+// The file under that one which sets `key`, through any include, when a change here would take
+// its place or bring it back: written new or cleared, as with an include ahead. One the level's
+// own file sets has its place already. A helper there is asked ahead of the own ones whatever
+// is saved, as an included one is.
+async fn set_ahead_of_own(
+    runner: &GitRunner,
+    dir: &Path,
+    scope: Scope<'_>,
+    key: &str,
+    clears: bool,
+) -> Result<Option<std::path::PathBuf>, CoralError> {
+    let Some(ahead) = read_ahead_of_own(scope) else {
+        return Ok(None);
+    };
+    let name = listed_as(key);
+    if asked_in_turn(key)
+        || !clears
+            && own_entries(runner, dir, scope)
+                .await?
+                .iter()
+                .any(|e| setting_of(&e.key) == setting_of(&name))
+    {
+        return Ok(None);
+    }
+    setting(runner, dir, ahead, &name).await
+}
+
 // Whether git reads `key` here from the working tree's own file, which it reads over the
 // repository's once `extensions.worktreeConfig` is on. See git-config(1), "--worktree".
 async fn worktree_s_own(runner: &GitRunner, dir: &Path, key: &str) -> Result<bool, CoralError> {
@@ -563,15 +611,23 @@ impl RepoLocation {
                     scope.named()
                 )));
             }
+            let what = if clears {
+                "cleared here, that file's would be the one git uses"
+            } else {
+                "written here, this would take its place wherever that file applies"
+            };
             if let Some(include) = shadowed(runner, dir, scope, key, clears).await? {
-                let what = if clears {
-                    "cleared here, that file's would be the one git uses"
-                } else {
-                    "written here, this would take its place wherever that file applies"
-                };
                 return Err(refused(format!(
                     "{key} is also set in {include}, which {} includes ahead of it; {what}. \
                      Change it by hand",
+                    scope.named()
+                )));
+            }
+            if let Some(file) = set_ahead_of_own(runner, dir, scope, key, clears).await? {
+                return Err(refused(format!(
+                    "{key} is also set in {}, which git reads ahead of {}; {what}. Change it \
+                     by hand",
+                    file.display(),
                     scope.named()
                 )));
             }
@@ -581,7 +637,8 @@ impl RepoLocation {
 
     /// Puts `value` in place of the entry `was` of a key git reads as a list, such as
     /// `credential.helper`, leaving the rest of the list; `None` unsets that entry alone. An
-    /// empty `was` is the list's reset rather than an entry, and `value` goes after it.
+    /// empty `was` is the list's reset rather than an entry, and `value` goes after it. With no
+    /// `was`, `value` goes at the end of the list, and `None` empties it.
     pub(crate) async fn config_swap(
         &self,
         runner: &GitRunner,

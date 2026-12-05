@@ -520,6 +520,16 @@ there too, was refused with the rest already written. A name emptied, as a blank
 wrote it, reads as none and is unset, so a save writes every value before any removal: the
 section an unset empties goes only once nothing more is to go into it.
 
+The app level is two files where both are there: git reads `~/.config/git/config`
+(`$XDG_CONFIG_HOME/git/config`) ahead of `~/.gitconfig`, and `--global` reads and writes
+`~/.gitconfig` alone. A key the first sets, itself or through an include of any condition, is to
+a save in the second what an include ahead of it is: written new there, it took over every
+repository the first's `includeIf "gitdir:~/work/"` was for, and cleared there, the first's
+came back. Both are refused, naming the file. One `~/.gitconfig` sets already has that place,
+and stays the user's to change; a helper in the first is asked ahead of the rest whatever is
+saved, as an included one is. Without a `~/.gitconfig`, `--global` reads and writes the first,
+and these are the rules above; with `GIT_CONFIG_GLOBAL` set, that is the only file.
+
 ## A forced push stands on what was read
 
 Until 2.0.1 the window forced a branch with a bare `--force-with-lease`, which compares the

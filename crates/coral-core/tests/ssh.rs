@@ -574,6 +574,96 @@ fn following_the_app_level_drops_its_helpers_ahead_of_an_include_that_lists_one(
     assert!(!own.status.success(), "the pinned key goes");
 }
 
+/// git reads `~/.config/git/config` ahead of `~/.gitconfig`, while `--global` reads and writes
+/// `~/.gitconfig` alone once it exists. A key the first sets for some repositories, through a
+/// conditional include, was lost to a save in the second: every work repository signed in with
+/// the personal key. One `~/.gitconfig` sets already takes that one's place, and stays the
+/// user's to change; with no `~/.gitconfig`, the first is the file a save writes. Unix alone:
+/// Windows finds the home folder through more than `HOME`.
+#[cfg(unix)]
+#[test]
+fn an_app_level_save_is_refused_where_git_reads_the_xdg_file_ahead_of_it() {
+    let work = "[includeIf \"gitdir:~/work/\"]\n\tpath = ~/work.inc\n";
+    let helper = "[credential]\n\thelper = cache\n";
+    let pinned = "[credential]\n\thelper = cache\n[core]\n\tsshCommand = ssh -i /k/old\n";
+    let set = "[core]\n\tsshCommand = ssh -i /k/xdg\n";
+    for (own, xdg, outcome) in [
+        (Some(helper), work, "refused"),
+        (Some(pinned), work, "saved"),
+        (None, set, "cleared"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let at = home.path();
+        std::fs::create_dir_all(at.join(".config/git")).unwrap();
+        std::fs::write(at.join(".config/git/config"), xdg).unwrap();
+        std::fs::write(
+            at.join("work.inc"),
+            "[core]\n\tsshCommand = ssh -i /k/work\n",
+        )
+        .unwrap();
+        if let Some(own) = own {
+            std::fs::write(at.join(".gitconfig"), own).unwrap();
+        }
+
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "an_app_level_save_with_home_moved", "--ignored"])
+            .env("HOME", at)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("CORAL_TEST_HOME_MOVED", outcome)
+            .output()
+            .unwrap();
+
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "{outcome}: {said}"
+        );
+        let written = if own.is_some() {
+            ".gitconfig"
+        } else {
+            ".config/git/config"
+        };
+        let now = std::fs::read_to_string(at.join(written)).unwrap();
+        assert_eq!(
+            now == own.unwrap_or(xdg),
+            outcome == "refused",
+            "{outcome}: {now}"
+        );
+    }
+}
+
+/// The save [`an_app_level_save_is_refused_where_git_reads_the_xdg_file_ahead_of_it`] makes,
+/// in a process of its own with `HOME` moved: the user's own configuration is reached no other
+/// way from a test.
+#[test]
+#[ignore = "run with HOME moved, by the test above"]
+fn an_app_level_save_with_home_moved() {
+    let Ok(outcome) = std::env::var("CORAL_TEST_HOME_MOVED") else {
+        return;
+    };
+    let repo = fixture();
+    let saved = run(async {
+        let (runner, loc) = located(&repo).await;
+        let config = SshConfig {
+            use_agent: outcome == "cleared",
+            private_key: "/k/personal".to_owned(),
+            public_key: String::new(),
+            command: None,
+            credential_helper: "cache".to_owned(),
+        };
+        loc.set_ssh_global(&runner, AppConfig(None), &config).await
+    });
+    match saved {
+        Err(refused) => assert!(
+            outcome == "refused" && refused.to_string().contains("work.inc"),
+            "{refused}"
+        ),
+        Ok(()) => assert_ne!(outcome, "refused"),
+    }
+}
+
 #[test]
 fn using_the_agent_says_nothing_rather_than_saying_something_empty() {
     // An empty `core.sshCommand` still shadows whatever the user configured by hand, so the
