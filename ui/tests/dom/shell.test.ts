@@ -5386,3 +5386,128 @@ describe('a request whose push answers with another tab in front', () => {
     expect(invoke.mock.calls.filter(([cmd]) => cmd === 'hosting_create')).toEqual([]);
   });
 });
+
+describe('what the palette and the menus offer over a sheet', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  const topicRefs = () => {
+    const branch = (name: string, short: string, kind: Record<string, string>, row: number) => ({
+      name,
+      short,
+      kind,
+      target: frameOids[row] ?? 'd'.repeat(40),
+      peeled: null,
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      row,
+    });
+    return [...masterFollowsOrigin(), branch('refs/heads/topic', 'topic', { kind: 'local_branch' }, 2)];
+  };
+  const withRequests = {
+    hosting_status: {
+      host: { kind: 'github', origin: 'https://github.com', owner: 'ada', repo: 'notes' },
+      detail: null,
+      token: 'shared',
+    },
+    repo_refs: topicRefs,
+    force_plan: null,
+    unpushed_merges: false,
+    ssh_read: sshScopes(),
+    ssh_keys: [],
+    signing_read: signingScopes(),
+    signing_keys: [],
+    repo_identity: { name: 'Ada', email: 'ada@example.invalid' },
+    repo_config_read: {},
+    experimental_read: {},
+    grep_code: { matches: [], more: false },
+  };
+
+  async function requestForm(container: HTMLElement) {
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+    await new Promise((r) => setTimeout(r, 20));
+    const dots = await waitFor(() => {
+      const found = container.querySelector('[title="What can be done with topic"]');
+      if (!found) throw new Error('no topic yet');
+      return found as HTMLElement;
+    });
+    await fireEvent.click(dots);
+    const open = await waitFor(() => {
+      const found = [...container.querySelectorAll('.menu .label')].find(
+        (e) => e.textContent?.trim() === 'Open a pull request from topic',
+      );
+      if (!found) throw new Error('no request item');
+      return found.closest('button') as HTMLButtonElement;
+    });
+    await fireEvent.click(open);
+    return waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="dialog"][aria-label^="New "]');
+      if (!found) throw new Error('no form');
+      return found;
+    });
+  }
+
+  async function palette(container: HTMLElement) {
+    await fireEvent.keyDown(document.activeElement ?? window, { key: 'p', ctrlKey: true });
+    return waitFor(() => {
+      const found = container.querySelector<HTMLInputElement>('input[aria-label="Command palette"]');
+      if (!found) throw new Error('no palette');
+      return found;
+    });
+  }
+
+  const listed = (container: HTMLElement) =>
+    [...container.querySelectorAll('[role="dialog"][data-layer="palette"] li button .label')].map(
+      (o) => o.textContent ?? '',
+    );
+
+  it('offers from the palette no command whose view would open beneath the sheet', async () => {
+    // Preferences, chosen over the request form, was drawn beneath it and took the keys:
+    // Escape, pressed by someone looking at the form, closed the settings nobody could see.
+    const { container } = await shell(withRequests);
+    await requestForm(container);
+    const box = await palette(container);
+
+    await fireEvent.input(box, { target: { value: 'ssh keys and commit signing' } });
+
+    expect(listed(container).some((label) => label.includes('SSH keys and commit signing'))).toBe(false);
+    await fireEvent.input(box, { target: { value: 'fetch' } });
+    expect(listed(container).some((label) => label.includes('Fetch'))).toBe(true);
+  });
+
+  it('offers no code search over Preferences, where it opened beneath and took the keys', async () => {
+    const { container } = await shell(withRequests);
+    await fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+    await waitFor(() => {
+      if (!container.querySelector('.prefs')) throw new Error('no prefs');
+    });
+    const box = await palette(container);
+
+    await fireEvent.input(box, { target: { value: 'search the code' } });
+
+    expect(listed(container).some((label) => label.includes('Search the code'))).toBe(false);
+    await fireEvent.input(box, { target: { value: 'fetch' } });
+    expect(listed(container).some((label) => label.includes('Fetch'))).toBe(true);
+  });
+
+  it('opens no settings from the gear beneath a sheet, as Ctrl+comma opens none there', async () => {
+    const view = await shell(withRequests);
+    await requestForm(view.container);
+
+    await fireEvent.click(view.getByLabelText('Settings'));
+    const item = await waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>('.menu button.row')].find((b) =>
+        b.textContent?.includes('Settings…'),
+      );
+      if (!found) throw new Error('no settings item yet');
+      return found;
+    });
+    await fireEvent.click(item);
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(view.container.querySelector('.prefs')).toBeNull();
+  });
+});

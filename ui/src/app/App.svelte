@@ -437,7 +437,10 @@
       // Over the chooser, the palette opened for one choice, the key closes the chooser.
       case 'palette':
         if (choosing !== null) choosing = null;
-        else showPalette = !showPalette;
+        else {
+          overSheet = underSheet();
+          showPalette = !showPalette;
+        }
         break;
       case 'search.commits': openFind(); break;
       case 'search.code': searchCode('HEAD', headName ?? 'HEAD'); break;
@@ -778,6 +781,8 @@
   let prefsPane = $state<string | null>(null);
   const terminal = new TerminalState(views);
   let showPalette = $state(false);
+  /** Whether the palette was opened over a sheet, where a command's own view is drawn beneath. */
+  let overSheet = $state(false);
 
   /**
    * The question on screen, if any.
@@ -3914,6 +3919,14 @@
     void activity.load();
   }
 
+  /**
+   * Whether a sheet is on top. Preferences, the code search and the other views opened from a
+   * menu or the palette are drawn beneath one, and took the keys there out of sight.
+   */
+  function underSheet(): boolean {
+    return topModal()?.dataset.layer === 'sheet';
+  }
+
   /** Opens the settings page, on a named pane when something asked for one. */
   function openPreferences(pane: string | null = null) {
     showPrefs = true;
@@ -4871,9 +4884,9 @@
         : []),
       { id: 'fetch', label: 'Fetch', group: 'Remote', run: () => void act({ kind: 'fetch', remote: null }) },
       { id: 'cleanup', label: 'Clean up branches…', group: 'Branch', run: () => void openCleanup() },
-      { id: 'grep', label: 'Search the code…', group: 'Repository', run: () => searchCode('HEAD', headName ?? 'HEAD') },
+      { id: 'grep', label: 'Search the code…', group: 'Repository', run: () => searchCode('HEAD', headName ?? 'HEAD'), opens: true },
       ...(info && !info.isBare
-        ? [{ id: 'submodule-add', label: 'Add a submodule…', group: 'Repository', run: () => openNewSubmodule() } satisfies Command]
+        ? [{ id: 'submodule-add', label: 'Add a submodule…', group: 'Repository', run: () => openNewSubmodule(), opens: true } satisfies Command]
         : []),
       ...(absentSubmodules.length > 0
         ? [{ id: 'submodule-init', label: 'Initialise the submodules not cloned yet', group: 'Repository', run: () => void initSubmodules(absentSubmodules, false) } satisfies Command]
@@ -4964,18 +4977,21 @@
         label: 'SSH keys and commit signing',
         group: 'View',
         run: openPreferences,
+        opens: true,
       },
       {
         id: 'recover',
         label: 'Recover lost work',
         group: 'View',
         run: openRecover,
+        opens: true,
       },
       {
         id: 'activity',
         label: 'Activity logs',
         group: 'View',
         run: openActivity,
+        opens: true,
       },
       {
         id: 'updates',
@@ -4985,6 +5001,7 @@
           openPreferences('about');
           void updates.check();
         },
+        opens: true,
       },
       // Only once a check has found something this copy can install over itself.
       ...(updates.result?.installable === true
@@ -4996,6 +5013,7 @@
               openPreferences('about');
               void updates.install();
             },
+            opens: true,
           } satisfies Command]
         : []),
     ];
@@ -5542,7 +5560,7 @@
       x: box.right,
       y: box.bottom + 4,
       items: [
-        { kind: 'item', label: 'Settings…', hint: 'Ctrl ,', run: () => openPreferences() },
+        { kind: 'item', label: 'Settings…', hint: 'Ctrl ,', disabled: underSheet(), run: () => openPreferences() },
         { kind: 'separator' },
         themed('light', 'Light theme'),
         themed('dark', 'Dark theme'),
@@ -5576,7 +5594,7 @@
           run: () => void changeProfile(profile.id),
         })),
         { kind: 'separator' },
-        { kind: 'item', label: 'Manage profiles…', run: () => openPreferences('profiles') },
+        { kind: 'item', label: 'Manage profiles…', disabled: underSheet(), run: () => openPreferences('profiles') },
       ],
     };
   }
@@ -7460,7 +7478,10 @@
 {/if}
 
 {#if showPalette}
-  <Palette {commands} onClose={() => (showPalette = false)} />
+  <Palette
+    commands={overSheet ? commands.filter((c) => !c.opens) : commands}
+    onClose={() => (showPalette = false)}
+  />
 {/if}
 
 {#if cleanup}

@@ -10,6 +10,11 @@
     /** Where it came from — "Branch", "Remote", "Stash" — shown to the right. */
     group: string;
     run: () => void;
+    /**
+     * Opens a view of its own, which a sheet the palette is over is drawn above: there it
+     * took the keys out of sight, so it is not offered.
+     */
+    opens?: boolean;
   }
 
   const {
