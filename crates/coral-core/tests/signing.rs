@@ -637,3 +637,28 @@ fn a_save_that_leaves_an_included_key_as_it_is_goes_ahead() {
         assert_eq!(after.global.key, "/keys/old.pub");
     });
 }
+
+/// `gpg.program` is git's older name for the openpgp program, and a repository that set it read
+/// as setting none: a key generated there was made by plain `gpg`, set for the program it
+/// names, and listed by that one as not in its keyring.
+#[test]
+fn a_repository_naming_its_program_the_older_way_reads_as_naming_it() {
+    let (repo, home) = hermetic();
+    let app_path = home.path().join("gitconfig");
+    std::fs::write(&app_path, "").unwrap();
+    repo.git(["config", "gpg.program", "/usr/local/bin/gpg-work"]);
+    let app = AppConfig(Some(&app_path));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let runner = GitRunner::discover().await.unwrap();
+        let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+
+        let read = loc.signing_scopes(&runner, app).await.unwrap();
+
+        assert_eq!(
+            read.local.program.as_deref(),
+            Some("/usr/local/bin/gpg-work")
+        );
+        assert_eq!(read.effective.program, "/usr/local/bin/gpg-work");
+    });
+}

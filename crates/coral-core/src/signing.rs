@@ -145,15 +145,13 @@ impl RepoLocation {
         let effective = self.read_signing(runner, Scope::Effective(app)).await?;
         let global = self.read_signing(runner, Scope::App(app)).await?;
 
-        let format = effective.format;
-        let program_key = format!("gpg.{}.program", format.config_value());
         let local = SigningOverrides {
             format: self
                 .config_get(runner, Scope::Repository, "gpg.format")
                 .await?
                 .map(|v| SigningFormat::parse(&v)),
             program: self
-                .config_get(runner, Scope::Repository, &program_key)
+                .program_in(runner, Scope::Repository, effective.format)
                 .await?,
             key: self
                 .config_get(runner, Scope::Repository, "user.signingkey")
@@ -259,13 +257,7 @@ impl RepoLocation {
                 .await?
                 .unwrap_or_default(),
         );
-        // Per-format overrides win: `gpg.ssh.program` is how ssh signing is pointed at a
-        // different binary, and reading only `gpg.program` would report the wrong one.
-        let per_format = format!("gpg.{}.program", format.config_value());
-        let mut program = self.config_get(runner, scope, &per_format).await?;
-        if program.is_none() && format == SigningFormat::OpenPgp {
-            program = self.config_get(runner, scope, "gpg.program").await?;
-        }
+        let program = self.program_in(runner, scope, format).await?;
 
         Ok(SigningConfig {
             format,
@@ -283,6 +275,26 @@ impl RepoLocation {
                 .await?
                 .is_some_and(|v| crate::config::truthy(&v)),
         })
+    }
+}
+
+impl RepoLocation {
+    // Per-format overrides win: `gpg.ssh.program` is how ssh signing is pointed at a different
+    // binary, and reading only `gpg.program` would report the wrong one. `gpg.program` is the
+    // older name for the openpgp one, at every level: a repository that set it read as setting
+    // none, and a key generated there was made by another program than the one git signs with.
+    async fn program_in(
+        &self,
+        runner: &GitRunner,
+        scope: Scope<'_>,
+        format: SigningFormat,
+    ) -> Result<Option<String>, CoralError> {
+        let per_format = format!("gpg.{}.program", format.config_value());
+        let program = self.config_get(runner, scope, &per_format).await?;
+        if program.is_some() || format != SigningFormat::OpenPgp {
+            return Ok(program);
+        }
+        self.config_get(runner, scope, "gpg.program").await
     }
 }
 
