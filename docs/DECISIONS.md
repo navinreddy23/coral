@@ -849,6 +849,12 @@ lost, before the checkout failed on it; and for a step that deletes or brings ba
 done. The command line journals a pull, a patch applied and a rewrite as the window does:
 `coral undo` after a pull took back the tag made before it.
 
+Undoing a step onto a branch with no commit yet keeps a first commit's change staged, as any
+commit undone does, but takes away what a pull into a new repository or a checkout from an
+orphan branch brought: those files stayed staged for the next commit to take. It is a two-way
+`read-tree` from the step's commit onto the empty tree, which keeps what was staged beside them
+and refuses, writing nothing, over a file changed since.
+
 A step that puts a file where a submodule is checked out, at its path, a folder above it or
 inside it, is refused until the submodule is deinitialised; git takes the folder and
 everything in it. Checked out is the test, not what the submodule's own `status` shows, which

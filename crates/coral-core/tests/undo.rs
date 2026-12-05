@@ -1873,6 +1873,82 @@ async fn a_branch_named_before_the_first_commit_can_be_undone_and_redone() {
     assert_eq!(repo.git(["diff", "--cached", "--name-only"]), "a.txt");
 }
 
+/// A pull into a new repository undone left HEAD on the unborn branch with every file it
+/// brought still staged, for the next commit to take.
+#[tokio::test]
+async fn a_pull_into_a_new_repository_undone_takes_its_files_away() {
+    let theirs = TestRepo::new().write("t.txt", "theirs\n").commit("theirs");
+    let repo = TestRepo::new();
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["pull", "-q", theirs.path().to_str().unwrap(), "main"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("pull", before, after, Restore::Worktree)
+        .unwrap();
+
+    loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert_eq!(repo.git(["ls-files"]), "", "nothing staged");
+    assert!(!repo.path().join("t.txt").exists());
+
+    loc.undo_step(&runner, false).await.unwrap();
+    assert_eq!(repo.git(["log", "--format=%s"]), "theirs");
+    assert_eq!(repo.git(["status", "--porcelain"]), "", "redone whole");
+}
+
+/// Checking a branch out from an orphan one and undoing it left the branch's files staged on
+/// the orphan beside the one file that had been staged there.
+#[tokio::test]
+async fn a_checkout_from_an_orphan_branch_undone_keeps_only_what_was_staged_there() {
+    let repo = TestRepo::new().write("m.txt", "main\n").commit("main");
+    repo.git(["checkout", "-q", "--orphan", "lone"]);
+    repo.git(["rm", "-rq", "--cached", "."]);
+    std::fs::remove_file(repo.path().join("m.txt")).unwrap();
+    std::fs::write(repo.path().join("o.txt"), "mine\n").unwrap();
+    repo.git(["add", "o.txt"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "checkout main",
+        &["checkout", "-q", "main"],
+    )
+    .await;
+
+    loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]), "refs/heads/lone");
+    assert_eq!(repo.git(["ls-files"]), "o.txt");
+    assert!(!repo.path().join("m.txt").exists());
+    assert!(repo.path().join("o.txt").exists());
+}
+
+/// Taking those files away loses an edit made to one since, so the undo is refused then,
+/// with nothing moved.
+#[tokio::test]
+async fn a_pull_into_a_new_repository_is_not_undone_over_an_edit_to_what_it_brought() {
+    let theirs = TestRepo::new().write("t.txt", "theirs\n").commit("theirs");
+    let repo = TestRepo::new();
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["pull", "-q", theirs.path().to_str().unwrap(), "main"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("pull", before, after, Restore::Worktree)
+        .unwrap();
+    let tip = repo.git(["rev-parse", "HEAD"]);
+    std::fs::write(repo.path().join("t.txt"), "edited\n").unwrap();
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), tip);
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("t.txt")).unwrap(),
+        "edited\n"
+    );
+}
+
 #[tokio::test]
 async fn the_first_commit_can_be_undone_and_its_files_stay_staged() {
     let repo = TestRepo::new();

@@ -1186,10 +1186,16 @@ impl RepoLocation {
         label: &'static str,
     ) -> Result<Files, CoralError> {
         // Before the first commit there is no commit to write the files from: HEAD comes back
-        // naming a branch and no file is touched, so there is nothing to refuse over. Refused,
-        // it said "commit or stash them first", and git stashes nothing before a first commit.
+        // naming a branch. A commit undone there keeps its change staged, as any commit undone
+        // does; refused, it said "commit or stash them first", and git stashes nothing before
+        // a first commit. A step that brought a commit's files there, a pull into a new
+        // repository or a checkout from an orphan branch, takes them away again: they stayed
+        // staged, for the next commit to take.
         if target.head_oid.is_none() {
-            return Ok(Files::Soft);
+            return match (&from.head_oid, restore) {
+                (Some(was), Restore::Worktree) => self.emptied(runner, was, label).await,
+                _ => Ok(Files::Soft),
+            };
         }
         // Files that already hold where this lands are written by neither reset, and the hard
         // one leaves the index matching them too: soft, a commit redone after its change was
@@ -1319,6 +1325,10 @@ impl RepoLocation {
         // change it carried lands in the index, which is where the user left it a moment ago
         // and where they can put it straight back.
         let Some(oid) = &target.head_oid else {
+            if let Files::Carry { from } = files {
+                let empty = self.empty_tree(runner).await?;
+                self.carry(runner, &from, &empty, false).await?;
+            }
             return Ok(());
         };
         if target.head_branch.is_none() && !detached {
@@ -1593,6 +1603,31 @@ impl RepoLocation {
                 ref stderr,
                 ..
             }) if !stderr.contains("index.lock") => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    // The files of `was` taken away as a checkout onto nothing would: what was staged beside
+    // them stays, and a file changed since refuses it, writing nothing.
+    async fn emptied(
+        &self,
+        runner: &GitRunner,
+        was: &str,
+        label: &'static str,
+    ) -> Result<Files, CoralError> {
+        let empty = self.empty_tree(runner).await?;
+        match self.carry(runner, was, &empty, true).await {
+            Ok(()) => Ok(Files::Carry {
+                from: was.to_owned(),
+            }),
+            Err(CoralError::GitExit {
+                code: 128,
+                ref stderr,
+                ..
+            }) if !stderr.contains("index.lock") => Err(CoralError::Refused {
+                label,
+                detail: "the worktree has changes; commit or stash them first".to_owned(),
+            }),
             Err(e) => Err(e),
         }
     }
