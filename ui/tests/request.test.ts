@@ -39,6 +39,31 @@ describe('whether the remote holds the branch a request opens from', () => {
     expect(holdsBranch(refs, 'origin', 'feature')).toBe(false);
   });
 
+  it('holds it when the branch is only behind the remote branch it follows', () => {
+    // A teammate's commit on top: every commit here is there, and a push is refused.
+    const refs = [
+      { ...at('refs/heads/feature', MINE), upstream: 'origin/feature', behind: 1 },
+      at('refs/remotes/origin/feature', THEIRS),
+    ];
+    expect(holdsBranch(refs, 'origin', 'feature')).toBe(true);
+  });
+
+  it('does not when the branch has commits the remote branch lacks', () => {
+    const refs = [
+      { ...at('refs/heads/feature', MINE), upstream: 'origin/feature', ahead: 1, behind: 1 },
+      at('refs/remotes/origin/feature', THEIRS),
+    ];
+    expect(holdsBranch(refs, 'origin', 'feature')).toBe(false);
+  });
+
+  it('does not count being behind another branch it follows', () => {
+    const refs = [
+      { ...at('refs/heads/feature', MINE), upstream: 'origin/main', behind: 1 },
+      at('refs/remotes/origin/feature', THEIRS),
+    ];
+    expect(holdsBranch(refs, 'origin', 'feature')).toBe(false);
+  });
+
   it('does not when either side is missing', () => {
     expect(holdsBranch([at('refs/heads/feature', MINE)], 'origin', 'feature')).toBe(false);
     expect(holdsBranch([at('refs/remotes/origin/feature', MINE)], 'origin', 'feature')).toBe(false);

@@ -5252,3 +5252,137 @@ describe('a refused push among everything else going on', () => {
     expect(toasts.some((t) => t.includes('already exists'))).toBe(true);
   });
 });
+
+describe('a request whose push answers with another tab in front', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('opens no request there, nor from the tab now in front', async () => {
+    // Its push was refused once another clone, where topic is its remote's, was in front:
+    // that tab's branches read as the push having gone through, and the form, gone with its
+    // tab, asked the host for a request of the other tab's repository.
+    const other = '/srv/other';
+    const both = {
+      tabs: [
+        { id: 1, path: REPO, group: null },
+        { id: 2, path: other, group: null },
+      ],
+      groups: [],
+    };
+    let active = 1;
+    let pushed = false;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const branch = (name: string, short: string, kind: Record<string, string>, row: number) => ({
+      name,
+      short,
+      kind,
+      target: frameOids[row] ?? 'd'.repeat(40),
+      peeled: null,
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      row,
+    });
+    const theirs = (row: number) =>
+      branch('refs/remotes/origin/topic', 'origin/topic', { kind: 'remote_branch', remote: 'origin' }, row);
+    const base = answers();
+    const table = answers({
+      session_get: () => ({ ...both, active }),
+      tab_open: () => ({ ...both, active }),
+      tab_activate: (args: { id: number }) => {
+        active = args.id;
+        return { ...both, active };
+      },
+      open_repo: (args: { path: string }) => ({
+        ...(base.open_repo as object),
+        path: args.path,
+        gitDir: `${args.path}/.git`,
+      }),
+      hosting_status: {
+        host: { kind: 'github', origin: 'https://github.com', owner: 'ada', repo: 'notes' },
+        detail: null,
+        token: 'shared',
+      },
+      repo_refs: (args: { path: string }) =>
+        args.path === REPO
+          ? [
+              ...masterFollowsOrigin(),
+              branch('refs/heads/topic', 'topic', { kind: 'local_branch' }, 2),
+              ...(pushed ? [theirs(3)] : []),
+            ]
+          : [
+              ...masterFollowsOrigin(),
+              branch('refs/heads/topic', 'topic', { kind: 'local_branch' }, 3),
+              theirs(3),
+            ],
+      repo_action: async (args: { action: { kind: string } }) => {
+        if (args.action.kind !== 'push') {
+          return { what: args.action.kind, conflicted: false, stopped: false, message: '' };
+        }
+        await held;
+        pushed = true;
+        return {
+          what: 'push',
+          conflicted: true,
+          stopped: false,
+          message: 'refs/heads/topic -> refs/heads/topic [rejected] (fetch first)',
+        };
+      },
+      force_plan: null,
+      unpushed_merges: false,
+      hosting_create: { number: 1, title: 'topic', url: '', state: 'open', author: '', draft: false },
+    });
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+      const answer = table[cmd];
+      return typeof answer === 'function' ? (answer as (x: unknown) => unknown)(args) : answer;
+    });
+    const { container } = render(App);
+    await waitFor(() => {
+      if (container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+    await new Promise((r) => setTimeout(r, 20));
+    const dots = await waitFor(() => {
+      const found = container.querySelector('[title="What can be done with topic"]');
+      if (!found) throw new Error('no topic yet');
+      return found as HTMLElement;
+    });
+    await fireEvent.click(dots);
+    const open = await waitFor(() => {
+      const found = [...container.querySelectorAll('.menu .label')].find(
+        (e) => e.textContent?.trim() === 'Open a pull request from topic',
+      );
+      if (!found) throw new Error('no request item');
+      return found.closest('button') as HTMLButtonElement;
+    });
+    await fireEvent.click(open);
+    const go = await waitFor(() => {
+      const found = container.querySelector('button.go');
+      if (!found) throw new Error('no form');
+      return found as HTMLButtonElement;
+    });
+    await fireEvent.click(go);
+    await waitFor(() => {
+      if (!invoke.mock.calls.some(([cmd]) => cmd === 'repo_action')) throw new Error('no push yet');
+    });
+
+    await fireEvent.keyDown(document.activeElement ?? window, { key: 'Tab', ctrlKey: true });
+    await waitFor(() => {
+      const read = invoke.mock.calls.some(
+        ([cmd, args]) => cmd === 'repo_refs' && (args as { path: string }).path === other,
+      );
+      if (!read) throw new Error('the other tab has not loaded');
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    await new Promise((r) => setTimeout(r, 150));
+
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'hosting_create')).toEqual([]);
+  });
+});
