@@ -82,6 +82,28 @@ pub fn parse(log: &str) -> Vec<SshConnection> {
     done
 }
 
+/// Whether ssh's last word in `log` is the server taking a key: still signing with it, as a
+/// security key waiting for a touch is, not failed at it or gone on to anything else.
+pub(crate) fn signing_at_the_end(log: &str) -> bool {
+    const PAST: [&str; 5] = [
+        "Next authentication method: ",
+        "Offering public key: ",
+        "Trying private key: ",
+        "Authenticated to ",
+        "OpenSSH_",
+    ];
+    let mut signing = false;
+    for raw in log.lines() {
+        let line = message(raw);
+        if line.starts_with("Server accepts key: ") {
+            signing = true;
+        } else if line.contains("signing failed") || PAST.iter().any(|p| line.starts_with(p)) {
+            signing = false;
+        }
+    }
+    signing
+}
+
 /// A line without the `debugN: ` ssh puts in front of everything it says at `-v` and above.
 fn message(raw: &str) -> &str {
     let line = raw.trim_end_matches('\r');

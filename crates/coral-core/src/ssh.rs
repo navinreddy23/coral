@@ -804,10 +804,13 @@ impl RepoLocation {
             ),
         )
         .await;
+        let mut signing = false;
         if let Ok(bytes) = std::fs::read(&log) {
-            test.connections = crate::sshlog::parse(&String::from_utf8_lossy(&bytes));
+            let said = String::from_utf8_lossy(&bytes);
+            test.connections = crate::sshlog::parse(&said);
+            signing = crate::sshlog::signing_at_the_end(&said);
         }
-        judged(test, listed.map_err(|_| limit))
+        judged(test, listed.map_err(|_| limit), signing)
     }
 
     async fn read_ssh(&self, runner: &GitRunner, at: Scope<'_>) -> Result<SshConfig, CoralError> {
@@ -900,6 +903,7 @@ fn head_named(listed: &str) -> Option<String> {
 fn judged(
     mut test: SshTest,
     listed: Result<Result<crate::process::GitOutput, CoralError>, std::time::Duration>,
+    signing: bool,
 ) -> Result<SshTest, CoralError> {
     match listed {
         Ok(Ok(out)) => {
@@ -913,7 +917,7 @@ fn judged(
         }
         Ok(Err(other)) => return Err(other),
         Err(limit) => {
-            test.verdict = stopped(test.connections.last(), is_ssh(&test.command));
+            test.verdict = stopped(test.connections.last(), is_ssh(&test.command), signing);
             let secs = limit.as_secs();
             test.detail = format!(
                 "no answer within {secs} second{}, so the test was stopped",
@@ -927,23 +931,15 @@ fn judged(
 // A test stopped at its limit. One whose connection had signed in was let in and then left
 // waiting, which says nothing against the key. Nothing logged by ssh is ssh that never got
 // as far as offering a key; by a program that logs nothing, it says nothing.
-fn stopped(last: Option<&crate::sshlog::SshConnection>, logs: bool) -> SshVerdict {
+fn stopped(last: Option<&crate::sshlog::SshConnection>, logs: bool, signing: bool) -> SshVerdict {
     match verdict_of(last) {
         SshVerdict::CannotRead => SshVerdict::Stalled,
         // Refused or turned down, ssh moves on or ends; still on the key it was taken with,
-        // it is still signing. Gone on to another, signing with that one failed.
-        SshVerdict::CouldNotSign if still_on_the_accepted_key(last) => SshVerdict::StillSigning,
+        // it is still signing. Gone on to another key or a password, signing failed.
+        SshVerdict::CouldNotSign if signing => SshVerdict::StillSigning,
         SshVerdict::Failed if logs => SshVerdict::NoConnection,
         other => other,
     }
-}
-
-fn still_on_the_accepted_key(last: Option<&crate::sshlog::SshConnection>) -> bool {
-    use crate::sshlog::SshOutcome;
-    last.is_some_and(|c| match &c.outcome {
-        SshOutcome::CouldNotSign { key } => c.offered.last() == Some(key),
-        _ => false,
-    })
 }
 
 // What a failed listing comes to, from how its connection ended.
@@ -1194,6 +1190,32 @@ mod tests {
 
         let test = loc
             .test_ssh_within(&runner, &remote, &next, std::time::Duration::from_secs(2))
+            .await
+            .unwrap();
+
+        assert_eq!(test.verdict, SshVerdict::CouldNotSign, "{test:?}");
+    }
+
+    /// Signing failed and ssh went on to a password, where it waits: it is not still signing.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_key_test_stopped_at_a_password_after_signing_failed_is_not_still_signing() {
+        use super::SshVerdict;
+        let (_repo, runner, loc, remote) = an_ssh_remote().await;
+        let bin = tempfile::tempdir().unwrap();
+        let asking = an_ssh_that_hangs_after(
+            bin.path(),
+            &[
+                "debug1: Connecting to example.invalid [192.0.2.1] port 22.",
+                "debug1: Offering public key: /k/sk ED25519-SK SHA256:abc explicit agent",
+                "debug1: Server accepts key: /k/sk ED25519-SK SHA256:abc explicit agent",
+                "sign_and_send_pubkey: signing failed for ED25519-SK \"/k/sk\" from agent: agent refused operation",
+                "debug1: Next authentication method: password",
+            ],
+        );
+
+        let test = loc
+            .test_ssh_within(&runner, &remote, &asking, std::time::Duration::from_secs(2))
             .await
             .unwrap();
 
