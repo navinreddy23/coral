@@ -473,8 +473,12 @@ menu has no such line, so it is planned only when `<b>@{push}` is `refs/remotes/
 and git's push remote for the branch (`%(push:remotename)`) is that remote: a
 `remote.<name>.push` mapping to `me/*`, or a branch following another name, had it replace a
 teammate's branch of this one's name, and a fork whose fetch writes under `origin/` makes
-`@{push}` name origin's ref for a push that goes to the fork. Nothing is planned where git
-cannot resolve `@{push}`, which includes a branch never fetched from its remote. The CLI has
+`@{push}` name origin's ref for a push that goes to the fork. `@{push}` is the destination
+mapped back through the remote's fetch refspec, not the destination itself, so a push mapped to
+`alice/*` and fetched back from there into `origin/*` read as pushed to its own name: nothing
+is planned for a remote with any `remote.<name>.push`, whose mapping only a dry run can apply.
+Nothing is planned where git cannot resolve `@{push}`, which includes a branch never fetched
+from its remote. The CLI has
 no refusal line either, and a remote and branch named on its command line went unchecked, so
 `coral push origin feature --force-with-lease` replaced a teammate's `feature` where git's
 push of it went to `alice/feature`. It asks git itself, with `git push --dry-run`, where the

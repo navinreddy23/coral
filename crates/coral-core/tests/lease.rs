@@ -215,6 +215,7 @@ async fn a_branch_that_follows_another_is_forced_to_its_own_name() {
     assert_eq!(at(&origin, "refs/heads/feature"), plan.lease.tip);
 }
 
+/// Named, as the command line plans it: with no names a push mapping is not planned at all.
 #[tokio::test]
 async fn a_forcing_push_refspec_in_the_config_does_not_lift_the_lease() {
     let (repo, _home, origin) = pushed_feature();
@@ -225,7 +226,12 @@ async fn a_forcing_push_refspec_in_the_config_does_not_lift_the_lease() {
         "+refs/heads/*:refs/heads/*",
     ]);
     amend(&repo, "b, as reviewed\n");
-    let plan = plan(&repo).await;
+    let (runner, loc) = open(&repo).await;
+    let plan = loc
+        .force_plan(&runner, Some("origin"), Some("feature"))
+        .await
+        .unwrap()
+        .expect("a plan for the branch named");
     let other = Teammate::of(&origin);
     other.git(&["checkout", "--quiet", "feature"]);
     other.write("c.txt", "theirs\n");
@@ -642,4 +648,27 @@ async fn a_mirror_is_not_forced_one_branch() {
 
     assert!(matches!(refused, CoralError::Refused { .. }), "{refused:?}");
     assert_eq!(at(&origin, "refs/heads/feature"), pushed);
+}
+
+/// A personal namespace: git pushes `feature` to `alice/feature` and fetches `alice/*` back as
+/// `origin/*`, so `feature@{push}` reads `origin/feature`, the tracking ref of the plan's own
+/// name. The force went to the shared `feature`, which nobody asked to move.
+#[tokio::test]
+async fn a_branch_pushed_into_a_namespace_fetched_back_under_its_own_name_is_not_planned() {
+    let (repo, _home, _origin) = pushed_feature();
+    let (runner, loc) = open(&repo).await;
+    repo.git([
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/alice/*:refs/remotes/origin/*",
+    ]);
+    repo.git([
+        "config",
+        "remote.origin.push",
+        "refs/heads/*:refs/heads/alice/*",
+    ]);
+    let push = repo.git(["rev-parse", "--symbolic-full-name", "feature@{push}"]);
+    assert_eq!(push.trim(), "refs/remotes/origin/feature");
+
+    assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
 }

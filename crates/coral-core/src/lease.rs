@@ -124,6 +124,12 @@ impl RepoLocation {
     // where it went: only a branch git's own push sends to the same name on that remote is
     // planned. A mapping to `me/*`, or a branch following another name, had the force replace
     // a teammate's branch of this one's name.
+    //
+    // `@{push}` is where the push goes as the remote's fetch maps it back, not the place
+    // itself: pushed to `alice/*` and fetched from there into `origin/*`, a branch read as
+    // pushed to its own name. Under a remote's own push mapping nothing here can say where a
+    // branch lands short of asking the remote, so none is planned; without one, `push.default`
+    // decides and `@{push}` follows it.
     async fn force_target(
         &self,
         runner: &GitRunner,
@@ -140,13 +146,23 @@ impl RepoLocation {
             (None, Some(_)) => None,
             (None, None) => match self.first_push_target(runner).await? {
                 Some((r, b))
-                    if self.pushes_to(runner, &b).await? == Some((r.clone(), tracking(&r, &b))) =>
+                    if !self.maps_pushes(runner, &r).await?
+                        && self.pushes_to(runner, &b).await?
+                            == Some((r.clone(), tracking(&r, &b))) =>
                 {
                     Some((r, b))
                 }
                 _ => None,
             },
         })
+    }
+
+    async fn maps_pushes(&self, runner: &GitRunner, remote: &str) -> Result<bool, CoralError> {
+        let key = format!("remote.{remote}.push");
+        Ok(self
+            .config_get(runner, Scope::Effective(AppConfig::default()), &key)
+            .await?
+            .is_some())
     }
 
     // Where git's own push of `branch` goes: the remote, after `pushRemote` and
