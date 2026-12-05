@@ -576,7 +576,18 @@ it again as the force runs: a push URL added in a terminal while the question wa
 force to a fork the plan never read. The plan keeps the URLs it read, the fetch URL and then
 where pushes go, after git's rewrites, and the force goes only while they are the same: a
 `remote set-url`, an `insteadOf`, or the remote removed and added again elsewhere took the
-force to another repository, wherever its branch stood as origin's had. The CLI has
+force to another repository, wherever its branch stood as origin's had. Each URL is kept in a
+spelling of its own, as it is when it is plain text and escaped whole, backslashes too,
+otherwise: as shown, a URL that is not UTF-8 read the same as one spelled with its escapes,
+and pointed from one to the other the force went there. What else says how git reaches the
+remote, `remote.<name>.receivepack`, `core.sshCommand`, a remote helper, is not read again: it
+says how to get to the place the URLs name, and a setting changed in the seconds the question
+is open, to reach another repository through it, is the user's own doing in a way a fetch on
+the timer is not. A branch following two upstreams has none planned: git's own push refuses
+it, "multiple upstream branches", while `@{push}` still names the first. Nor has a repository
+with a remote defined by a file of its own in `.git/remotes` or `.git/branches`, which git
+reads where the configuration names no URL and which no `config` lists: a fork there, filing
+into `origin/*`, went unseen beside origin. The CLI has
 no refusal line either, and a remote and branch named on its command line went unchecked, so
 `coral push origin feature --force-with-lease` replaced a teammate's `feature` where git's
 push of it went to `alice/feature`. It asks git itself, with `git push --dry-run`, where the

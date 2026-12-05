@@ -250,10 +250,10 @@ fn shown(url: &[u8]) -> String {
 }
 
 // A remote as `remote -v` lists it, with the URLs as the bytes they are.
-struct Listed {
-    remote: Remote,
-    fetch: Vec<u8>,
-    pushes: Vec<Vec<u8>>,
+pub(crate) struct Listed {
+    pub(crate) remote: Remote,
+    pub(crate) fetch: Vec<u8>,
+    pub(crate) pushes: Vec<Vec<u8>>,
 }
 
 // "<name>\t<url> (fetch)", then a "(push)" line for each URL a push goes to.
@@ -340,6 +340,19 @@ impl RepoLocation {
     /// # Errors
     /// Propagates git failures.
     pub async fn remotes(&self, runner: &GitRunner) -> Result<Vec<Remote>, CoralError> {
+        Ok(self
+            .listed_remotes(runner)
+            .await?
+            .into_iter()
+            .map(|listed| listed.remote)
+            .collect())
+    }
+
+    // Every remote, with the URLs as the bytes they are beside it.
+    pub(crate) async fn listed_remotes(
+        &self,
+        runner: &GitRunner,
+    ) -> Result<Vec<Listed>, CoralError> {
         let out = runner
             .output(GitCommand::read("remote", self.display_path()).args(["remote", "--verbose"]))
             .await?;
@@ -357,12 +370,12 @@ impl RepoLocation {
         };
         Ok(listed_remotes(&out.stdout)
             .into_iter()
-            .map(|listed| {
-                let mut remote = listed.remote;
-                remote.pushes_where_it_fetches = urls.get(&remote.name).is_some_and(|urls| {
-                    pushes_where_it_fetches(urls, &listed.fetch, &listed.pushes)
-                });
-                remote
+            .map(|mut listed| {
+                listed.remote.pushes_where_it_fetches =
+                    urls.get(&listed.remote.name).is_some_and(|urls| {
+                        pushes_where_it_fetches(urls, &listed.fetch, &listed.pushes)
+                    });
+                listed
             })
             .collect())
     }

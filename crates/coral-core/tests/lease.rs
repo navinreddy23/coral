@@ -18,7 +18,9 @@ async fn open(repo: &TestRepo) -> (GitRunner, RepoLocation) {
 
 fn at(origin: &Path, name: &str) -> String {
     let out = std::process::Command::new("git")
-        .args(["--git-dir", origin.to_str().unwrap(), "rev-parse", name])
+        .arg("--git-dir")
+        .arg(origin)
+        .args(["rev-parse", name])
         .output()
         .unwrap();
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
@@ -983,4 +985,77 @@ async fn a_tracking_ref_another_remote_also_fills_is_not_planned() {
     let (runner, loc) = open(&repo).await;
 
     assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
+}
+
+/// With two `branch.feature.merge` values git's own push refuses, "multiple upstream
+/// branches", while `@{push}` still names `origin/feature`: the plan forced a push git would
+/// not have sent.
+#[tokio::test]
+async fn a_branch_with_two_upstreams_is_not_planned() {
+    let (repo, _home, _origin) = pushed_feature();
+    repo.git(["config", "--add", "branch.feature.merge", "refs/heads/main"]);
+    amend(&repo, "b, as reviewed\n");
+    let (runner, loc) = open(&repo).await;
+
+    assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
+}
+
+/// git also reads a remote from a file in `.git/remotes`, which the configuration does not
+/// list: a fork defined there, filing into `origin/*`, went unseen beside origin.
+#[tokio::test]
+async fn a_remote_defined_in_a_file_of_its_own_is_not_overlooked() {
+    let (repo, home, origin) = pushed_feature();
+    let fork = home.path().join("fork.git");
+    repo.git([
+        "clone",
+        "--quiet",
+        "--bare",
+        origin.to_str().unwrap(),
+        fork.to_str().unwrap(),
+    ]);
+    let remotes = repo.path().join(".git/remotes");
+    std::fs::create_dir_all(&remotes).unwrap();
+    std::fs::write(
+        remotes.join("fork"),
+        format!(
+            "URL: {}\nPull: +refs/heads/*:refs/remotes/origin/*\n",
+            fork.display()
+        ),
+    )
+    .unwrap();
+    repo.git(["config", "branch.feature.remote", "fork"]);
+    repo.git(["config", "remote.pushDefault", "origin"]);
+    repo.git(["config", "push.default", "upstream"]);
+    amend(&repo, "b, as reviewed\n");
+    let (runner, loc) = open(&repo).await;
+
+    assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
+}
+
+/// A URL that is not UTF-8 and one spelled with its escapes read the same, so the remote
+/// pointed from one to the other while the question was open took the force there.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_remote_pointed_at_a_path_spelled_like_its_escapes_refuses_the_force() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let (repo, home, origin) = pushed_feature();
+    let odd = home.path().join(std::ffi::OsStr::from_bytes(b"x\xff.git"));
+    let spelled = home.path().join("x\\xff.git");
+    for (to, from) in [(&odd, &origin), (&spelled, &origin)] {
+        let mut clone = repo.command(["clone", "--quiet", "--bare"]);
+        assert!(clone.arg(from).arg(to).status().unwrap().success());
+    }
+    let mut point = repo.command(["remote", "set-url", "origin"]);
+    assert!(point.arg(&odd).status().unwrap().success());
+    repo.git(["fetch", "--quiet", "origin"]);
+    let pushed = at(&odd, "refs/heads/feature");
+    amend(&repo, "b, as reviewed\n");
+    let plan = plan(&repo).await;
+    let mut point = repo.command(["remote", "set-url", "origin"]);
+    assert!(point.arg(&spelled).status().unwrap().success());
+
+    let refused = force(&repo, &plan).await.unwrap_err();
+
+    assert!(matches!(refused, CoralError::Refused { .. }), "{refused:?}");
+    assert_eq!(at(&spelled, "refs/heads/feature"), pushed);
 }

@@ -151,6 +151,7 @@ impl RepoLocation {
             (None, None) => match self.first_push_target(runner).await? {
                 Some((r, b))
                     if !self.maps_pushes(runner, &r).await?
+                        && self.follows_one(runner, &b).await?
                         && self.pushes_to(runner, &b).await?
                             == Some((r.clone(), tracking(&r, &b))) =>
                 {
@@ -174,6 +175,9 @@ impl RepoLocation {
         remote: &str,
         branch: &str,
     ) -> Result<bool, CoralError> {
+        if self.remotes_in_files() {
+            return Ok(false);
+        }
         let out = runner
             .output_allowing(
                 GitCommand::read("config", self.display_path()).args([
@@ -200,6 +204,36 @@ impl RepoLocation {
             }
         }
         Ok(files_it)
+    }
+
+    // A remote can also be a file of its own in `.git/remotes` or `.git/branches`, which git
+    // reads where the configuration gives it no URL and which no `config` lists: a fork defined
+    // there, filing into `origin/*`, went unseen. See git-fetch(1), REMOTES.
+    fn remotes_in_files(&self) -> bool {
+        ["remotes", "branches"].iter().any(|dir| {
+            std::fs::read_dir(self.common_dir.join(dir))
+                .is_ok_and(|mut entries| entries.next().is_some())
+        })
+    }
+
+    // git's own push of a branch following two upstreams refuses, "multiple upstream branches,
+    // refusing to push", while `@{push}` still names the first. See `setup_push_upstream` in
+    // git's builtin/push.c.
+    async fn follows_one(&self, runner: &GitRunner, branch: &str) -> Result<bool, CoralError> {
+        let out = runner
+            .output_allowing(
+                GitCommand::read("config", self.display_path())
+                    .args(["config", "-z", "--get-all"])
+                    .arg(format!("branch.{branch}.merge")),
+                &[1],
+            )
+            .await?;
+        Ok(out
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|v| !v.is_empty())
+            .count()
+            <= 1)
     }
 
     async fn maps_pushes(&self, runner: &GitRunner, remote: &str) -> Result<bool, CoralError> {
@@ -308,10 +342,10 @@ impl RepoLocation {
         branch: &str,
     ) -> Result<Option<Vec<String>>, CoralError> {
         let Some(found) = self
-            .remotes(runner)
+            .listed_remotes(runner)
             .await?
             .into_iter()
-            .find(|r| r.name == remote && r.pushes_where_it_fetches)
+            .find(|r| r.remote.name == remote && r.remote.pushes_where_it_fetches)
         else {
             return Ok(None);
         };
@@ -319,8 +353,9 @@ impl RepoLocation {
             return Ok(None);
         }
         Ok(Some(
-            std::iter::once(found.fetch_url)
-                .chain(found.push_urls)
+            std::iter::once(&found.fetch)
+                .chain(&found.pushes)
+                .map(|url| exact(url))
                 .collect(),
         ))
     }
@@ -634,4 +669,14 @@ fn fetched_from(spec: &str, local: &str) -> Option<String> {
 
 fn tracking(remote: &str, branch: &str) -> String {
     format!("refs/remotes/{remote}/{branch}")
+}
+
+// A URL as the lease keeps it, one spelling for each: as it is when that is plain text, and
+// escaped whole otherwise, backslashes too. As shown, a URL that is not UTF-8 read the same as
+// one spelled with its escapes, and pointed from one to the other the force went there.
+fn exact(url: &[u8]) -> String {
+    match std::str::from_utf8(url) {
+        Ok(text) if !text.contains('\\') => text.to_owned(),
+        _ => url.escape_ascii().to_string(),
+    }
 }
