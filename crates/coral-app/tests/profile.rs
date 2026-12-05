@@ -653,3 +653,89 @@ async fn a_profile_whose_signing_would_be_refused_writes_none_of_it() {
     assert!(refused.to_string().contains("sign.inc"), "{refused}");
     assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
 }
+
+/// A profile with an email and no name keeps the repository's own name. Unset, git dropped the
+/// emptied `[user]`, the email went to a new one after an include, and the signing key, now
+/// landing after the include too, was refused with the identity and ssh already written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_with_an_email_alone_keeps_the_repositorys_name() {
+    let repo = coral_core::testutil::TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first");
+    let dir = tempfile::tempdir().unwrap();
+    let release = dir.path().join("release.inc");
+    std::fs::write(&release, "[user]\n\tsigningkey = RELEASEKEY\n").unwrap();
+    repo.git(["config", "--unset-all", "user.email"]);
+    repo.git(["config", "user.name", "Bob"]);
+    repo.git([
+        "config",
+        "includeIf.onbranch:release/**.path",
+        release.to_str().unwrap(),
+    ]);
+    let runner = coral_core::process::GitRunner::discover().await.unwrap();
+    let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+        .await
+        .unwrap();
+    let settings = coral_app_lib::profile::ProfileSettings {
+        user: Identity {
+            name: None,
+            email: Some("alice@example.invalid".to_owned()),
+        },
+        signing: coral_core::signing::SigningOverrides {
+            key: Some("ALICEKEY".to_owned()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    coral_app_lib::profile::apply_here(&runner, &loc, &settings)
+        .await
+        .unwrap();
+
+    let own = |key: &str| repo.git(["config", "--local", "--no-includes", "--get", key]);
+    assert_eq!(own("user.name"), "Bob");
+    assert_eq!(own("user.email"), "alice@example.invalid");
+    assert_eq!(own("user.signingkey"), "ALICEKEY");
+}
+
+/// The identity is checked with the rest: an email written after an include that sets one
+/// would take its place, and it went in unchecked ahead of the ssh and signing settings.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_whose_identity_would_be_refused_writes_none_of_it() {
+    use coral_core::ssh::{SignsIn, SshOverrides};
+    let repo = coral_core::testutil::TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first");
+    repo.git(["config", "--remove-section", "user"]);
+    let dir = tempfile::tempdir().unwrap();
+    let included = dir.path().join("id.inc");
+    std::fs::write(&included, "[user]\n\temail = work@example.invalid\n").unwrap();
+    repo.git(["config", "include.path", included.to_str().unwrap()]);
+    let config = repo.path().join(".git/config");
+    let before = std::fs::read_to_string(&config).unwrap();
+    let runner = coral_core::process::GitRunner::discover().await.unwrap();
+    let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+        .await
+        .unwrap();
+    let settings = coral_app_lib::profile::ProfileSettings {
+        user: Identity {
+            name: Some("Alice".to_owned()),
+            email: Some("alice@example.invalid".to_owned()),
+        },
+        ssh: SshOverrides {
+            signs_in: SignsIn::Key {
+                path: "/keys/alice".to_owned(),
+            },
+            public_key: None,
+            credential_helper: None,
+        },
+        ..Default::default()
+    };
+
+    let refused = coral_app_lib::profile::apply_here(&runner, &loc, &settings)
+        .await
+        .unwrap_err();
+
+    assert!(refused.to_string().contains("id.inc"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+}

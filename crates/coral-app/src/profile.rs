@@ -541,7 +541,9 @@ pub async fn apply_here(
     } else {
         Some(ssh_from_profile(runner, loc, &settings.ssh).await?)
     };
+    let user = identity_from_profile(runner, loc, &settings.user).await?;
     let format = signing_format(runner, loc, settings).await;
+    // The identity is written first and refused, if it is, before anything is written.
     if let Some(ssh) = &ssh {
         loc.ssh_local_writable(runner, ssh).await?;
     }
@@ -549,8 +551,8 @@ pub async fn apply_here(
         loc.signing_local_writable(runner, &settings.signing, format)
             .await?;
     }
-    if !settings.user.is_empty() {
-        loc.set_identity_local(runner, &settings.user).await?;
+    if let Some(user) = &user {
+        loc.set_identity_local(runner, user).await?;
     }
     if let Some(ssh) = &ssh {
         loc.set_ssh_local(runner, ssh).await?;
@@ -560,6 +562,26 @@ pub async fn apply_here(
             .await?;
     }
     Ok(())
+}
+
+// The identity a profile puts on a repository, `None` when it sets none: a half it leaves unset
+// is the repository's own, where an email alone unset the name.
+async fn identity_from_profile(
+    runner: &coral_core::process::GitRunner,
+    loc: &coral_core::repo::RepoLocation,
+    profile: &Identity,
+) -> Result<Option<Identity>, coral_core::error::CoralError> {
+    if profile.is_empty() {
+        return Ok(None);
+    }
+    let own = loc
+        .identity_scopes(runner, coral_core::config::AppConfig::default())
+        .await?
+        .local;
+    Ok(Some(Identity {
+        name: profile.name.clone().or(own.name),
+        email: profile.email.clone().or(own.email),
+    }))
 }
 
 /// The ssh settings a profile puts on a repository: a profile that names no key leaves the

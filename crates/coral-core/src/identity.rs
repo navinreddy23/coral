@@ -61,7 +61,8 @@ impl RepoLocation {
     /// Sets the app-level default every repository inherits.
     ///
     /// # Errors
-    /// Propagates git failures.
+    /// [`CoralError::Refused`] for a change the level's includes would undo or lose, as the
+    /// other settings are; otherwise git failures.
     pub async fn set_identity_global(
         &self,
         runner: &GitRunner,
@@ -75,7 +76,7 @@ impl RepoLocation {
     /// blanking it, so the level above answers again.
     ///
     /// # Errors
-    /// Propagates git failures.
+    /// As [`Self::set_identity_global`].
     pub async fn set_identity_local(
         &self,
         runner: &GitRunner,
@@ -101,10 +102,7 @@ impl RepoLocation {
         at: Scope<'_>,
         who: &Identity,
     ) -> Result<(), CoralError> {
-        self.config_put(runner, at, "user.name", value(who.name.as_deref()))
-            .await?;
-        self.config_put(runner, at, "user.email", value(who.email.as_deref()))
-            .await
+        self.config_save(runner, at, &entries(who)).await
     }
 }
 
@@ -112,6 +110,13 @@ impl RepoLocation {
 /// and git treats it as no identity at all.
 fn none_if_empty(read: Option<String>) -> Option<String> {
     read.filter(|v| !v.trim().is_empty())
+}
+
+fn entries(who: &Identity) -> [(&str, Option<&str>); 2] {
+    [
+        ("user.name", value(who.name.as_deref())),
+        ("user.email", value(who.email.as_deref())),
+    ]
 }
 
 fn value(field: Option<&str>) -> Option<&str> {
