@@ -448,6 +448,8 @@ helper changed there replaces the entry the form showed, not one a terminal adde
 since. Following the app level again drops the program of every format the repository sets,
 not only the one in effect: another's left behind came back with the next change of format.
 One a file the repository includes sets is that file's, and stays.
+`coral signing-set` changes only what it names; the rest, written as unset, stopped commits
+being signed.
 
 A pin is a key only word for word. `ssh -i <key>`, with or without `IdentitiesOnly`, lets
 `~/.ssh/config` offer another key first, and a path the shell reads more into (`$HOME`, a
