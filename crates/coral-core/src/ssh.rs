@@ -762,8 +762,14 @@ impl RepoLocation {
         };
         let public_key = edited(|f| shown(f.public_key))
             && shown(public_now.as_deref()) != shown(form.public_key);
-        let helper =
-            edited(|f| shown(f.helper)) && shown(helper_now.as_deref()) != shown(form.helper);
+        // A repository told to follow the app level drops every helper it lists: an empty one
+        // left ahead of the rest still turns the app level's away. See gitcredentials(7).
+        let drops_all = matches!(at, Scope::Repository)
+            && read.is_none()
+            && form.helper.is_none()
+            && helper_now.is_some();
+        let helper = drops_all
+            || edited(|f| shown(f.helper)) && shown(helper_now.as_deref()) != shown(form.helper);
         let changing: Vec<(&str, bool)> = [
             (
                 "core.sshCommand",
@@ -780,7 +786,7 @@ impl RepoLocation {
         Ok(SshChanges {
             command: command.map(NewCommand),
             public_key,
-            helper: helper.then_some(OldHelper(helper_now)),
+            helper: helper.then_some(OldHelper(helper_now.filter(|_| !drops_all))),
         })
     }
 

@@ -422,6 +422,32 @@ fn a_repository_overrides_the_app_level_and_can_be_cleared_back_to_it() {
     });
 }
 
+/// Following every repository's settings again drops each helper the repository lists: only
+/// the last went, and the empty one left ahead of it still turned the app level's helper away.
+#[test]
+fn following_the_app_level_again_drops_every_helper_the_repository_lists() {
+    let repo = fixture();
+    repo.git(["config", "--local", "credential.helper", ""]);
+    repo.git(["config", "--local", "--add", "credential.helper", "store"]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.set_ssh_local(&runner, &SshOverrides::default())
+            .await
+            .unwrap();
+    });
+
+    let left = repo
+        .command(["config", "--local", "--get-all", "credential.helper"])
+        .output()
+        .unwrap();
+    assert!(
+        !left.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&left.stdout)
+    );
+}
+
 #[test]
 fn using_the_agent_says_nothing_rather_than_saying_something_empty() {
     // An empty `core.sshCommand` still shadows whatever the user configured by hand, so the
