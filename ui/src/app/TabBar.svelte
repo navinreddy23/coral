@@ -5,6 +5,7 @@
   import Menu, { type MenuItem } from './Menu.svelte';
   import TabMark, { TAB_ICONS } from './TabMark.svelte';
   import { laneColour } from './lane';
+  import { menuOpen } from './menus';
   import { TabsState, type GroupColour, type Tab, type TabGroup, type TabIcon } from '../state/tabs.svelte';
 
   const { tabs, onOpen, onCloseNew, newTab, onAsk, onPick }: {
@@ -241,6 +242,11 @@
    */
   let picking = $state<Tab | null>(null);
   let pickAt = $state({ left: 0, top: 0 });
+
+  // A question puts these away as it does a menu: drawn above it, they took its first click,
+  // and Escape in either answered it unseen.
+  $effect(() => (searching ? menuOpen(() => (searching = false)) : undefined));
+  $effect(() => (picking === null ? undefined : menuOpen(() => (picking = null))));
 
   function pickIcon(tab: Tab, icon: TabIcon | null) {
     picking = null;

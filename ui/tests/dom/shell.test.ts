@@ -5244,6 +5244,42 @@ describe('a refused push among everything else going on', () => {
     expect(dialog.contains(document.activeElement), 'the focus is in the question').toBe(true);
   });
 
+  // Both are drawn above a question: the search took its first click, and Escape in either
+  // answered the question with Cancel while it stayed hidden beneath them.
+  const popups = {
+    search: async (container: HTMLElement) =>
+      fireEvent.click(container.querySelector('button.find') as HTMLElement),
+    picker: async (container: HTMLElement) => {
+      await fireEvent.contextMenu(container.querySelector('.tab') as HTMLElement);
+      const item = await waitFor(() => {
+        const found = [...container.querySelectorAll('.menu .label')].find(
+          (e) => e.textContent?.trim() === 'Change icon…',
+        );
+        if (!found) throw new Error('no item');
+        return found.closest('button') as HTMLButtonElement;
+      });
+      await fireEvent.click(item);
+    },
+  };
+  for (const [which, open] of Object.entries(popups)) {
+    it(`puts the tab ${which} away for the question, leaving it the focus`, async () => {
+      const { container } = await shell({
+        ...onFeature(),
+        force_plan: { lease, replaces: { kind: 'unproven' } },
+        unpushed_merges: false,
+        repo_action: slowRefusal,
+      });
+      await fireEvent.click(toolbarPush(container));
+      await open(container);
+      await waitFor(() => expect(container.querySelector('.finder, .picker')).not.toBeNull());
+      const dialog = await question(container);
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(container.querySelector('.finder, .picker'), `the ${which} drawn over the question`).toBeNull();
+      expect(dialog.contains(document.activeElement), 'the focus is in the question').toBe(true);
+    });
+  }
+
   it('keeps the tag notice when its replacement is turned away with another tab in front', async () => {
     // The replacement, refused once the other tab was in front, read as done, and took down
     // the notice that the remote kept its own v1.
