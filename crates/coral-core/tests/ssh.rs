@@ -483,6 +483,97 @@ fn following_the_app_level_leaves_a_helper_only_an_include_lists() {
     assert_eq!(repo.git(["config", "--get", "credential.helper"]), "store");
 }
 
+/// A public key or command only a file the repository includes sets is that file's: following
+/// the app level asked to clear it too, and the include rule refused the whole save, the
+/// repository's own pinned key and helper left in place.
+#[test]
+fn following_the_app_level_leaves_a_key_or_command_only_an_include_sets() {
+    for (key, value, own_key, own_value) in [
+        (
+            "coral.sshPublicKey",
+            "/k/team.pub",
+            "core.sshCommand",
+            command_for("/k/pin"),
+        ),
+        (
+            "core.sshCommand",
+            "ssh -F team",
+            "credential.helper",
+            "cache".to_owned(),
+        ),
+    ] {
+        let repo = fixture();
+        std::fs::write(
+            repo.path().join(".git/team.inc"),
+            format!(
+                "[{}]\n\t{} = {value}\n",
+                key.split('.').next().unwrap(),
+                key.split('.').nth(1).unwrap()
+            ),
+        )
+        .unwrap();
+        repo.git(["config", "--local", "include.path", "team.inc"]);
+        repo.git(["config", "--local", own_key, &own_value]);
+
+        run(async {
+            let (runner, loc) = located(&repo).await;
+            loc.set_ssh_local(&runner, &SshOverrides::default())
+                .await
+                .unwrap();
+        });
+
+        let own = repo
+            .command(["config", "--local", "--no-includes", "--get", own_key])
+            .output()
+            .unwrap();
+        assert!(!own.status.success(), "{own_key} goes");
+        assert_eq!(repo.git(["config", "--get", key]), value, "{key} stays");
+    }
+}
+
+/// Every helper is asked in turn, so one an include after the repository's own lists is still
+/// asked once they go: dropping them was refused as though the include's were the only one.
+#[test]
+fn following_the_app_level_drops_its_helpers_ahead_of_an_include_that_lists_one() {
+    let repo = fixture();
+    std::fs::write(
+        repo.path().join(".git/team.inc"),
+        "[credential]\n\thelper = team-helper\n",
+    )
+    .unwrap();
+    repo.git(["config", "--local", "credential.helper", "cache"]);
+    repo.git(["config", "--local", "include.path", "team.inc"]);
+    let pinned = command_for("/k/pin");
+    repo.git(["config", "--local", "core.sshCommand", &pinned]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.set_ssh_local(&runner, &SshOverrides::default())
+            .await
+            .unwrap();
+    });
+
+    assert_eq!(
+        helpers_in(&repo.path().join(".git/config")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        repo.git(["config", "--get-all", "credential.helper"]),
+        "team-helper"
+    );
+    let own = repo
+        .command([
+            "config",
+            "--local",
+            "--no-includes",
+            "--get",
+            "core.sshCommand",
+        ])
+        .output()
+        .unwrap();
+    assert!(!own.status.success(), "the pinned key goes");
+}
+
 #[test]
 fn using_the_agent_says_nothing_rather_than_saying_something_empty() {
     // An empty `core.sshCommand` still shadows whatever the user configured by hand, so the
@@ -1630,6 +1721,31 @@ fn a_helper_changed_in_the_form_replaces_the_one_it_read_not_one_added_since() {
     );
 }
 
+/// A form that showed no helper replaces none: one a terminal added since it was read is the
+/// newer word, and the helper typed into the form went in its place.
+#[test]
+fn a_helper_typed_where_the_form_showed_none_keeps_one_added_since() {
+    let repo = fixture();
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = loc
+            .ssh_scopes(&runner, AppConfig::default())
+            .await
+            .unwrap()
+            .local;
+        repo.git(["config", "--local", "credential.helper", "cache"]);
+        let edited = SshOverrides {
+            credential_helper: Some("store".to_owned()),
+            ..read.clone()
+        };
+        loc.edit_ssh_local(&runner, &read, &edited).await.unwrap();
+    });
+    assert_eq!(
+        helpers_in(&repo.path().join(".git/config")),
+        ["cache", "store"]
+    );
+}
+
 /// Emptied in the repository's form, the helper follows the app level: every entry goes, the
 /// empty one ahead of the rest too, which still turned the app level's helper away.
 #[test]
@@ -2184,6 +2300,30 @@ fn a_key_picked_over_a_command_in_the_working_tree_s_own_file_says_where_it_is()
 
     assert!(refused.to_string().contains("config.worktree"), "{refused}");
     assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+}
+
+/// Following the app level clears what the repository's own files set, and the working tree's
+/// `config.worktree` is one of them: skipped as a file's it did not own, the save said it was
+/// done and the command or helper there went on being used.
+#[test]
+fn following_the_app_level_says_where_the_working_tree_s_own_settings_are() {
+    for (key, value) in [("core.sshCommand", BY_HAND), ("credential.helper", "store")] {
+        let repo = fixture();
+        repo.git(["config", "extensions.worktreeConfig", "true"]);
+        repo.git(["config", "--worktree", key, value]);
+
+        let refused = run(async {
+            let (runner, loc) = located(&repo).await;
+            loc.set_ssh_local(&runner, &SshOverrides::default()).await
+        })
+        .unwrap_err();
+
+        assert!(
+            refused.to_string().contains("config.worktree"),
+            "{key}: {refused}"
+        );
+        assert_eq!(repo.git(["config", "--get", key]), value);
+    }
 }
 
 /// An empty entry is git's reset of the helpers read ahead of it, and the form shows it as no

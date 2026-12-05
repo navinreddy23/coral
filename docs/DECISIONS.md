@@ -445,11 +445,15 @@ whatever was read, every credential helper the repository lists with it, an empt
 the rest still turning the app level's away; so does applying a profile, which writes what it
 sets. The helper field emptied in the repository's form drops the list the same way, and a
 helper changed there replaces the entry the form showed, not one a terminal added after it
-since. Following the app level again drops the program of every format the repository sets,
+since; one typed where the form showed none goes after any added since, where it took that
+one's place. Following the app level again drops the program of every format the repository sets,
 not only the one in effect: another's left behind came back with the next change of format.
-One a file the repository includes sets is that file's, and stays, as does any setting or helper
-only an included file sets: asked to clear it too, following the app level was refused whole,
-the repository's own key and command left in place.
+One a file the repository includes sets is that file's, and stays, as does any setting, key
+file, command or helper only an included file sets: asked to clear it too, following the app
+level was refused whole, the repository's own key and command left in place. The repository's
+own helpers go even where an include after them lists one of its own, which stays. One the
+working tree's own `config.worktree` sets is refused, naming that file: left there, it went on
+being used under a save that said it was done.
 `coral signing-set` changes only what it names; the rest, written as unset, stopped commits
 being signed.
 

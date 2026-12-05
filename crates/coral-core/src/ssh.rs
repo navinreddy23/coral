@@ -756,30 +756,12 @@ impl RepoLocation {
             _ => self.command_to_write(runner, at, &form.signs_in).await?,
         };
         let public_now = self.config_get(runner, at, "coral.sshPublicKey").await?;
-        let helper_now = self.config_get(runner, at, "credential.helper").await?;
-        let edited = |field: fn(&Fields<'_>) -> Option<String>| {
-            read.is_none_or(|read| field(read) != field(form))
-        };
-        let public_key = edited(|f| shown(f.public_key))
-            && shown(public_now.as_deref()) != shown(form.public_key);
-        // A repository told to follow the app level drops every helper it lists, whether by
-        // Inherit or by its field emptied: an empty one left ahead of the rest still turns the
-        // app level's away. See gitcredentials(7). Only those its own file lists: one a file it
-        // includes lists is that file's, and asking to clear it refused the whole save.
-        let follows = matches!(at, Scope::Repository) && form.helper.is_none();
-        let drops_all = follows
-            && edited(|f| shown(f.helper))
-            && self.config_sets(runner, at, "credential.helper").await?;
-        let helper = drops_all
-            || !follows
-                && edited(|f| shown(f.helper))
-                && shown(helper_now.as_deref()) != shown(form.helper);
-        // The entry changed is the one the form showed: one a terminal added after it since is
-        // the newer word, and the change went in its place while the one replaced stayed.
-        let was = read
-            .and_then(|read| read.helper)
-            .map(str::to_owned)
-            .or(helper_now);
+        let public_key = read.is_none_or(|read| shown(read.public_key) != shown(form.public_key))
+            && shown(public_now.as_deref()) != shown(form.public_key)
+            && (shown(form.public_key).is_some()
+                || self.clearable(runner, at, "coral.sshPublicKey").await?);
+        let helper = self.helper_change(runner, at, form, read).await?;
+        let drops_all = matches!(helper, Some(OldHelper(None))) && form.helper.is_none();
         let changing: Vec<(&str, bool)> = [
             (
                 "core.sshCommand",
@@ -788,7 +770,7 @@ impl RepoLocation {
             ),
             ("coral.sshPublicKey", public_key, form.public_key.is_none()),
             // Cleared only when the whole list goes: one entry swapped for none leaves the rest.
-            ("credential.helper", helper, drops_all),
+            ("credential.helper", helper.is_some(), drops_all),
         ]
         .into_iter()
         .filter_map(|(key, changes, clears)| changes.then_some((key, clears)))
@@ -797,8 +779,54 @@ impl RepoLocation {
         Ok(SshChanges {
             command: command.map(NewCommand),
             public_key,
-            helper: helper.then_some(OldHelper(was.filter(|_| !drops_all))),
+            helper,
         })
+    }
+
+    // The entry of `credential.helper` a save changes, `OldHelper(None)` for the whole list
+    // when the form's helper is gone too, or nothing when the helper stays as it is.
+    async fn helper_change(
+        &self,
+        runner: &GitRunner,
+        at: Scope<'_>,
+        form: &Fields<'_>,
+        read: Option<&Fields<'_>>,
+    ) -> Result<Option<OldHelper>, CoralError> {
+        if read.is_some_and(|read| shown(read.helper) == shown(form.helper)) {
+            return Ok(None);
+        }
+        // A repository told to follow the app level drops every helper it lists, whether by
+        // Inherit or by its field emptied: an empty one left ahead of the rest still turns the
+        // app level's away. See gitcredentials(7). Only those its own file lists: one a file it
+        // includes lists is that file's, and asking to clear it refused the whole save.
+        if matches!(at, Scope::Repository) && form.helper.is_none() {
+            let own = self.config_sets(runner, at, "credential.helper").await?;
+            return Ok(own.then_some(OldHelper(None)));
+        }
+        let now = self.config_get(runner, at, "credential.helper").await?;
+        if shown(now.as_deref()) == shown(form.helper) {
+            return Ok(None);
+        }
+        // The entry changed is the one the form showed: one a terminal added after it since is
+        // the newer word, and the change went in its place while the one replaced stayed. A
+        // form that showed none replaces none, and the helper goes after the list.
+        let was = match read {
+            Some(read) => read.helper.map(str::to_owned),
+            None => now,
+        };
+        Ok(Some(OldHelper(was)))
+    }
+
+    // Whether a clear at `at` reaches `key`: at the repository, only what its own files set.
+    // One only a file it includes sets is that file's, and stays; asking to clear it refused
+    // the whole save, the repository's own pinned key left in place.
+    async fn clearable(
+        &self,
+        runner: &GitRunner,
+        at: Scope<'_>,
+        key: &str,
+    ) -> Result<bool, CoralError> {
+        Ok(!matches!(at, Scope::Repository) || self.config_sets(runner, at, key).await?)
     }
 
     // The `core.sshCommand` that says `choice`, `None` to unset it, unless the one there says it
@@ -823,6 +851,17 @@ impl RepoLocation {
             SignsIn::Key { path } if path.trim().is_empty() => None,
             SignsIn::Key { path } => Some(command_for(path)),
         };
+        // The working tree's own `config.worktree` is read over the file a save writes, and a
+        // save that left it said it was done while its command went on being used: changed, it
+        // is refused and says where the command is.
+        if matches!(at, Scope::Repository)
+            && self.config_worktree_sets(runner, "core.sshCommand").await?
+        {
+            return Ok(Some(command));
+        }
+        if command.is_none() && !self.clearable(runner, at, "core.sshCommand").await? {
+            return Ok(None);
+        }
         let now = self.config_get(runner, at, "core.sshCommand").await?;
         let says = match (at, signs_in(now.as_deref())) {
             (Scope::App(_), SignsIn::Agent) => SignsIn::Inherit,
@@ -954,7 +993,8 @@ struct SshChanges {
 // The `core.sshCommand` a save writes; `None` unsets it.
 struct NewCommand(Option<String>);
 
-// The `credential.helper` entry a new one goes in place of, when there is one.
+// The `credential.helper` entry a new one goes in place of; `None` is the end of the list, or
+// the whole of it for a save that drops the helper.
 struct OldHelper(Option<String>);
 
 // One level's settings, in the shape both levels' forms come down to.

@@ -254,7 +254,7 @@ async fn shadowed(
 ) -> Result<Option<String>, CoralError> {
     let entries = own_entries(runner, dir, scope).await?;
     let name = listed_as(key);
-    let lands = if key == "credential.helper" {
+    let lands = if asked_in_turn(key) {
         // Every helper is asked in turn, so an included one is hidden only by an empty entry
         // after it, git's reset of the list, and brought back only when that goes, as it does
         // with the whole list. See gitcredentials(7), "Custom helpers".
@@ -370,6 +370,12 @@ fn listed_as(key: &str) -> String {
     }
 }
 
+// A key git reads as a list, asking every entry in turn, rather than taking its last value.
+// See gitcredentials(7), "Custom helpers".
+fn asked_in_turn(key: &str) -> bool {
+    key == "credential.helper"
+}
+
 // `include.path`, or `includeIf.<condition>.path`. See git-config(1), "Includes".
 fn includes(key: &str) -> bool {
     key == "include.path"
@@ -403,19 +409,33 @@ impl RepoLocation {
         get_in(runner, self.display_path(), scope, key).await
     }
 
-    /// Whether the level's own file sets `key` under that name, not only a file it includes.
+    /// Whether the level's own files set `key` under that name, not only a file one includes:
+    /// for a repository, the working tree's own `config.worktree` too.
     pub(crate) async fn config_sets(
         &self,
         runner: &GitRunner,
         scope: Scope<'_>,
         key: &str,
     ) -> Result<bool, CoralError> {
+        if matches!(scope, Scope::Repository) && self.config_worktree_sets(runner, key).await? {
+            return Ok(true);
+        }
         let cmd = reader(self.display_path(), scope, false).args(["--get", key]);
         match runner.output(cmd).await {
             Ok(_) => Ok(true),
             Err(CoralError::GitExit { code: 1 | 128, .. }) => Ok(false),
             Err(e) => Err(e),
         }
+    }
+
+    /// Whether git reads `key` here from the working tree's own `config.worktree`, over the
+    /// repository's file a save writes.
+    pub(crate) async fn config_worktree_sets(
+        &self,
+        runner: &GitRunner,
+        key: &str,
+    ) -> Result<bool, CoralError> {
+        worktree_s_own(runner, self.display_path(), key).await
     }
 
     /// The last key at a level matching `pattern`, with its value: of two names git reads as
@@ -531,7 +551,10 @@ impl RepoLocation {
                      over this repository's; change it there"
                 )));
             }
-            if let Some(read) = origin_in(runner, dir, scope, key, true).await?
+            // A list's own entries go and an included file's stay, still asked: the last entry
+            // git read being the include's says nothing about the ones cleared.
+            if !(clears && asked_in_turn(key))
+                && let Some(read) = origin_in(runner, dir, scope, key, true).await?
                 && origin_in(runner, dir, scope, key, false).await?.as_deref()
                     != Some(read.as_str())
             {
@@ -567,11 +590,17 @@ impl RepoLocation {
         was: Option<&str>,
         value: Option<&str>,
     ) -> Result<(), CoralError> {
+        let base = self.writer(scope);
         let Some(was) = was else {
-            return self.config_put(runner, scope, key, value).await;
+            return match value {
+                Some(value) => runner
+                    .output(base.args(["--add", key, value]))
+                    .await
+                    .map(|_| ()),
+                None => self.config_put(runner, scope, key, None).await,
+            };
         };
         // `--fixed-value` takes `was` as written, where git otherwise reads it as a pattern.
-        let base = self.writer(scope);
         let cmd = match value {
             // Replaced, the reset went, and what it turned away was asked again ahead of the
             // new value. See gitcredentials(7), "Custom helpers".
