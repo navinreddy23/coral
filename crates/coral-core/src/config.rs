@@ -169,6 +169,23 @@ async fn own_entries(
     scope: Scope<'_>,
 ) -> Result<Vec<Entry>, CoralError> {
     let cmd = reader(dir, scope, false).args(["--list", "--show-origin", "-z"]);
+    listed(runner, dir, cmd).await
+}
+
+// The entries of one file alone, includes as entries.
+async fn file_entries(
+    runner: &GitRunner,
+    dir: &Path,
+    file: &Path,
+) -> Result<Vec<Entry>, CoralError> {
+    let cmd = GitCommand::read("config", dir)
+        .args(["config", "--no-includes", "--file"])
+        .arg(file)
+        .args(["--list", "--show-origin", "-z"]);
+    listed(runner, dir, cmd).await
+}
+
+async fn listed(runner: &GitRunner, dir: &Path, cmd: GitCommand) -> Result<Vec<Entry>, CoralError> {
     let out = match runner.output(cmd).await {
         Ok(out) => out.stdout,
         Err(CoralError::GitExit { code: 1 | 128, .. }) => return Ok(Vec::new()),
@@ -207,28 +224,72 @@ async fn shadowed(
     }
     let entries = own_entries(runner, dir, scope).await?;
     let name = listed_as(key);
-    let section = name.rsplit_once('.').map_or("", |(section, _)| section);
     let lands = match entries.iter().rposition(|e| e.key == name) {
         // Cleared, the value it was ahead of is git's again.
         Some(own) if clears => own,
         // Replaced where it stands, ahead of or after whatever it was ahead of or after.
         Some(_) => return Ok(None),
         None if clears => return Ok(None),
-        // git adds a key to the last of its sections, or a new one at the end. A section
-        // with nothing in it is not listed, so one ahead of an include reads as the end.
-        None => entries
-            .iter()
-            .rposition(|e| e.key.rsplit_once('.').is_some_and(|(s, _)| s == section))
-            .map_or(entries.len(), |last| last + 1),
+        None => landing(runner, dir, &entries, key).await?,
     };
     for entry in entries[..lands].iter().filter(|e| includes(&e.key)) {
-        let file = included(entry);
-        let cmd = GitCommand::read("config", dir)
-            .args(["config", "--includes", "--file"])
-            .arg(&file)
-            .args(["--get-all", key]);
-        if runner.output(cmd).await.is_ok() {
+        if let Some(file) = setting(runner, dir, included(entry), &name).await? {
             return Ok(Some(file.display().to_string()));
+        }
+    }
+    Ok(None)
+}
+
+// Where git adds `key`, new to the level: to the last section of its name, or a new one at the
+// end. A section with only a comment in it lists nothing, so the place is read off a copy git
+// has added it to.
+async fn landing(
+    runner: &GitRunner,
+    dir: &Path,
+    entries: &[Entry],
+    key: &str,
+) -> Result<usize, CoralError> {
+    let Some(own) = entries.first().map(|e| &e.origin) else {
+        return Ok(0);
+    };
+    let scratch = tempfile::tempdir()?;
+    let copy = scratch.path().join("config");
+    tokio::fs::copy(own, &copy).await?;
+    let add = GitCommand::read("config", dir)
+        .args(["config", "--file"])
+        .arg(&copy)
+        .args(["--replace-all", key, "-"]);
+    runner.output(add).await?;
+    let name = listed_as(key);
+    Ok(file_entries(runner, dir, &copy)
+        .await?
+        .iter()
+        .position(|e| e.key == name)
+        .unwrap_or(entries.len()))
+}
+
+// The file under `file` that sets `name`, through every include git follows from it, whatever
+// its condition: a condition is about where git runs, and the level it is in is read in more
+// places than the one open. git follows ten deep. See git-config(1), "Includes".
+async fn setting(
+    runner: &GitRunner,
+    dir: &Path,
+    file: std::path::PathBuf,
+    name: &str,
+) -> Result<Option<std::path::PathBuf>, CoralError> {
+    let mut pending = vec![(file, 0)];
+    let mut seen = std::collections::HashSet::new();
+    while let Some((file, depth)) = pending.pop() {
+        if !seen.insert(file.clone()) {
+            continue;
+        }
+        let entries = file_entries(runner, dir, &file).await?;
+        if entries.iter().any(|e| e.key == name) {
+            return Ok(Some(file));
+        }
+        if depth < 10 {
+            let deeper = entries.iter().filter(|e| includes(&e.key));
+            pending.extend(deeper.map(|e| (included(e), depth + 1)));
         }
     }
     Ok(None)

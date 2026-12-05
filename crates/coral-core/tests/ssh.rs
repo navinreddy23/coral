@@ -1863,6 +1863,58 @@ fn a_key_for_every_repository_written_ahead_of_a_conditional_include_goes_ahead(
     assert_eq!(own.trim(), command_for("/keys/personal"));
 }
 
+/// git adds a key to the last section of its name, and a `[core]` after the include holding
+/// only a comment is that section: listing nothing, the key read as landing in the one ahead.
+#[test]
+fn a_key_git_would_write_into_an_empty_section_after_a_conditional_include_is_refused() {
+    let repo = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let app = work_included(&repo, dir.path(), "[core]\n\teditor = vi\n");
+    let mut text = std::fs::read_to_string(&app).unwrap();
+    text.push_str("[core]\n\t# pager = less\n");
+    std::fs::write(&app, &text).unwrap();
+
+    let refused = personal_for_everyone(&repo, &app).unwrap_err();
+
+    assert!(refused.to_string().contains("work.inc"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&app).unwrap(), text);
+}
+
+/// A conditional include inside an included file is every repository's too: weighed against
+/// the repository open, one for another repository read as setting nothing, and the key was
+/// written after it.
+#[test]
+fn a_key_that_would_override_a_conditional_include_nested_in_another_is_refused() {
+    let repo = fixture();
+    let work = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("work.inc"),
+        format!("[core]\n\tsshCommand = {}\n", command_for("/keys/work")),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("shared.inc"),
+        format!(
+            "[includeIf \"gitdir:{}/\"]\n\tpath = work.inc\n",
+            work.path().display()
+        ),
+    )
+    .unwrap();
+    let app = dir.path().join("app.gitconfig");
+    let text = "[user]\n\tname = Alice\n[include]\n\tpath = shared.inc\n";
+    std::fs::write(&app, text).unwrap();
+
+    let refused = personal_for_everyone(&repo, &app).unwrap_err();
+
+    assert!(refused.to_string().contains("work.inc"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&app).unwrap(), text);
+    assert_eq!(
+        effective_with(&work, &app, "core.sshCommand"),
+        Some(command_for("/keys/work"))
+    );
+}
+
 /// An include ahead of the level's own command: cleared, the included one is what every
 /// repository runs, where the agent was asked for.
 #[test]
