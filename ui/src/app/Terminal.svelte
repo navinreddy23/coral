@@ -235,6 +235,9 @@
     }
     stop?.();
     stop = listening;
+    // A shell that exits at once sends its end as soon as it is listened to, which can be
+    // before the listening is answered: it has said so already, and takes no keys.
+    if (ended) return;
     typing?.dispose();
     typing = term.onData((data) => void terminalWrite(opened.id, data));
     takeKeys();

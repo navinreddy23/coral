@@ -919,4 +919,29 @@ describe('restart after the old shell has written', () => {
 
     expect(invoke.mock.calls.filter(([cmd]) => cmd === 'terminal_write')).toEqual([]);
   });
+
+  it('sends nothing typed to a shell that ended before the listening was answered', async () => {
+    // A shell that exits at once, a startup file ending in `exit`, sends its end the moment
+    // the window listens, before that is answered: the keys were taken for it after its end.
+    const { container } = await shell(async (cmd, args) => {
+      if (cmd === 'terminal_open') return { id: 11, shell: '/bin/false' };
+      if (cmd === 'terminal_listening' && args['id'] === 11) {
+        listeners.get('terminal://11/closed')?.({ payload: null });
+        return null;
+      }
+      return undefined;
+    });
+    await waitFor(() => {
+      if (!invoke.mock.calls.some(([cmd]) => cmd === 'terminal_listening')) throw new Error('not yet');
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    invoke.mockClear();
+
+    const keys = container.querySelector('.term textarea') as HTMLTextAreaElement;
+    await fireEvent.keyDown(keys, { key: 'x', code: 'KeyX', keyCode: 88 });
+    await fireEvent.keyPress(keys, { key: 'x', charCode: 120, keyCode: 120 });
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'terminal_write')).toEqual([]);
+  });
 });
