@@ -1465,3 +1465,181 @@ fn a_command_in_a_file_the_repository_includes_is_the_repositorys() {
         );
     });
 }
+
+fn helpers_in(file: &Path) -> Vec<String> {
+    let out = std::process::Command::new("git")
+        .args(["config", "--file"])
+        .arg(file)
+        .args(["--get-all", "credential.helper"])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `credential.helper` is a list git asks in turn, and an empty entry clears the ones above
+/// it, as Git Credential Manager writes it; a save of the key made it its last entry alone.
+#[test]
+fn a_save_of_the_app_level_keeps_every_credential_helper_it_lists() {
+    let repo = fixture();
+    let app = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        app.path(),
+        "[credential]\n\thelper =\n\thelper = /opt/gcm/git-credential-manager\n",
+    )
+    .unwrap();
+    let at = AppConfig(Some(app.path()));
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let scopes = loc.ssh_scopes(&runner, at).await.unwrap();
+        loc.set_ssh_global(
+            &runner,
+            at,
+            &SshConfig {
+                use_agent: false,
+                private_key: "/keys/work".to_owned(),
+                ..scopes.global
+            },
+        )
+        .await
+        .unwrap();
+    });
+    assert_eq!(
+        helpers_in(app.path()),
+        ["", "/opt/gcm/git-credential-manager"]
+    );
+}
+
+#[test]
+fn a_save_of_the_repository_keeps_every_credential_helper_it_lists() {
+    let repo = fixture();
+    repo.git([
+        "config",
+        "--add",
+        "credential.helper",
+        "cache --timeout=3600",
+    ]);
+    repo.git(["config", "--add", "credential.helper", "store"]);
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = loc.ssh_scopes(&runner, AppConfig::default()).await.unwrap();
+        loc.set_ssh_local(
+            &runner,
+            &SshOverrides {
+                signs_in: SignsIn::Key {
+                    path: "/keys/work".to_owned(),
+                },
+                ..read.local
+            },
+        )
+        .await
+        .unwrap();
+    });
+    assert_eq!(
+        helpers_in(&repo.path().join(".git/config")),
+        ["cache --timeout=3600", "store"]
+    );
+}
+
+/// The form shows the helper git asks last, and a new one there takes its place alone.
+#[test]
+fn a_helper_changed_in_the_form_replaces_only_the_one_it_showed() {
+    let repo = fixture();
+    let app = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        app.path(),
+        "[credential]\n\thelper =\n\thelper = /opt/gcm/git-credential-manager\n",
+    )
+    .unwrap();
+    let at = AppConfig(Some(app.path()));
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let scopes = loc.ssh_scopes(&runner, at).await.unwrap();
+        assert_eq!(
+            scopes.global.credential_helper,
+            "/opt/gcm/git-credential-manager"
+        );
+        loc.set_ssh_global(
+            &runner,
+            at,
+            &SshConfig {
+                credential_helper: "store".to_owned(),
+                ..scopes.global
+            },
+        )
+        .await
+        .unwrap();
+    });
+    assert_eq!(helpers_in(app.path()), ["", "store"]);
+}
+
+/// A command kept in a file the repository includes, read after the `[core]` a save writes to:
+/// a key picked over it was said to be saved, and git went on running the included command.
+#[test]
+fn a_key_picked_over_a_command_kept_in_an_included_file_says_where_to_change_it() {
+    let repo = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let included = dir.path().join("ssh.inc");
+    std::fs::write(&included, "[core]\n\tsshCommand = work-ssh -p 2222\n").unwrap();
+    repo.git(["config", "include.path", included.to_str().unwrap()]);
+    let config = repo.path().join(".git/config");
+    let before = std::fs::read_to_string(&config).unwrap();
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = loc.ssh_scopes(&runner, AppConfig::default()).await.unwrap();
+
+        let refused = loc
+            .set_ssh_local(
+                &runner,
+                &SshOverrides {
+                    signs_in: SignsIn::Key {
+                        path: "/keys/b".to_owned(),
+                    },
+                    ..read.local
+                },
+            )
+            .await
+            .unwrap_err();
+
+        assert!(refused.to_string().contains("ssh.inc"), "{refused}");
+    });
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+}
+
+/// The agent picked at the app level over a command its included file sets: the unset went to
+/// the user's own file, which had none, and the included command went on being run.
+#[test]
+fn the_agent_picked_over_an_app_level_command_kept_in_an_included_file_says_where() {
+    let repo = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("ssh.inc"),
+        "[core]\n\tsshCommand = ssh -i /keys/work -o IdentitiesOnly=yes\n",
+    )
+    .unwrap();
+    let app = dir.path().join("app.gitconfig");
+    std::fs::write(&app, "[include]\n\tpath = ssh.inc\n").unwrap();
+    let at = AppConfig(Some(&app));
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = loc.ssh_scopes(&runner, at).await.unwrap();
+
+        let refused = loc
+            .set_ssh_global(
+                &runner,
+                at,
+                &SshConfig {
+                    use_agent: true,
+                    private_key: String::new(),
+                    ..read.global
+                },
+            )
+            .await
+            .unwrap_err();
+
+        assert!(refused.to_string().contains("ssh.inc"), "{refused}");
+    });
+}

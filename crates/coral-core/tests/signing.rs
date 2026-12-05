@@ -563,3 +563,77 @@ fn signing_turned_on_in_an_included_file_is_read_on_and_left_on() {
         assert!(after.effective.sign_commits, "{:?}", after.effective);
     });
 }
+
+/// A dotfiles setup: the key and its format in a file included at the end of the user's own.
+/// The new key was written before the include, which won, and the new format after it, which
+/// won: git signed with the old ssh key as openpgp, and every signed commit failed.
+#[test]
+fn a_key_kept_in_an_included_file_is_not_half_replaced() {
+    let (repo, home) = hermetic();
+    let app_path = home.path().join("gitconfig");
+    std::fs::write(
+        home.path().join("local.inc"),
+        "[user]\n\tsigningkey = /keys/old.pub\n[gpg]\n\tformat = ssh\n",
+    )
+    .unwrap();
+    let own = "[user]\n\tname = Alice\n[include]\n\tpath = local.inc\n";
+    std::fs::write(&app_path, own).unwrap();
+    let app = AppConfig(Some(&app_path));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let runner = GitRunner::discover().await.unwrap();
+        let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+        let read = loc.signing_scopes(&runner, app).await.unwrap();
+
+        let refused = loc
+            .set_signing_global(
+                &runner,
+                app,
+                &SigningConfig {
+                    format: SigningFormat::OpenPgp,
+                    key: "NEWKEY".to_owned(),
+                    ..read.global
+                },
+            )
+            .await
+            .unwrap_err();
+
+        assert!(refused.to_string().contains("local.inc"), "{refused}");
+    });
+    assert_eq!(std::fs::read_to_string(&app_path).unwrap(), own);
+}
+
+/// The same save with the key the include holds unchanged writes what did change.
+#[test]
+fn a_save_that_leaves_an_included_key_as_it_is_goes_ahead() {
+    let (repo, home) = hermetic();
+    let app_path = home.path().join("gitconfig");
+    std::fs::write(
+        home.path().join("local.inc"),
+        "[user]\n\tsigningkey = /keys/old.pub\n[gpg]\n\tformat = ssh\n",
+    )
+    .unwrap();
+    std::fs::write(&app_path, "[include]\n\tpath = local.inc\n").unwrap();
+    let app = AppConfig(Some(&app_path));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let runner = GitRunner::discover().await.unwrap();
+        let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+        let read = loc.signing_scopes(&runner, app).await.unwrap();
+
+        loc.set_signing_global(
+            &runner,
+            app,
+            &SigningConfig {
+                sign_tags: true,
+                ..read.global
+            },
+        )
+        .await
+        .unwrap();
+
+        let after = loc.signing_scopes(&runner, app).await.unwrap();
+        assert!(after.global.sign_tags, "{:?}", after.global);
+        assert_eq!(after.global.key, "/keys/old.pub");
+    });
+}

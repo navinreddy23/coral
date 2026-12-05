@@ -661,18 +661,11 @@ impl RepoLocation {
                 _ => SignsIn::Inherit,
             }
         };
-        self.keep_or_write_command(runner, at, &choice).await?;
-        self.config_put(
+        self.save_ssh(
             runner,
             at,
-            "coral.sshPublicKey",
+            &choice,
             none_if_empty(&config.public_key),
-        )
-        .await?;
-        self.config_put(
-            runner,
-            at,
-            "credential.helper",
             none_if_empty(&config.credential_helper),
         )
         .await
@@ -689,41 +682,82 @@ impl RepoLocation {
     ) -> Result<(), CoralError> {
         // Unlike the app level, the agent here has to be said: saying nothing would inherit
         // the app's key.
-        let at = Scope::Repository;
-        self.keep_or_write_command(runner, at, &overrides.signs_in)
-            .await?;
-        self.config_put(
+        self.save_ssh(
             runner,
-            at,
-            "coral.sshPublicKey",
+            Scope::Repository,
+            &overrides.signs_in,
             overrides.public_key.as_deref(),
-        )
-        .await?;
-        self.config_put(
-            runner,
-            at,
-            "credential.helper",
             overrides.credential_helper.as_deref(),
         )
         .await
     }
 
-    // Writes the `core.sshCommand` that says `choice`, unless the one there says it already.
+    // Writes what changes, once none of it is read from a file the level includes.
+    //
+    // `credential.helper` is a list git asks in turn, and the form shows its last entry: a
+    // save of anything else wrote that entry over the whole list, and an empty entry clearing
+    // the system's helpers, as Git Credential Manager writes it, went with the rest.
+    async fn save_ssh(
+        &self,
+        runner: &GitRunner,
+        at: Scope<'_>,
+        choice: &SignsIn,
+        public_key: Option<&str>,
+        helper: Option<&str>,
+    ) -> Result<(), CoralError> {
+        let command = self.command_to_write(runner, at, choice).await?;
+        let public_now = self.config_get(runner, at, "coral.sshPublicKey").await?;
+        let helper_now = self.config_get(runner, at, "credential.helper").await?;
+        let shown = |entry: Option<&str>| entry.filter(|e| !e.is_empty()).map(str::to_owned);
+        let helper_changes = shown(helper_now.as_deref()) != shown(helper);
+        let public_changes = public_now.as_deref() != public_key;
+        let changing: Vec<&str> = [
+            ("core.sshCommand", command.is_some()),
+            ("coral.sshPublicKey", public_changes),
+            ("credential.helper", helper_changes),
+        ]
+        .into_iter()
+        .filter_map(|(key, changes)| changes.then_some(key))
+        .collect();
+        self.config_writable(runner, at, &changing).await?;
+        if let Some(command) = command {
+            self.config_put(runner, at, "core.sshCommand", command.as_deref())
+                .await?;
+        }
+        if public_changes {
+            self.config_put(runner, at, "coral.sshPublicKey", public_key)
+                .await?;
+        }
+        if helper_changes {
+            self.config_swap(
+                runner,
+                at,
+                "credential.helper",
+                helper_now.as_deref(),
+                helper,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    // The `core.sshCommand` that says `choice`, `None` to unset it, unless the one there says it
+    // already, or the choice is a command of the user's own, which is only ever kept.
     //
     // Saving the form for another setting sends back what it read, and writing that out
     // again in Coral's words turned a command written by hand into a different one. At the
     // app level the agent is saying nothing, and a plain `ssh` there, written over a
     // system-wide command, says the same and stays.
-    async fn keep_or_write_command(
+    async fn command_to_write(
         &self,
         runner: &GitRunner,
         at: Scope<'_>,
         choice: &SignsIn,
-    ) -> Result<(), CoralError> {
+    ) -> Result<Option<Option<String>>, CoralError> {
         let command = match choice {
-            // A command of the user's own is only ever kept. The form sends back the one it
-            // read, and one changed or unset since, in a terminal, is the newer word.
-            SignsIn::Command { .. } => return Ok(()),
+            // The form sends back the command it read, and one changed or unset since, in a
+            // terminal, is the newer word.
+            SignsIn::Command { .. } => return Ok(None),
             SignsIn::Inherit => None,
             SignsIn::Agent => Some("ssh".to_owned()),
             SignsIn::Key { path } if path.trim().is_empty() => None,
@@ -734,11 +768,7 @@ impl RepoLocation {
             (Scope::App(_), SignsIn::Agent) => SignsIn::Inherit,
             (_, says) => says,
         };
-        if says == *choice {
-            return Ok(());
-        }
-        self.config_put(runner, at, "core.sshCommand", command.as_deref())
-            .await
+        Ok((says != *choice).then_some(command))
     }
 
     /// Tries `key` against `remote`: signs in and lists its HEAD, the least that proves the

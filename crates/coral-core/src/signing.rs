@@ -185,28 +185,19 @@ impl RepoLocation {
         app: AppConfig<'_>,
         config: &SigningConfig,
     ) -> Result<(), CoralError> {
-        let at = Scope::App(app);
         let program_key = format!("gpg.{}.program", config.format.config_value());
-        self.config_put(runner, at, "gpg.format", Some(config.format.config_value()))
-            .await?;
-        self.config_put(runner, at, &program_key, some_unless_empty(&config.program))
-            .await?;
-        self.config_put(
+        self.config_save(
             runner,
-            at,
-            "user.signingkey",
-            some_unless_empty(&config.key),
+            Scope::App(app),
+            &[
+                ("gpg.format", Some(config.format.config_value())),
+                (&program_key, some_unless_empty(&config.program)),
+                ("user.signingkey", some_unless_empty(&config.key)),
+                ("commit.gpgsign", Some(bool_str(config.sign_commits))),
+                ("tag.gpgSign", Some(bool_str(config.sign_tags))),
+            ],
         )
-        .await?;
-        self.config_put(
-            runner,
-            at,
-            "commit.gpgsign",
-            Some(bool_str(config.sign_commits)),
-        )
-        .await?;
-        self.config_put(runner, at, "tag.gpgSign", Some(bool_str(config.sign_tags)))
-            .await
+        .await
     }
 
     /// Sets what this repository overrides. A `None` field clears the override.
@@ -222,38 +213,28 @@ impl RepoLocation {
         overrides: &SigningOverrides,
         format: SigningFormat,
     ) -> Result<(), CoralError> {
-        let at = Scope::Repository;
         let program_key = format!("gpg.{}.program", format.config_value());
-        self.config_put(
+        self.config_save(
             runner,
-            at,
-            "gpg.format",
-            overrides.format.map(SigningFormat::config_value),
+            Scope::Repository,
+            &[
+                (
+                    "gpg.format",
+                    overrides.format.map(SigningFormat::config_value),
+                ),
+                (
+                    &program_key,
+                    overrides.program.as_deref().and_then(some_unless_empty),
+                ),
+                (
+                    "user.signingkey",
+                    overrides.key.as_deref().and_then(some_unless_empty),
+                ),
+                ("commit.gpgsign", overrides.sign_commits.map(bool_str)),
+                ("tag.gpgSign", overrides.sign_tags.map(bool_str)),
+            ],
         )
-        .await?;
-        self.config_put(
-            runner,
-            at,
-            &program_key,
-            overrides.program.as_deref().and_then(some_unless_empty),
-        )
-        .await?;
-        self.config_put(
-            runner,
-            at,
-            "user.signingkey",
-            overrides.key.as_deref().and_then(some_unless_empty),
-        )
-        .await?;
-        self.config_put(
-            runner,
-            at,
-            "commit.gpgsign",
-            overrides.sign_commits.map(bool_str),
-        )
-        .await?;
-        self.config_put(runner, at, "tag.gpgSign", overrides.sign_tags.map(bool_str))
-            .await
+        .await
     }
 
     /// One configuration value as it applies here, or empty when unset.
