@@ -2218,6 +2218,62 @@ describe('the shell', () => {
       expect(invoke.mock.calls.some(([cmd]) => cmd === 'hosting_create')).toBe(false);
     });
 
+    it('opens the request once its push lands, though no remote branch is filed for it', async () => {
+      // A shallow or single-branch clone fetches main alone: the pushed topic gets no
+      // origin/topic, and the form said it was not pushed, every time.
+      const topic = {
+        name: 'refs/heads/topic',
+        short: 'topic',
+        kind: { kind: 'local_branch' },
+        target: frameOids[2] ?? 'd'.repeat(40),
+        peeled: null,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        row: 2,
+      };
+      const { container } = await shell({
+        hosting_status: {
+          host: { kind: 'github', origin: 'https://github.com', owner: 'ada', repo: 'notes' },
+          detail: null,
+          token: 'shared',
+        },
+        repo_refs: () => [...masterFollowsOrigin(), topic],
+        repo_action: {
+          what: 'push',
+          conflicted: false,
+          stopped: false,
+          message: 'refs/heads/topic -> refs/heads/topic [new branch]',
+        },
+        hosting_create: { number: 1, title: 'topic', url: '', state: 'open', author: '', draft: false },
+      });
+      await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+      await new Promise((r) => setTimeout(r, 20));
+      const dots = await waitFor(() => {
+        const found = container.querySelector('[title="What can be done with topic"]');
+        if (!found) throw new Error('no topic yet');
+        return found as HTMLElement;
+      });
+      await fireEvent.click(dots);
+      const open = await waitFor(() => {
+        const found = [...container.querySelectorAll('.menu .label')].find(
+          (e) => e.textContent?.trim() === 'Open a pull request from topic',
+        );
+        if (!found) throw new Error('no request item');
+        return found.closest('button') as HTMLButtonElement;
+      });
+      await fireEvent.click(open);
+      const go = await waitFor(() => {
+        const found = container.querySelector('button.go');
+        if (!found) throw new Error('no form');
+        return found as HTMLButtonElement;
+      });
+      await fireEvent.click(go);
+
+      await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'hosting_create')).toBe(true));
+      expect(container.textContent).not.toContain('topic was not pushed to origin');
+    });
+
     it('says what went wrong when the force cannot be read', async () => {
       const { container } = await shell({
         ...refusedThenForced({ kind: 'unproven' }),

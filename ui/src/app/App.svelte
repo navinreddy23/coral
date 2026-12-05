@@ -6906,7 +6906,7 @@
           const at = info?.path;
           const remote = unpushedTo(branch);
           if (remote === null || branch === null) return true;
-          await act({
+          const landed = await act({
             kind: 'push',
             remote,
             setUpstream: true,
@@ -6915,11 +6915,12 @@
             forceWithLease: false,
             delete: false,
           });
-          // Whether the remote has the branch as it is here now. `act` says the push ran, and
-          // a refused one left the host nothing to open the request from; a pull answering the
-          // refusal fetched the remote's branch, which is not this one. Only with its tab in
-          // front, whose branches are the ones read: another clone's read as the push landed.
-          return inFront(at) && holdsBranch(refs.all, remote, branch);
+          // Only with its tab in front, whose branches are the ones read: another clone's read
+          // as the push landed. A push that landed is its own proof: a shallow or single-branch
+          // clone files no remote branch for it, and the form said it was not pushed, every
+          // time. One turned away is through only where the remote now has the branch as it is
+          // here: a pull answering the refusal fetched the remote's own, which is not this one.
+          return inFront(at) && (landed || holdsBranch(refs.all, remote, branch));
         }}
         onClose={() => (proposing = null)}
         onOpened={(made) => {

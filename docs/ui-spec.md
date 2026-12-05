@@ -202,7 +202,9 @@ another question is up closes the window's menu and starts with a dialog of its 
 menu still open over it takes, Escape or Enter on its row, is the menu's, as is the Enter of
 the palette that ran the command asking it, and while a dialog stands over the question its
 keys are that dialog's. A request opened from a branch the remote
-does not hold as it is here pushes it first.
+does not hold as it is here pushes it first, and opens once that push lands, whether or not
+the clone files a remote branch for it; a push turned away and answered opens it only once
+the remote holds the branch as it is here.
 
 Context menus — local branch: checkout, rename, delete, push, pull, set upstream, stop tracking
 it, merge into current, rebase current onto, compare with another ref, create PR/MR, hide, solo,
