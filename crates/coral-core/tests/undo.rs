@@ -3316,15 +3316,20 @@ async fn a_branch_rebased_in_another_tree_is_not_undone() {
     assert_eq!(repo.git(["rev-parse", "feature"]), feature);
 }
 
+const MODULE: &[(&str, &str)] = &[("a.c", "a\n"), ("b.c", "b\n")];
+
 // `main`, with a file at `file` if given, fast-forwarded to `other`, which has a submodule at
-// `at`, populated as `submodule update --init` leaves it.
+// `at` holding `files`, populated as `submodule update --init` leaves it.
 async fn merged_into_a_submodule(
     file: Option<&str>,
     at: &str,
+    files: &[(&str, &str)],
 ) -> (TestRepo, TestRepo, GitRunner, RepoLocation) {
-    let module = TestRepo::new()
-        .write("a.c", "a\n")
-        .write("b.c", "b\n")
+    let module = files
+        .iter()
+        .fold(TestRepo::new(), |module, (path, text)| {
+            module.write(path, text)
+        })
         .commit("module");
     let mut repo = TestRepo::new().write("keep.txt", "k\n");
     if let Some(file) = file {
@@ -3373,7 +3378,7 @@ async fn merged_into_a_submodule(
 /// edit and untracked file of its own, which exist nowhere else.
 #[tokio::test]
 async fn a_submodule_with_work_of_its_own_where_the_undo_puts_a_file_refuses() {
-    let (repo, _module, runner, loc) = merged_into_a_submodule(Some("lib"), "lib").await;
+    let (repo, _module, runner, loc) = merged_into_a_submodule(Some("lib"), "lib", MODULE).await;
     std::fs::write(repo.path().join("lib/b.c"), "b, edited\n").unwrap();
     std::fs::write(repo.path().join("lib/notes.txt"), "mine\n").unwrap();
 
@@ -3381,8 +3386,8 @@ async fn a_submodule_with_work_of_its_own_where_the_undo_puts_a_file_refuses() {
 
     assert!(
         matches!(&refused, coral_core::CoralError::Refused { detail, .. }
-            if detail == "this puts a file where the submodule lib is, and it has work of its own \
-                that would go with it; commit or stash it there first"),
+            if detail == "this puts a file where the submodule lib is checked out, and its folder \
+                would go with everything in it; run git submodule deinit lib first"),
         "{refused:?}"
     );
     assert_eq!(
@@ -3395,7 +3400,7 @@ async fn a_submodule_with_work_of_its_own_where_the_undo_puts_a_file_refuses() {
 /// The same where the file goes back at a folder above it.
 #[tokio::test]
 async fn a_submodule_with_work_of_its_own_under_where_the_undo_puts_a_file_refuses() {
-    let (repo, _module, runner, loc) = merged_into_a_submodule(Some("d"), "d/sub").await;
+    let (repo, _module, runner, loc) = merged_into_a_submodule(Some("d"), "d/sub", MODULE).await;
     std::fs::write(repo.path().join("d/sub/notes.txt"), "mine\n").unwrap();
 
     assert!(loc.undo_step(&runner, true).await.is_err());
@@ -3407,7 +3412,7 @@ async fn a_submodule_with_work_of_its_own_under_where_the_undo_puts_a_file_refus
 /// read as untouched and were written over without a look.
 #[tokio::test]
 async fn a_submodule_whose_edits_status_is_told_to_ignore_still_refuses() {
-    let (repo, _module, runner, loc) = merged_into_a_submodule(Some("lib"), "lib").await;
+    let (repo, _module, runner, loc) = merged_into_a_submodule(Some("lib"), "lib", MODULE).await;
     repo.git(["config", "submodule.lib.ignore", "dirty"]);
     std::fs::write(repo.path().join("lib/b.c"), "b, edited\n").unwrap();
 
@@ -3419,11 +3424,12 @@ async fn a_submodule_whose_edits_status_is_told_to_ignore_still_refuses() {
     );
 }
 
-/// A submodule with nothing of its own is put back as the file it was: its commits are kept
-/// in `.git/modules`.
+/// A submodule not checked out, its folder empty, is put back as the file it was: its commits
+/// are kept in `.git/modules`.
 #[tokio::test]
-async fn a_submodule_with_nothing_of_its_own_gives_way_to_the_file() {
-    let (repo, _module, runner, loc) = merged_into_a_submodule(Some("lib"), "lib").await;
+async fn a_submodule_not_checked_out_gives_way_to_the_file() {
+    let (repo, _module, runner, loc) = merged_into_a_submodule(Some("lib"), "lib", MODULE).await;
+    repo.git(["submodule", "deinit", "-q", "lib"]);
 
     loc.undo_step(&runner, true).await.unwrap();
 
@@ -3436,10 +3442,129 @@ async fn a_submodule_with_nothing_of_its_own_gives_way_to_the_file() {
 /// A submodule the undo only takes out of the index is left where it is, with its work.
 #[tokio::test]
 async fn a_submodule_the_undo_takes_away_keeps_its_work() {
-    let (repo, _module, runner, loc) = merged_into_a_submodule(None, "lib").await;
+    let (repo, _module, runner, loc) = merged_into_a_submodule(None, "lib", MODULE).await;
     std::fs::write(repo.path().join("lib/b.c"), "b, edited\n").unwrap();
 
     loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("lib/b.c")).unwrap(),
+        "b, edited\n"
+    );
+}
+
+/// A checked-out submodule is never taken on what its own status shows: an edit marked
+/// `--assume-unchanged` there, an ignored file in a submodule of its own, or a repository
+/// cloned inside it with commits nowhere else all read as nothing, and went with the folder.
+#[tokio::test]
+async fn a_submodule_whose_edit_its_status_does_not_show_still_refuses() {
+    let (repo, _module, runner, loc) = merged_into_a_submodule(Some("lib"), "lib", MODULE).await;
+    repo.git(["-C", "lib", "update-index", "--assume-unchanged", "b.c"]);
+    std::fs::write(repo.path().join("lib/b.c"), "b, edited\n").unwrap();
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("lib/b.c")).unwrap(),
+        "b, edited\n"
+    );
+}
+
+/// A file put back inside where a submodule is, `lib/src` where the submodule has a folder
+/// `src`: git took that folder, and the superproject's own view of untracked files never looks
+/// inside a submodule.
+#[tokio::test]
+async fn a_submodule_around_where_the_undo_puts_a_file_refuses() {
+    let (repo, _module, runner, loc) =
+        merged_into_a_submodule(Some("lib/src"), "lib", &[("src/x.c", "x\n")]).await;
+    std::fs::write(repo.path().join("lib/src/x.c"), "x, edited\n").unwrap();
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("lib/src/x.c")).unwrap(),
+        "x, edited\n"
+    );
+}
+
+/// Redoing a commit that made a submodule a file carries the files forward, and that wrote
+/// the file over the submodule checked out there since, with its edits.
+#[tokio::test]
+async fn redoing_a_commit_that_puts_a_file_over_a_checked_out_submodule_refuses() {
+    let (repo, _module, runner, loc) = merged_into_a_submodule(None, "lib", MODULE).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["rm", "-q", "lib"]);
+    let repo = repo.write("lib", "a file\n").commit("lib is a file");
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("commit", before, after, Restore::KeepChanges)
+        .unwrap();
+    loc.undo_step(&runner, true).await.unwrap();
+    repo.git(["reset", "-q"]);
+    std::fs::remove_file(repo.path().join("lib")).unwrap();
+    repo.git(["checkout", "-q", "--", ".gitmodules"]);
+    repo.git([
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "update",
+        "-q",
+        "--init",
+        "lib",
+    ]);
+    std::fs::write(repo.path().join("lib/b.c"), "b, edited\n").unwrap();
+
+    assert!(loc.undo_step(&runner, false).await.is_err());
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("lib/b.c")).unwrap(),
+        "b, edited\n"
+    );
+}
+
+/// With `submodule.recurse` set, git's own checkout, `read-tree` and reset go into each
+/// submodule and write its files over whatever is there: undoing a merge that moved a
+/// submodule took the edits in it. The undo moves the submodule's commit alone, as it does
+/// without the setting.
+#[tokio::test]
+async fn an_undo_leaves_a_submodule_s_edits_whatever_submodule_recurse_says() {
+    let module = TestRepo::new()
+        .write("a.c", "a\n")
+        .write("b.c", "b\n")
+        .commit("M1");
+    let module_path = module.path().to_str().unwrap().to_owned();
+    let repo = TestRepo::new().write("keep.txt", "k\n").commit("base");
+    repo.git([
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        &module_path,
+        "lib",
+    ]);
+    let repo = repo.commit("add lib");
+    let _module = module.write("a.c", "a2\n").commit("M2");
+    repo.git(["checkout", "-q", "-b", "other"]);
+    repo.git(["-C", "lib", "fetch", "-q", "origin"]);
+    repo.git(["-C", "lib", "checkout", "-q", "origin/main"]);
+    let repo = repo.commit("bump lib");
+    repo.git(["-C", "lib", "checkout", "-q", "HEAD~1"]);
+    repo.git(["checkout", "-q", "main"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "merge other",
+        &["merge", "-q", "--ff-only", "other"],
+    )
+    .await;
+    let bumped = repo.git(["rev-parse", "HEAD:lib"]);
+    repo.git(["-C", "lib", "checkout", "-q", &bumped]);
+    repo.git(["config", "submodule.recurse", "true"]);
+    std::fs::write(repo.path().join("lib/b.c"), "b, edited\n").unwrap();
+
+    let _ = loc.undo_step(&runner, true).await;
 
     assert_eq!(
         std::fs::read_to_string(repo.path().join("lib/b.c")).unwrap(),

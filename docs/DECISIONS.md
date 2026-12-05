@@ -779,6 +779,16 @@ lock say, is recorded as taken and reported, so Redo puts it back rather than Un
 past it. The command line journals a step that failed as the window does: a checkout whose
 hook failed had switched branches, and `coral undo` said there was nothing to undo.
 
+A step that puts a file where a submodule is checked out, at its path, a folder above it or
+inside it, is refused until the submodule is deinitialised; git takes the folder and
+everything in it. Checked out is the test, not what the submodule's own `status` shows, which
+leaves out an edit marked `--assume-unchanged`, an ignored file in a submodule of its own and
+a repository cloned inside it, commits and stash with it. `git submodule deinit` refuses over
+local changes itself and keeps the commits in `.git/modules`. A submodule the step only takes
+out of the index keeps its folder. Every checkout, `read-tree` and reset an undo runs is
+given `submodule.recurse=false`: with it set, git forces each submodule's files to the
+recorded commit over its edits.
+
 ## A push is not something undo offers
 
 A push was journalled like any other action, and the only ref it moves here is the

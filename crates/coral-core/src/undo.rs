@@ -318,6 +318,12 @@ fn on_disk(name: &[u8]) -> std::ffi::OsString {
     String::from_utf8_lossy(name).into_owned().into()
 }
 
+// Put before the command of every checkout, `read-tree` and reset an undo runs. With
+// `submodule.recurse` set, git takes each of those into the submodules too, forcing their
+// files to the recorded commit over whatever edits they hold. See git-config(1),
+// "submodule.recurse". The undo moves a submodule's commit in the index alone.
+const ONLY_HERE: [&str; 2] = ["-c", "submodule.recurse=false"];
+
 // The two modes of a `diff-index --raw` line, ":<tree mode> <index mode> ...".
 fn raw_modes(meta: &[u8]) -> (&[u8], &[u8]) {
     let mut parts = meta
@@ -330,8 +336,8 @@ fn raw_modes(meta: &[u8]) -> (&[u8], &[u8]) {
     )
 }
 
-// The submodules in the index a tree puts a file in place of, at their path or a folder above
-// it, read from `diff-index --cached -z <tree>`, which gives the tree's mode first.
+// The submodules in the index a tree puts a file in place of, at their path, a folder above it
+// or inside it, read from `diff-index --cached -z <tree>`, which gives the tree's mode first.
 fn covered_submodules(raw: &[u8]) -> Vec<&[u8]> {
     let fields: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
     let (pairs, _) = fields.as_chunks::<2>();
@@ -348,14 +354,17 @@ fn covered_submodules(raw: &[u8]) -> Vec<&[u8]> {
         })
         .map(|[_, path]| *path)
         .filter(|path| {
-            files.iter().any(|file| {
-                path == file
-                    || path
-                        .strip_prefix(*file)
-                        .is_some_and(|rest| rest.starts_with(b"/"))
-            })
+            files
+                .iter()
+                .any(|file| path == file || inside(path, file) || inside(file, path))
         })
         .collect()
+}
+
+// Whether `path` is somewhere under the folder `folder`.
+fn inside(path: &[u8], folder: &[u8]) -> bool {
+    path.strip_prefix(folder)
+        .is_some_and(|rest| rest.starts_with(b"/"))
 }
 
 // A pathspec that matches `path` and nothing else, whatever characters it holds.
@@ -1077,7 +1086,10 @@ impl RepoLocation {
         label: &'static str,
     ) -> Result<Files, CoralError> {
         match self.carries(runner, target, from).await? {
-            Some(from) => Ok(Files::Carry { from }),
+            Some(from) => {
+                self.no_submodule_in_the_way(runner, target, label).await?;
+                Ok(Files::Carry { from })
+            }
             None => Err(CoralError::Refused {
                 label,
                 detail: "files this commit changes have changes of their own; commit or stash \
@@ -1120,13 +1132,11 @@ impl RepoLocation {
     // remote's branch of that name to make one from.
     async fn switch_to(&self, runner: &GitRunner, rev: &str) -> Result<(), CoralError> {
         runner
-            .output(GitCommand::write("checkout", self.display_path()).args([
-                "checkout",
-                "--quiet",
-                "--no-guess",
-                rev,
-                "--",
-            ]))
+            .output(
+                GitCommand::write("checkout", self.display_path())
+                    .args(ONLY_HERE)
+                    .args(["checkout", "--quiet", "--no-guess", rev, "--"]),
+            )
             .await
             .map(|_| ())
     }
@@ -1179,7 +1189,13 @@ impl RepoLocation {
             Files::Soft => crate::ops::ResetMode::Soft,
             Files::Mixed => crate::ops::ResetMode::Mixed,
         };
-        self.reset(runner, oid, mode).await?;
+        runner
+            .output(
+                GitCommand::write("reset", self.display_path())
+                    .args(ONLY_HERE)
+                    .args(["reset", "--quiet", mode.flag(), oid]),
+            )
+            .await?;
         Ok(())
     }
 
@@ -1225,14 +1241,13 @@ impl RepoLocation {
         let cmd = if dry {
             // It takes the index lock as writing does, so it waits out a `git status` the
             // same way: refused, that moment read as work in the way.
-            GitCommand::write("read-tree", self.display_path()).args([
-                "read-tree",
-                "-m",
-                "-u",
-                "-n",
-            ])
+            GitCommand::write("read-tree", self.display_path())
+                .args(ONLY_HERE)
+                .args(["read-tree", "-m", "-u", "-n"])
         } else {
-            GitCommand::write("read-tree", self.display_path()).args(["read-tree", "-m", "-u"])
+            GitCommand::write("read-tree", self.display_path())
+                .args(ONLY_HERE)
+                .args(["read-tree", "-m", "-u"])
         };
         runner.output(cmd.args([from, to])).await?;
         Ok(())
@@ -1296,22 +1311,33 @@ impl RepoLocation {
                     .to_owned(),
             });
         }
-        if let Some(path) = self.submodule_in_the_way(runner, target).await? {
-            return Err(CoralError::Refused {
-                label,
-                detail: format!(
-                    "this puts a file where the submodule {path} is, and it has work of its own \
-                     that would go with it; commit or stash it there first"
-                ),
-            });
-        }
+        self.no_submodule_in_the_way(runner, target, label).await?;
         Ok(files)
     }
 
-    // A submodule the step puts a file in place of, at its path or a folder above it, holding
-    // anything its commits cannot bring back: git takes the folder and everything in it,
-    // whatever `submodule.<name>.ignore` keeps out of `status`. One only taken out of the index
-    // keeps its folder.
+    async fn no_submodule_in_the_way(
+        &self,
+        runner: &GitRunner,
+        target: &RefSnapshot,
+        label: &'static str,
+    ) -> Result<(), CoralError> {
+        match self.submodule_in_the_way(runner, target).await? {
+            Some(path) => Err(CoralError::Refused {
+                label,
+                detail: format!(
+                    "this puts a file where the submodule {path} is checked out, and its folder \
+                     would go with everything in it; run git submodule deinit {path} first"
+                ),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    // A submodule checked out where the step puts a file, at its path, a folder above it or
+    // inside it: git takes the folder and everything in it. Checked out is enough, not what
+    // its status shows, which leaves out an edit marked `--assume-unchanged`, an ignored file
+    // in a submodule of its own and a repository cloned inside it, commits and all. One only
+    // taken out of the index keeps its folder.
     async fn submodule_in_the_way(
         &self,
         runner: &GitRunner,
@@ -1330,35 +1356,13 @@ impl RepoLocation {
                 "--",
             ]))
             .await?;
-        for path in covered_submodules(&out.stdout) {
-            if self.holds_work(runner, &root.join(on_disk(path))).await? {
-                return Ok(Some(String::from_utf8_lossy(path).into_owned()));
-            }
-        }
-        Ok(None)
-    }
-
-    // Whether a submodule's folder holds anything its commits cannot bring back.
-    async fn holds_work(&self, runner: &GitRunner, folder: &Path) -> Result<bool, CoralError> {
-        let git = folder.join(".git");
-        // A repository kept in the folder, rather than in `.git/modules`, goes with it.
-        if git.is_dir() {
-            return Ok(true);
-        }
-        if !git.exists() {
-            return Ok(std::fs::read_dir(folder).is_ok_and(|mut inside| inside.next().is_some()));
-        }
-        let out = runner
-            .output(GitCommand::status("status", folder).args([
-                "status",
-                "--porcelain",
-                "-z",
-                "--ignored",
-                "--untracked-files=all",
-                "--ignore-submodules=none",
-            ]))
-            .await?;
-        Ok(!out.stdout.is_empty())
+        Ok(covered_submodules(&out.stdout)
+            .into_iter()
+            .find(|path| {
+                std::fs::read_dir(root.join(on_disk(path)))
+                    .is_ok_and(|mut inside| inside.next().is_some())
+            })
+            .map(|path| String::from_utf8_lossy(path).into_owned()))
     }
 
     // Whether a file marked `--assume-unchanged` has been edited. `status` and `diff` take such

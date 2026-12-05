@@ -56,7 +56,7 @@ pub enum ResetMode {
 }
 
 impl ResetMode {
-    const fn flag(self) -> &'static str {
+    pub(crate) const fn flag(self) -> &'static str {
         match self {
             Self::Soft => "--soft",
             Self::Mixed => "--mixed",
