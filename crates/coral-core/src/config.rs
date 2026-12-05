@@ -362,7 +362,10 @@ fn read_ahead_of_own(scope: Scope<'_>) -> Option<std::path::PathBuf> {
         .filter(|named| !named.is_empty())
         .map_or_else(|| home.join(".config"), std::path::PathBuf::from);
     let file = config.join("git").join("config");
-    file.exists().then_some(file)
+    // `~/.gitconfig` a link to it is one file under two names, and nothing is ahead of itself:
+    // every clear there was refused as set ahead of the file it was made in.
+    let same = |a: &Path, b: &Path| matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    (file.exists() && !same(&file, &home.join(".gitconfig"))).then_some(file)
 }
 
 // The file under that one which sets `key`, through any include, when a change here would take

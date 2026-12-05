@@ -639,10 +639,13 @@ fn an_app_level_save_is_refused_where_git_reads_the_xdg_file_ahead_of_it() {
     let helper = "[credential]\n\thelper = cache\n";
     let pinned = "[credential]\n\thelper = cache\n[core]\n\tsshCommand = ssh -i /k/old\n";
     let set = "[core]\n\tsshCommand = ssh -i /k/xdg\n";
-    for (own, xdg, outcome) in [
-        (Some(helper), work, "refused"),
-        (Some(pinned), work, "saved"),
-        (None, set, "cleared"),
+    // The last: `~/.gitconfig` a link to the other, one file under both names, and its own
+    // command cleared as asked rather than refused as set ahead of itself.
+    for (own, linked, xdg, outcome) in [
+        (Some(helper), false, work, "refused"),
+        (Some(pinned), false, work, "saved"),
+        (None, false, set, "cleared"),
+        (None, true, set, "cleared"),
     ] {
         let home = tempfile::tempdir().unwrap();
         let at = home.path();
@@ -655,6 +658,9 @@ fn an_app_level_save_is_refused_where_git_reads_the_xdg_file_ahead_of_it() {
         .unwrap();
         if let Some(own) = own {
             std::fs::write(at.join(".gitconfig"), own).unwrap();
+        }
+        if linked {
+            std::os::unix::fs::symlink(".config/git/config", at.join(".gitconfig")).unwrap();
         }
 
         let out = std::process::Command::new(std::env::current_exe().unwrap())

@@ -537,7 +537,9 @@ repository the first's `includeIf "gitdir:~/work/"` was for, and cleared there, 
 came back. Both are refused, naming the file. One `~/.gitconfig` sets already has that place,
 and stays the user's to change; a helper in the first is asked ahead of the rest whatever is
 saved, as an included one is. Without a `~/.gitconfig`, `--global` reads and writes the first,
-and these are the rules above; with `GIT_CONFIG_GLOBAL` set, that is the only file.
+and these are the rules above; with `GIT_CONFIG_GLOBAL` set, that is the only file. A
+`~/.gitconfig` that links to the first is one file under two names, and nothing is ahead of it:
+every clear there was refused as set ahead of the file it was made in.
 
 ## A forced push stands on what was read
 
