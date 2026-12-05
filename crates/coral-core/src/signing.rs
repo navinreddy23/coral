@@ -228,9 +228,42 @@ impl RepoLocation {
         format: SigningFormat,
     ) -> Result<(), CoralError> {
         let program = self.program_key(runner, Scope::Repository, format).await?;
-        let entries = local_entries(overrides, &program);
+        let mut entries = local_entries(overrides, &program);
+        if overrides.is_empty() {
+            let named: Vec<String> = entries.iter().map(|(key, _)| key.clone()).collect();
+            let others = self.programs_set_here(runner, &named).await?;
+            entries.extend(others.into_iter().map(|key| (key, None)));
+        }
         self.save_signing(runner, Scope::Repository, &entries, None)
             .await
+    }
+
+    // Following the app level again drops every format's program the repository sets, not only
+    // the one in effect: another's left behind came back with the next change of format. One a
+    // file the repository includes sets is that file's, and asking to clear it refused the lot.
+    async fn programs_set_here(
+        &self,
+        runner: &GitRunner,
+        named: &[String],
+    ) -> Result<Vec<String>, CoralError> {
+        let mut set = Vec::new();
+        for format in [
+            SigningFormat::OpenPgp,
+            SigningFormat::X509,
+            SigningFormat::Ssh,
+        ] {
+            let key = self.program_key(runner, Scope::Repository, format).await?;
+            let other = other_name(&key, None).map(|(other, _)| other);
+            for key in std::iter::once(key).chain(other) {
+                if !named.contains(&key)
+                    && !set.contains(&key)
+                    && self.config_sets(runner, Scope::Repository, &key).await?
+                {
+                    set.push(key);
+                }
+            }
+        }
+        Ok(set)
     }
 
     /// Refuses, writing nothing, what [`Self::edit_signing_local`] would refuse.

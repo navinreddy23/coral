@@ -397,6 +397,21 @@ impl RepoLocation {
         get_in(runner, self.display_path(), scope, key).await
     }
 
+    /// Whether the level's own file sets `key` under that name, not only a file it includes.
+    pub(crate) async fn config_sets(
+        &self,
+        runner: &GitRunner,
+        scope: Scope<'_>,
+        key: &str,
+    ) -> Result<bool, CoralError> {
+        let cmd = reader(self.display_path(), scope, false).args(["--get", key]);
+        match runner.output(cmd).await {
+            Ok(_) => Ok(true),
+            Err(CoralError::GitExit { code: 1 | 128, .. }) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     /// The last key at a level matching `pattern`, with its value: of two names git reads as
     /// one setting, the one it reads later wins.
     pub(crate) async fn config_last(

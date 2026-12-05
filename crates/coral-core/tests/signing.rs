@@ -252,6 +252,65 @@ fn an_empty_override_is_no_override_at_all() {
     });
 }
 
+/// Following the app level again drops the program of every format set here, not only the
+/// one in effect: another's left behind came back with the next change of format.
+#[test]
+fn inheriting_again_drops_every_format_s_program() {
+    for (format, signing) in [
+        ("openpgp", SigningFormat::OpenPgp),
+        ("ssh", SigningFormat::Ssh),
+    ] {
+        let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+        repo.git(["config", "gpg.format", format]);
+        repo.git(["config", "gpg.program", "/usr/bin/gpg2"]);
+        repo.git(["config", "gpg.openpgp.program", "/usr/bin/gpg"]);
+        repo.git(["config", "gpg.ssh.program", "/opt/local/ssh-sign"]);
+        repo.git(["config", "gpg.x509.program", "/opt/local/gpgsm"]);
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let runner = GitRunner::discover().await.unwrap();
+            let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+            loc.set_signing_local(&runner, &SigningOverrides::default(), signing)
+                .await
+                .unwrap();
+        });
+
+        let left = repo
+            .command(["config", "--local", "--get-regexp", "^gpg\\."])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&left.stdout), "", "{format}");
+    }
+}
+
+/// Another format's program set in a file the repository includes is that file's to change:
+/// following the app level clears the repository's own settings and goes ahead, where the
+/// sweep of every format refused the whole of it.
+#[test]
+fn inheriting_again_leaves_another_format_s_included_program() {
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let shared = repo.path().join(".git/shared-signing");
+    std::fs::write(&shared, "[gpg \"x509\"]\n\tprogram = /opt/local/gpgsm\n").unwrap();
+    repo.git(["config", "include.path", "shared-signing"]);
+    repo.git(["config", "gpg.format", "ssh"]);
+    repo.git(["config", "gpg.ssh.program", "/opt/local/ssh-sign"]);
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let runner = GitRunner::discover().await.unwrap();
+        let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+        loc.set_signing_local(&runner, &SigningOverrides::default(), SigningFormat::Ssh)
+            .await
+            .unwrap();
+    });
+
+    let left = repo
+        .command(["config", "--local", "--includes", "--get-regexp", "^gpg\\."])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&left.stdout),
+        "gpg.x509.program /opt/local/gpgsm\n"
+    );
+}
+
 #[test]
 fn clearing_an_override_goes_back_to_inheriting() {
     // Not to whatever it happened to inherit at the time: the difference between "off" and

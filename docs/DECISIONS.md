@@ -445,7 +445,9 @@ whatever was read, every credential helper the repository lists with it, an empt
 the rest still turning the app level's away; so does applying a profile, which writes what it
 sets. The helper field emptied in the repository's form drops the list the same way, and a
 helper changed there replaces the entry the form showed, not one a terminal added after it
-since.
+since. Following the app level again drops the program of every format the repository sets,
+not only the one in effect: another's left behind came back with the next change of format.
+One a file the repository includes sets is that file's, and stays.
 
 A pin is a key only word for word. `ssh -i <key>`, with or without `IdentitiesOnly`, lets
 `~/.ssh/config` offer another key first, and a path the shell reads more into (`$HOME`, a
