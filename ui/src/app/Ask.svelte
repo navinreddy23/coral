@@ -168,8 +168,11 @@
 </div>
 
 <style>
+  /* Above every sheet: a question comes from an operation that was running while one opened,
+     and at the sheets' own depth the clean-up sheet, later in the page, hid it while Enter
+     answered it. */
   .scrim {
-    position: fixed; inset: 0; z-index: 30; background: var(--scrim);
+    position: fixed; inset: 0; z-index: 35; background: var(--scrim);
     display: flex; justify-content: center; align-items: flex-start; padding-top: max(18vh, var(--dialog-top));
   }
   .panel {

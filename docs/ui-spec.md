@@ -198,8 +198,9 @@ has landed, through a pull that stops on conflicts and a force or a tag's Replac
 away, with this tab in front or another, and a burst of later toasts drops those that go by
 themselves first, the newest included. Past five that wait to be dismissed, the oldest of them
 goes; the stack is a corner of the window, not a log. A question asked while a menu or
-another question is up closes every menu open, the tab bar's and a diff's too, and starts with
-a dialog of its own. A key a
+another question is up closes every menu open, the tab bar's and a diff's too, and the tab
+search and icon picker, and starts with a dialog of its own, drawn above any sheet that was
+open when it came. A key a
 menu still open over it takes, Escape or Enter on its row, is the menu's, as is the Enter of
 the palette that ran the command asking it, and while a dialog stands over the question its
 keys are that dialog's. A request opened from a branch the remote

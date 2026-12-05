@@ -5244,6 +5244,44 @@ describe('a refused push among everything else going on', () => {
     expect(dialog.contains(document.activeElement), 'the focus is in the question').toBe(true);
   });
 
+  it('draws the question above a sheet that was open when it came', async () => {
+    // The clean-up sheet, later in the page at the same depth, was drawn over the question
+    // while Enter and Escape went to the question beneath it.
+    const { container } = await shell({
+      ...onFeature(),
+      force_plan: { lease, replaces: { kind: 'unproven' } },
+      unpushed_merges: false,
+      branches_merged: ['old-one'],
+      // Long enough for the sheet to open first: one cannot open beneath a question.
+      repo_action: (args: { action: { kind: string } }) =>
+        args.action.kind === 'push'
+          ? new Promise((resolve) =>
+              setTimeout(() => resolve({ what: 'push', conflicted: true, stopped: false, message: BEHIND }), 400),
+            )
+          : { what: args.action.kind, conflicted: false, stopped: false, message: '' },
+    });
+    await fireEvent.click(toolbarPush(container));
+    await fireEvent.keyDown(window, { key: 'p', ctrlKey: true });
+    const box = await waitFor(() => {
+      const found = container.querySelector<HTMLInputElement>('input[aria-label="Command palette"]');
+      if (!found) throw new Error('no palette');
+      return found;
+    });
+    await fireEvent.input(box, { target: { value: 'clean up branches' } });
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    const sheet = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[aria-labelledby="cleanup-title"]');
+      if (!found) throw new Error('no clean-up sheet');
+      return found;
+    });
+    const dialog = await question(container);
+    await new Promise((r) => setTimeout(r, 30));
+
+    const depth = (e: Element | null) => Number(getComputedStyle(e as HTMLElement).zIndex);
+    expect(depth(dialog.closest('.scrim'))).toBeGreaterThan(depth(sheet.closest('.scrim')));
+    expect(dialog.contains(document.activeElement), 'the focus is in the question').toBe(true);
+  });
+
   // Both are drawn above a question: the search took its first click, and Escape in either
   // answered the question with Cancel while it stayed hidden beneath them.
   const popups = {
