@@ -73,7 +73,8 @@ export interface RemoteBranch {
  * pushed to another: the pull rebased it onto its upstream and called the refusal settled.
  * A toolbar plan is of git's own push, so when there is one it says where the push went; with
  * none, nothing here does, and a fork's branch following `upstream` and pushed to `origin` was
- * pulled from `upstream`, which brought nothing, and the refusal called settled.
+ * pulled from `upstream`, which brought nothing, and the refusal called settled. Nor does a
+ * pull answer a remote that pushes to a URL of its own: it reads the other one.
  */
 export function pullAnswering(
   message: string,
@@ -82,16 +83,17 @@ export function pullAnswering(
   pushedTo: string | null,
   head: string | null,
   upstream: RemoteBranch | null,
+  pullsWherePushed: (remote: string) => boolean,
 ): { remote: string | null } | null {
   if (from.kind === 'elsewhere' || head === null) return null;
   const behind = behindRefs(message);
   const turnedAway = (branch: string) => behind.includes(`refs/heads/${branch}`);
   if (from.kind === 'checkedOut' && pushedTo !== null) {
-    return turnedAway(head) ? { remote: pushedTo } : null;
+    return turnedAway(head) && pullsWherePushed(pushedTo) ? { remote: pushedTo } : null;
   }
   if (plan !== null) {
     const { remote, branch } = plan.lease;
-    if (branch !== head || !turnedAway(branch)) return null;
+    if (branch !== head || !turnedAway(branch) || !pullsWherePushed(remote)) return null;
     const follows = upstream?.remote === remote && upstream.branch === branch;
     return { remote: follows ? null : remote };
   }

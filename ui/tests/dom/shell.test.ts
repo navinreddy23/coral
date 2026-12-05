@@ -2455,6 +2455,41 @@ describe('the shell', () => {
       await fireEvent.drop(target, { dataTransfer: transfer });
     }
 
+    // origin fetches upstream's repository and pushes to a fork: the pull read upstream, brought
+    // nothing the fork had, and took the notice down.
+    for (const [pushUrl, asked] of [
+      ['/srv/origin.git', true],
+      ['/srv/fork.git', false],
+    ] as const) {
+      it(`${asked ? 'offers' : 'offers no'} pull for a dropped branch refused where it ${asked ? 'pulls from' : 'does not pull from'}`, async () => {
+        const { container } = await shell({
+          ...onFeature(),
+          ...pills(
+            ['refs/heads/feature', 'feature', null],
+            ['refs/remotes/origin/feature', 'origin/feature', 'origin'],
+          ),
+          remote_list: [{ name: 'origin', fetchUrl: '/srv/origin.git', pushUrl }],
+          force_plan: null,
+          unpushed_merges: false,
+          repo_action: {
+            what: 'push',
+            conflicted: true,
+            stopped: false,
+            message: 'refs/heads/feature -> refs/heads/feature [rejected] (fetch first)',
+          },
+        });
+        await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+        await drag(container, 'feature', 'origin/feature');
+
+        await waitFor(() => expect(sent().map((a) => a.kind)).toEqual(['push']));
+        await new Promise((r) => setTimeout(r, 50));
+        const question = [...container.querySelectorAll('[role="dialog"]')].some((d) =>
+          d.textContent?.includes('The remote refused it'),
+        );
+        expect(question).toBe(asked);
+      });
+    }
+
     it('pushes a branch with a slash dropped onto its own remote branch', async () => {
       const { container } = await shell(
         pills(

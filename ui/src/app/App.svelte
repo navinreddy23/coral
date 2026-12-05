@@ -2041,7 +2041,15 @@
       forcePlan(at, action.remote, action.refspec).catch(() => null),
     ]);
     if (!inFront(at)) return;
-    const pull = pullAnswering(message, plan, from, action.remote, head, upstream);
+    const pull = pullAnswering(
+      message,
+      plan,
+      from,
+      action.remote,
+      head,
+      upstream,
+      (name) => !remotes.list.some((r) => r.name === name && r.pushUrl !== r.fetchUrl),
+    );
     const { detail, choices } = branchRefusal(message, plan, merged, from, pull !== null);
     if (choices.length === 0) return;
     const { choice } = await ask({

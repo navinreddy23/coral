@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { branchRefusal, forceOffered, forceQuestion, pullAnswering, refusedRefs } from '../src/app/refusal';
+
+// Every remote pulls from where it pushes.
+const SAME = (): boolean => true;
 import type { ForcePlan } from '../src/ipc/types';
 
 const BEHIND = 'refs/heads/feature -> refs/heads/feature [rejected] (non-fast-forward)';
@@ -142,40 +145,50 @@ describe('pullAnswering', () => {
   const FEATURE = { remote: 'origin', branch: 'feature' };
 
   it('pulls the upstream when the push went to it', () => {
-    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, 'feature', FEATURE)).toEqual({ remote: null });
+    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, 'feature', FEATURE, SAME)).toEqual({ remote: null });
   });
 
   it('names the remote when the branch follows another name than the one it was pushed to', () => {
     // feature follows origin/main and goes to origin/feature: a bare pull rebased it onto main.
     const main = { remote: 'origin', branch: 'main' };
-    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, 'feature', main)).toEqual({ remote: 'origin' });
+    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, 'feature', main, SAME)).toEqual({ remote: 'origin' });
   });
 
   it('offers none when another branch the push sent was turned away', () => {
     // push.default=matching sent main and feature; main was refused, feature went through.
     const main = 'refs/heads/main -> refs/heads/main [rejected] (non-fast-forward)';
-    expect(pullAnswering(main, OWN, TOOLBAR, null, 'feature', FEATURE)).toBeNull();
-    expect(pullAnswering(main, null, TOOLBAR, null, 'feature', FEATURE)).toBeNull();
-    expect(pullAnswering(main, OWN, CHECKED_OUT, 'origin', 'feature', FEATURE)).toBeNull();
+    expect(pullAnswering(main, OWN, TOOLBAR, null, 'feature', FEATURE, SAME)).toBeNull();
+    expect(pullAnswering(main, null, TOOLBAR, null, 'feature', FEATURE, SAME)).toBeNull();
+    expect(pullAnswering(main, OWN, CHECKED_OUT, 'origin', 'feature', FEATURE, SAME)).toBeNull();
   });
 
   it('with no plan, offers none: nothing says where the push went', () => {
     // A fork's branch following upstream and pushed to origin was pulled from upstream.
-    expect(pullAnswering(BEHIND, null, TOOLBAR, null, 'feature', FEATURE)).toBeNull();
+    expect(pullAnswering(BEHIND, null, TOOLBAR, null, 'feature', FEATURE, SAME)).toBeNull();
+  });
+
+  it('offers none from a remote that pushes somewhere other than it pulls from', () => {
+    // origin fetches upstream and pushes to a fork: the pull brought nothing the fork had.
+    const split = (remote: string): boolean => remote !== 'origin';
+    expect(pullAnswering(BEHIND, null, CHECKED_OUT, 'origin', 'feature', FEATURE, split)).toBeNull();
+    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, 'feature', FEATURE, split)).toBeNull();
+    expect(pullAnswering(BEHIND, null, CHECKED_OUT, 'mine', 'feature', FEATURE, split)).toEqual({
+      remote: 'mine',
+    });
   });
 
   it('offers none for a branch a hook turned away', () => {
     const declined = 'refs/heads/feature -> refs/heads/feature [remote rejected] (pre-receive hook declined)';
-    expect(pullAnswering(declined, OWN, TOOLBAR, null, 'feature', FEATURE)).toBeNull();
+    expect(pullAnswering(declined, OWN, TOOLBAR, null, 'feature', FEATURE, SAME)).toBeNull();
   });
 
   it('pulls from the remote named for the branch checked out', () => {
-    expect(pullAnswering(BEHIND, OWN, CHECKED_OUT, 'origin', 'feature', null)).toEqual({ remote: 'origin' });
+    expect(pullAnswering(BEHIND, OWN, CHECKED_OUT, 'origin', 'feature', null, SAME)).toEqual({ remote: 'origin' });
   });
 
   it('offers none for a branch that is not checked out, or with none checked out', () => {
-    expect(pullAnswering(BEHIND, OWN, { kind: 'elsewhere', branch: 'feature' }, 'origin', 'main', null)).toBeNull();
-    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, null, null)).toBeNull();
+    expect(pullAnswering(BEHIND, OWN, { kind: 'elsewhere', branch: 'feature' }, 'origin', 'main', null, SAME)).toBeNull();
+    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, null, null, SAME)).toBeNull();
   });
 });
 
