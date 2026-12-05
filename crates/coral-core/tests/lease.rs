@@ -747,6 +747,37 @@ async fn a_branch_following_its_namespace_under_push_default_upstream_is_not_pla
     );
 }
 
+/// A fetch pattern filing outside `refs/`: git's fetch drops what it gives as a funny refname,
+/// while `@{upstream}` still reads it as a ref of that name. `revi*w` filed as `origin/featur*`
+/// had `@{push}` read `origin/feature` for a branch following `review`, and the force went to
+/// `feature` where git's own push goes to `review`.
+#[tokio::test]
+async fn a_fetch_pattern_filing_outside_refs_is_not_planned_on() {
+    let (repo, _home, _origin) = pushed_feature();
+    let (runner, loc) = open(&repo).await;
+    repo.git(["push", "--quiet", "origin", "feature:review"]);
+    repo.git(["config", "push.default", "upstream"]);
+    repo.git(["config", "branch.feature.merge", "refs/heads/review"]);
+    repo.git(["config", "--unset-all", "remote.origin.fetch"]);
+    repo.git([
+        "config",
+        "--add",
+        "remote.origin.fetch",
+        "+refs/heads/revi*w:origin/featur*",
+    ]);
+    repo.git([
+        "config",
+        "--add",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+    repo.git(["fetch", "--quiet", "origin"]);
+    let push = repo.git(["rev-parse", "--symbolic-full-name", "feature@{push}"]);
+    assert_eq!(push.trim(), "refs/remotes/origin/feature");
+
+    assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
+}
+
 /// A remote that pushes somewhere other than it fetches from: its tracking ref is the fetch
 /// URL's branch, and nothing here says what the push URL holds.
 #[tokio::test]

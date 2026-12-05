@@ -589,7 +589,10 @@ a fork filing into `origin/*`, with the branch following the fork under
 `push.default=upstream`, had a force planned for origin that git's own push refuses. A
 destination is read as git reads it, `remotes/origin/x` as `refs/remotes/origin/x`
 (`get_local_ref` in git's remote.c): compared as written, a fork filing there that way went
-unseen and the force was planned again. Under `push.default=upstream` and a
+unseen and the force was planned again. A pattern filing outside `refs/` fills nothing, as
+`fetch` ignores it, but `@{push}` reads it as a ref name all the same (`get_fetch_map` in
+remote.c): `+refs/heads/revi*w:origin/featur*` had a force planned on `feature` for a push of
+`review`, so a remote with one has nothing planned. Under `push.default=upstream` and a
 namespace fetch (`refs/heads/alice/*:refs/remotes/origin/*`) `@{push}` read as the branch's own
 name while the ref held another branch, and a force planned on it replaced what the lease had
 never seen. Nor is anything planned for a remote with a push URL of its own, which has no

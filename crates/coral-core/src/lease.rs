@@ -197,6 +197,9 @@ impl RepoLocation {
             .split('\0')
             .filter_map(|entry| entry.split_once('\n'))
         {
+            if files_outside_refs(spec) {
+                return Ok(false);
+            }
             match fetched_from(spec, &tracking(remote, branch)) {
                 Some(from) if key == own && from == source => files_it = true,
                 Some(_) => return Ok(false),
@@ -667,6 +670,17 @@ fn fetched_from(spec: &str, local: &str) -> Option<String> {
             Some(from.replacen('*', matched, 1))
         }
     }
+}
+
+// A pattern filing outside `refs/`, which git's fetch drops as a funny refname while
+// `@{upstream}` reads what it gives as a ref of that name: `revi*w` filed as `origin/featur*`
+// had `@{push}` read `origin/feature` for a branch following `review`, and the force went to
+// `feature`. See `get_fetch_map` in git's remote.c.
+fn files_outside_refs(spec: &str) -> bool {
+    let spec = spec.strip_prefix('+').unwrap_or(spec);
+    spec.split_once(':').is_some_and(|(from, to)| {
+        !from.starts_with('^') && to.contains('*') && !to.starts_with("refs/")
+    })
 }
 
 // The ref a destination that is no pattern files into, spelled as git reads it: under `refs/`
