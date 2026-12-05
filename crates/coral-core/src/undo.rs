@@ -99,9 +99,10 @@ impl RepoLocation {
     // fails on them, past where a step is put back, and a rename taken back has made its branch
     // again by then, reflog and all. In a reftable repository the table list's lock is every
     // ref's, and a linked working tree keeps HEAD in a list of its own. Otherwise each ref has
-    // its own, and deleting one takes the packed list's: a branch the undo deletes after its
-    // checkout stayed, with the step read as undone. The configuration's, for a step that
-    // deletes or brings back a branch: its settings go or come back after the ref has moved.
+    // its own, the branch HEAD lands on among them, and deleting one takes the packed list's:
+    // a branch the undo deletes after its checkout stayed, with the step read as undone. The
+    // configuration's, for a step that deletes or brings back a branch: its settings go or come
+    // back after the ref has moved.
     fn held_lock(&self, from: &RefSnapshot, target: &RefSnapshot) -> Option<std::path::PathBuf> {
         let changed = from.diff(target);
         let mut locks = vec![
@@ -111,6 +112,11 @@ impl RepoLocation {
         ];
         if from.head_branch != target.head_branch || from.head_oid != target.head_oid {
             locks.push(self.git_path("index.lock"));
+            // The reset after the checkout moves HEAD, and with it the branch it lands on,
+            // which the step may leave alone: a stale lock there failed the undo once done.
+            if let Some(branch) = &target.head_branch {
+                locks.push(self.common_dir.join(format!("refs/heads/{branch}.lock")));
+            }
         }
         for (name, _, then) in &changed {
             locks.push(self.common_dir.join(format!("{name}.lock")));

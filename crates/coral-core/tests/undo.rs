@@ -2817,10 +2817,15 @@ async fn a_patch_series_that_stopped_twice_and_was_aborted_comes_to_nothing() {
 
 /// Undoing `checkout -b foo` under a stale `packed-refs.lock`, or foo's own lock: HEAD and
 /// the files went back to main, then foo could not be deleted, and the step read as undone
-/// with foo left standing for good.
+/// with foo left standing for good. Under main's, where HEAD goes back to, the reset after the
+/// checkout failed on it once the step was done, and the step read as failed.
 #[tokio::test]
 async fn an_undo_that_deletes_a_branch_under_a_stale_ref_lock_changes_nothing() {
-    for lock in ["packed-refs.lock", "refs/heads/foo.lock"] {
+    for lock in [
+        "packed-refs.lock",
+        "refs/heads/foo.lock",
+        "refs/heads/main.lock",
+    ] {
         let repo = TestRepo::new()
             .write("f", "one\n")
             .commit("one")
