@@ -94,6 +94,54 @@ describe('a question that arrives on its own', () => {
     restore();
   });
 
+  it('keeps Shift+Tab inside it from where it starts', async () => {
+    // It starts on itself, ahead of its first button, and the trap wrapped only from that
+    // button: Shift+Tab left for the sheet behind the scrim, and a space pressed its Close.
+    const { at, restore } = clock();
+    const { container } = ask({ asksText: false, choices: pulls, arrived: true });
+    const panel = container.querySelector('[role="dialog"]') as HTMLElement;
+    const buttons = [...container.querySelectorAll('button')];
+    at.now += 60;
+    expect(await fireEvent.keyDown(panel, { key: 'Tab', shiftKey: true })).toBe(false);
+    expect(document.activeElement).toBe(buttons.at(-1));
+    panel.focus();
+    expect(await fireEvent.keyDown(panel, { key: 'Tab' })).toBe(false);
+    expect(document.activeElement).toBe(buttons[0]);
+    restore();
+  });
+
+  it('asking for a name, starts on itself rather than in its field', () => {
+    // In its field, the keys still coming for the terminal typed themselves into the name.
+    const { container } = ask({ arrived: true, initial: 'fix/42-crash' });
+    expect(document.activeElement).toBe(container.querySelector('[role="dialog"]'));
+  });
+
+  it('keeps a space typed into its field while it waits, but not the Enter that would answer', async () => {
+    const { at, restore } = clock();
+    const { answers, container } = ask({ arrived: true });
+    const field = container.querySelector('input') as HTMLInputElement;
+    field.focus();
+    at.now += 60;
+    expect(await fireEvent.keyDown(field, { key: ' ' }), 'a space is part of the name').toBe(true);
+    at.now += 100;
+    expect(await fireEvent.keyDown(field, { key: 'Enter' })).toBe(false);
+    expect(answers).toEqual([]);
+    restore();
+  });
+
+  it('keeps a newline typed into its box while it waits, but not Ctrl+Enter', async () => {
+    const { at, restore } = clock();
+    const { answers, container } = ask({ arrived: true, lines: 10 });
+    const box = container.querySelector('textarea') as HTMLTextAreaElement;
+    box.focus();
+    at.now += 60;
+    expect(await fireEvent.keyDown(box, { key: 'Enter' }), 'a newline is text').toBe(true);
+    at.now += 100;
+    expect(await fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true })).toBe(false);
+    expect(answers).toEqual([]);
+    restore();
+  });
+
   it('answers at once when asked by the key just pressed', async () => {
     const { answers, container } = ask({ asksText: false, choices: pulls });
     expect(document.activeElement).toBe(container.querySelector('button.primary'));

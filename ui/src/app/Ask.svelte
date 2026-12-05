@@ -87,6 +87,9 @@
   const primary = $derived(choices.find((c) => c.primary) ?? null);
 
   $effect(() => {
+    // One that arrived starts on itself: on its field with the text selected, the next key
+    // typed for what had the focus replaced the name it suggested.
+    if (held) return;
     input?.focus();
     input?.select();
   });
@@ -121,7 +124,13 @@
     }
     if (event.key === 'Escape') answer(null);
     else if (stillTyping()) {
-      if (event.key === 'Enter' || event.key === ' ') event.preventDefault();
+      // What answers, not what is typed: a space in its field and a newline in its box are
+      // text, and swallowed they made a name typed quickly come out wrong.
+      const field = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+      const newline = boxed && !event.ctrlKey && !event.metaKey;
+      if ((event.key === 'Enter' && !newline) || (event.key === ' ' && !field)) {
+        event.preventDefault();
+      }
       return;
     }
     // In a box, Enter is a newline and Ctrl+Enter is the answer — the same pair the commit

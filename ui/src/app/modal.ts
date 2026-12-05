@@ -42,6 +42,12 @@ function onKey(event: KeyboardEvent) {
   if (!inside) {
     event.preventDefault();
     first.focus();
+  } else if (target === dialog) {
+    // A dialog that starts on itself, a question that arrived while keys were being pressed,
+    // is ahead of its first control: Shift+Tab from there left it for what was behind the
+    // scrim, and a Space after the pause pressed that.
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
   } else if (event.shiftKey && target === first) {
     event.preventDefault();
     last.focus();
