@@ -815,7 +815,9 @@ listing every ignored file a built tree holds, by their names as bytes, which on
 be UTF-8. A tracked file standing where the commit puts a folder, or a tracked folder where it
 puts a file, is the step's own, which the hard reset swaps for the other; only something
 untracked or ignored in the way, or inside such a folder, stops it. Every merge or checkout
-turning `d/` into `d` was refused over a file git did not track, where there was none.
+turning `d/` into `d` was refused over a file git did not track, where there was none. A file
+is tracked only when the index has it by that very name: a folder there, its files
+skip-worktree and gone from the disk, made an ignored file of its name read as the step's own.
 `status` and `diff` take a file marked `--assume-unchanged` on trust and `reset
 --hard` writes over it all the same, so such files are compared on a copy of the index with
 the marks taken off, and an edited one is a change like any other.

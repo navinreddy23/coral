@@ -2850,6 +2850,33 @@ async fn an_ignored_file_where_the_undo_puts_a_folder_refuses() {
     assert_eq!(kept, "a log\n");
 }
 
+/// A folder in the index marked skip-worktree, gone from the disk with an ignored file of its
+/// name standing there: `ls-files` named the folder's files for that name, so the file read as
+/// the step's own, and `reset --hard` deleted it to make the folder.
+#[tokio::test]
+async fn an_ignored_file_where_a_skipped_folder_of_its_name_was_refuses() {
+    let repo = TestRepo::new().write("d/x", "x\n").commit("one");
+    let repo = repo.write("d/y", "y\n").commit("two");
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "reset",
+        &["reset", "-q", "--hard", "HEAD~1"],
+    )
+    .await;
+    repo.git(["update-index", "--skip-worktree", "d/x"]);
+    std::fs::remove_dir_all(repo.path().join("d")).unwrap();
+    let repo = repo.write("d", "PRECIOUS\n");
+    std::fs::write(repo.path().join(".git/info/exclude"), "d\n").unwrap();
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    let kept = std::fs::read_to_string(repo.path().join("d")).unwrap();
+    assert_eq!(kept, "PRECIOUS\n");
+}
+
 /// A cherry-pick of several commits that stopped, concluded with a plain commit: git has no
 /// `CHERRY_PICK_HEAD` left but the rest of the run is still under way, and `--continue` picks it
 /// onto whatever an undo leaves.

@@ -1640,6 +1640,9 @@ impl RepoLocation {
         Ok(!out.stdout.is_empty())
     }
 
+    // Whether the index has `path` itself. A pathspec also matches what is under a folder of
+    // that name, and a folder there, its files skip-worktree and gone from the disk, made an
+    // ignored file of the name read as tracked.
     async fn tracked(&self, runner: &GitRunner, path: &[u8]) -> Result<bool, CoralError> {
         let out = runner
             .output(
@@ -1648,7 +1651,7 @@ impl RepoLocation {
                     .arg(literal(path)),
             )
             .await?;
-        Ok(!out.stdout.is_empty())
+        Ok(out.stdout.split(|b| *b == 0).any(|entry| entry == path))
     }
 
     // Whether one side of the repository holds exactly what `oid` points at.
