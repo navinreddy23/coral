@@ -672,3 +672,118 @@ async fn a_branch_pushed_into_a_namespace_fetched_back_under_its_own_name_is_not
 
     assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
 }
+
+/// The same namespace reached through the upstream rather than a push mapping: `@{push}`
+/// under `push.default=upstream` is the upstream's tracking ref, which the fetch files under
+/// the branch's own name, and the force went to the shared branch of that name.
+#[tokio::test]
+async fn a_branch_following_its_namespace_under_push_default_upstream_is_not_planned() {
+    let (repo, _home, _origin) = pushed_feature();
+    let (runner, loc) = open(&repo).await;
+    repo.git(["push", "--quiet", "origin", "feature:alice/feature"]);
+    repo.git([
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/alice/*:refs/remotes/origin/*",
+    ]);
+    repo.git(["fetch", "--quiet", "origin"]);
+    repo.git(["config", "push.default", "upstream"]);
+    repo.git(["config", "branch.feature.merge", "refs/heads/alice/feature"]);
+    let push = repo.git(["rev-parse", "--symbolic-full-name", "feature@{push}"]);
+    assert_eq!(push.trim(), "refs/remotes/origin/feature");
+
+    assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
+    assert_eq!(
+        loc.force_plan(&runner, Some("origin"), Some("feature"))
+            .await
+            .unwrap(),
+        None,
+        "its tracking ref is another branch's, and so would the lease be"
+    );
+}
+
+/// A remote that pushes somewhere other than it fetches from: its tracking ref is the fetch
+/// URL's branch, and nothing here says what the push URL holds.
+#[tokio::test]
+async fn a_remote_pushing_to_another_url_is_not_planned() {
+    let (repo, home, origin) = pushed_feature();
+    let (runner, loc) = open(&repo).await;
+    let fork = home.path().join("fork.git");
+    repo.git([
+        "clone",
+        "--quiet",
+        "--bare",
+        origin.to_str().unwrap(),
+        fork.to_str().unwrap(),
+    ]);
+    repo.git([
+        "remote",
+        "set-url",
+        "--push",
+        "origin",
+        fork.to_str().unwrap(),
+    ]);
+    amend(&repo, "b2\n");
+
+    assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
+    assert_eq!(
+        loc.force_plan(&runner, Some("origin"), Some("feature"))
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+/// A fetch of one branch alone leaves the others' tracking refs where they were last put,
+/// which neither a fetch nor a push moves again.
+#[tokio::test]
+async fn a_branch_the_fetch_does_not_file_is_not_planned() {
+    let (repo, _home, _origin) = pushed_feature();
+    let (runner, loc) = open(&repo).await;
+    repo.git([
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/main:refs/remotes/origin/main",
+    ]);
+    amend(&repo, "b2\n");
+
+    assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
+    assert_eq!(
+        loc.force_plan(&runner, Some("origin"), Some("feature"))
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+/// Two refspecs filing into the same tracking ref leave it to whichever fetch ran last.
+#[tokio::test]
+async fn a_tracking_ref_another_refspec_also_fills_is_not_planned() {
+    let (repo, _home, _origin) = pushed_feature();
+    let (runner, loc) = open(&repo).await;
+    repo.git([
+        "config",
+        "--add",
+        "remote.origin.fetch",
+        "+refs/heads/alice/*:refs/remotes/origin/*",
+    ]);
+    amend(&repo, "b2\n");
+
+    assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
+}
+
+/// A fetch that files the branch somewhere of its own, as a second refspec for one branch
+/// does, still has the branch's own tracking ref: it is planned.
+#[tokio::test]
+async fn a_branch_fetched_under_its_own_name_beside_other_refspecs_is_planned() {
+    let (repo, _home, _origin) = pushed_feature();
+    repo.git([
+        "config",
+        "--add",
+        "remote.origin.fetch",
+        "+refs/heads/release:refs/remotes/origin/release-line",
+    ]);
+    amend(&repo, "b2\n");
+
+    assert_eq!(plan(&repo).await.lease.branch, "feature");
+}

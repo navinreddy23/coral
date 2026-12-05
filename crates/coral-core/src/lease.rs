@@ -94,7 +94,14 @@ impl RepoLocation {
         let Some((remote, branch)) = self.force_target(runner, remote, branch).await? else {
             return Ok(None);
         };
-        if !self.remotes(runner).await?.iter().any(|r| r.name == remote) {
+        // A push URL of its own, a fork's say, is a place the tracking ref says nothing of: its
+        // lease was read from the fetch URL, and so was what it would replace.
+        let pulls_where_it_pushes = self
+            .remotes(runner)
+            .await?
+            .iter()
+            .any(|r| r.name == remote && r.push_url == r.fetch_url);
+        if !pulls_where_it_pushes || !self.fetches_as_its_own(runner, &remote, &branch).await? {
             return Ok(None);
         }
         let Some(tip) = self
@@ -155,6 +162,37 @@ impl RepoLocation {
                 _ => None,
             },
         })
+    }
+
+    // The lease expects of the remote's branch what its tracking ref holds, which is the
+    // branch's only when the fetch files it there and files nothing else there: a clone
+    // fetching `alice/*` into `origin/*` holds `alice/feature` as `origin/feature`, and the
+    // force went to the shared `feature`, its lease read from another branch.
+    async fn fetches_as_its_own(
+        &self,
+        runner: &GitRunner,
+        remote: &str,
+        branch: &str,
+    ) -> Result<bool, CoralError> {
+        let out = runner
+            .output_allowing(
+                GitCommand::read("config", self.display_path())
+                    .args(["config", "-z", "--get-all"])
+                    .arg(format!("remote.{remote}.fetch")),
+                &[1],
+            )
+            .await?;
+        let listed = String::from_utf8_lossy(&out.stdout);
+        let source = format!("refs/heads/{branch}");
+        let mut files_it = false;
+        for spec in listed.split('\0').filter(|s| !s.is_empty()) {
+            match fetched_from(spec, &tracking(remote, branch)) {
+                Some(from) if from == source => files_it = true,
+                Some(_) => return Ok(false),
+                None => {}
+            }
+        }
+        Ok(files_it)
     }
 
     async fn maps_pushes(&self, runner: &GitRunner, remote: &str) -> Result<bool, CoralError> {
@@ -524,6 +562,23 @@ impl RepoLocation {
             .output(GitCommand::read("rev-parse", self.display_path()).args(["rev-parse", flag]))
             .await?;
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+}
+
+// What a fetch refspec files as `local`, read backwards: `+refs/heads/*:refs/remotes/o/*`
+// fills `refs/remotes/o/x` from `refs/heads/x`. A negative refspec fills nothing.
+fn fetched_from(spec: &str, local: &str) -> Option<String> {
+    let spec = spec.strip_prefix('+').unwrap_or(spec);
+    let (from, to) = spec.split_once(':')?;
+    if from.starts_with('^') {
+        return None;
+    }
+    match to.split_once('*') {
+        None => (to == local).then(|| from.to_owned()),
+        Some((before, after)) => {
+            let matched = local.strip_prefix(before)?.strip_suffix(after)?;
+            Some(from.replacen('*', matched, 1))
+        }
     }
 }
 
