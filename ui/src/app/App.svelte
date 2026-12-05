@@ -295,6 +295,9 @@
     'zoom.in', 'zoom.out', 'zoom.reset',
   ]);
 
+  /** The shortcuts on the files to commit that a field answers only in the commit box. */
+  const FROM_THE_MESSAGE = new Set(['commit', 'commit.stageAll', 'stage.all', 'unstage.all']);
+
   function move(delta: number) {
     if (!graph.frame) return;
     const at = selection.row ?? -1;
@@ -1488,12 +1491,10 @@
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   }
 
-  /**
-   * Whether the focus is on the graph, or on nothing.
-   *
-   * The graph's rows are kept out of the tab order, so a key meant for it arrives from the
-   * page itself or from the row the pointer last clicked.
-   */
+  function inCommitBox(target: EventTarget | null): boolean {
+    return target instanceof Element && target.closest('#staging-compose') !== null;
+  }
+
   function typedInTerminal(target: EventTarget | null): boolean {
     return (
       isTextTarget(target) &&
@@ -1502,6 +1503,12 @@
     );
   }
 
+  /**
+   * Whether the focus is on the graph, or on nothing.
+   *
+   * The graph's rows are kept out of the tab order, so a key meant for it arrives from the
+   * page itself or from the row the pointer last clicked.
+   */
   function onGraph(target: EventTarget | null): boolean {
     if (target === document.body || target === document.documentElement) return true;
     return target instanceof Element && target.closest('button.hit') !== null;
@@ -1545,6 +1552,9 @@
     // A key typed in the shell is the shell's, and xterm passes Ctrl+Shift with a letter on:
     // one slip there staged or unstaged every file, a staging built hunk by hunk thrown away.
     if (group === 'Repo actions' && typedInTerminal(target)) return false;
+    // Every field reads keys as the commit box does: Ctrl+Enter in the code search's paths
+    // committed the half-written message.
+    if (FROM_THE_MESSAGE.has(id) && isTextTarget(target) && !inCommitBox(target)) return false;
     if (id === 'files.focus') return onGraph(target) && !covered();
     if (id === 'view.close') return (diff.path !== null || grep.at !== null) && !covered();
     if (id === 'pane.next' || id === 'pane.previous') return !covered();

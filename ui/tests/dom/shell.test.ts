@@ -420,6 +420,51 @@ describe('the shell', () => {
       });
     });
 
+    it('commits nothing on Ctrl+Enter typed in a field that is not the message', async () => {
+      // Every field read keys as the commit box does: Ctrl+Enter in the code search's paths
+      // committed the half-written message.
+      const { container } = await stagedWithAMessage();
+      await fireEvent.keyDown(document.body, { key: 'F', ctrlKey: true, shiftKey: true });
+      const paths = await waitFor(() => {
+        const found = container.querySelector<HTMLInputElement>('input[aria-label="Where to search"]');
+        if (!found) throw new Error('no code search');
+        return found;
+      });
+      paths.focus();
+      invoke.mockClear();
+
+      await fireEvent.keyDown(paths, { key: 'Enter', ctrlKey: true });
+      await fireEvent.keyDown(paths, { key: 'Enter', ctrlKey: true, shiftKey: true });
+
+      await new Promise((r) => setTimeout(r, 50));
+      expect(wrote()).toEqual([]);
+    });
+
+    it('stages nothing on Ctrl+Shift+S or U typed in a field that is not the message', async () => {
+      const { container } = await stagedWithAMessage();
+      const filter = container.querySelector<HTMLInputElement>(
+        'input[placeholder="Filter branches, tags and stashes"]',
+      ) as HTMLInputElement;
+      filter.focus();
+      invoke.mockClear();
+
+      await fireEvent.keyDown(filter, { key: 'S', code: 'KeyS', ctrlKey: true, shiftKey: true });
+      await fireEvent.keyDown(filter, { key: 'U', code: 'KeyU', ctrlKey: true, shiftKey: true });
+
+      await new Promise((r) => setTimeout(r, 50));
+      expect(wrote()).toEqual([]);
+    });
+
+    it('still stages every file on Ctrl+Shift+S typed in the message', async () => {
+      const { container } = await stagedWithAMessage();
+      const summary = container.querySelector('input.summary') as HTMLInputElement;
+      invoke.mockClear();
+
+      await fireEvent.keyDown(summary, { key: 'S', code: 'KeyS', ctrlKey: true, shiftKey: true });
+
+      await waitFor(() => expect(wrote()).toEqual(['stage_paths']));
+    });
+
     const findBar = (container: HTMLElement) => container.querySelector('.find input');
 
     async function findOpen(container: HTMLElement) {
