@@ -3084,3 +3084,86 @@ async fn an_ignored_file_where_the_undo_puts_a_folder_inside_a_tracked_one_refus
 
     assert!(repo.path().join("d/e").is_file());
 }
+
+/// The branch HEAD is on went first, and the checkout back started from a HEAD naming nothing,
+/// where git reads every file the index holds as a change of the user's: undoing a branch made
+/// at another commit and checked out was refused, every time, over changes nobody had.
+#[tokio::test]
+async fn undoing_a_branch_made_at_another_commit_and_checked_out_goes_back() {
+    let repo = TestRepo::new()
+        .write("a.txt", "one\n")
+        .commit("one")
+        .write("a.txt", "two\n")
+        .commit("two");
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "create branch topic",
+        &["checkout", "-q", "-b", "topic", "HEAD~1"],
+    )
+    .await;
+
+    loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+    assert_eq!(repo.git(["branch", "--list", "topic"]).trim(), "");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "two\n"
+    );
+    assert_eq!(repo.git(["status", "--porcelain"]), "");
+}
+
+/// And the redo that follows makes it and checks it out again.
+#[tokio::test]
+async fn redoing_a_branch_made_at_another_commit_and_checked_out_makes_it_again() {
+    let repo = TestRepo::new()
+        .write("a.txt", "one\n")
+        .commit("one")
+        .write("a.txt", "two\n")
+        .commit("two");
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "create branch topic",
+        &["checkout", "-q", "-b", "topic", "HEAD~1"],
+    )
+    .await;
+    loc.undo_step(&runner, true).await.unwrap();
+
+    loc.undo_step(&runner, false).await.unwrap();
+
+    assert_eq!(
+        repo.git(["symbolic-ref", "--short", "HEAD"]).trim(),
+        "topic"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "one\n"
+    );
+}
+
+/// The same with the branch checked out: the old name is made while the new one still stands
+/// in its way unless the new one goes first.
+#[tokio::test]
+async fn the_branch_checked_out_renamed_into_its_own_directory_is_renamed_back() {
+    let repo = TestRepo::new().write("a.txt", "one\n").commit("one");
+    repo.git(["checkout", "-q", "-b", "foo"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "rename foo",
+        &["branch", "-m", "foo", "foo/bar"],
+    )
+    .await;
+
+    loc.undo_step(&runner, true).await.expect("undo applies");
+
+    assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]).trim(), "foo");
+}

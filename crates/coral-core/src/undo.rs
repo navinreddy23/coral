@@ -846,7 +846,23 @@ impl RepoLocation {
         };
 
         // `diff` is called on the current state, so the second side is where to end up.
-        let moves = from.diff(target);
+        let mut moves = from.diff(target);
+        // The branch HEAD leaves for another commit goes once HEAD has left it. Gone first, the
+        // checkout began from a HEAD naming nothing, where git reads every file the index holds
+        // as a change. Not for a rename, whose new name may stand where the old one's
+        // directory has to go, and whose files are the same before and after.
+        let left = match (&files, &from.head_branch) {
+            (Some(_), Some(branch)) => {
+                let name = format!("refs/heads/{branch}");
+                moves
+                    .iter()
+                    .position(|(n, now, then)| {
+                        *n == name && then.is_none() && *now != target.head_oid
+                    })
+                    .map(|at| moves.remove(at))
+            }
+            _ => None,
+        };
         self.move_refs(runner, &moves).await?;
         if let Some(files) = files
             && let Err(e) = self.put_head_back(runner, target, from, files).await
@@ -862,6 +878,10 @@ impl RepoLocation {
                 let _ = self.move_refs(runner, &back).await;
             }
             return Err(e);
+        }
+        if let Some(gone) = left {
+            self.move_refs(runner, std::slice::from_ref(&gone)).await?;
+            moves.push(gone);
         }
         for (name, now, then) in moves {
             self.settle_branch(runner, &name, now.as_deref(), then.as_deref(), target)
