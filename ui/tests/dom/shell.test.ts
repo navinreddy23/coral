@@ -5177,9 +5177,9 @@ describe('a refused push among everything else going on', () => {
         )
       : { what: args.action.kind, conflicted: false, stopped: false, message: '' };
 
-  it('leaves Escape to a tab menu open over the question, and the question up', async () => {
-    // The menu, opened while the push was on its way, stayed over the question, and the
-    // Escape meant for it put the question away.
+  it('puts a tab menu away for the question, leaving it the focus', async () => {
+    // The tab bar's menu stayed drawn over the question with the focus moved off its row, so
+    // an Enter meant for the row answered the question.
     const { container } = await shell({
       ...onFeature(),
       force_plan: { lease, replaces: { kind: 'unproven' } },
@@ -5190,34 +5190,10 @@ describe('a refused push among everything else going on', () => {
     await fireEvent.contextMenu(container.querySelector('.tab') as HTMLElement);
     await waitFor(() => expect(container.querySelector('[role="menu"]')).not.toBeNull());
     const dialog = await question(container);
-
-    await fireEvent.keyDown(document.activeElement ?? window, { key: 'Escape' });
     await new Promise((r) => setTimeout(r, 30));
 
-    expect(container.querySelector('[role="menu"]')).toBeNull();
-    expect(dialog.isConnected, 'the question is still asked').toBe(true);
-  });
-
-  it('answers nothing for Enter on a tab menu row over the question', async () => {
-    // It ran the question's pull from the menu's row.
-    const { container } = await shell({
-      ...onFeature(),
-      force_plan: { lease, replaces: { kind: 'unproven' } },
-      unpushed_merges: false,
-      repo_action: slowRefusal,
-    });
-    await fireEvent.click(toolbarPush(container));
-    await fireEvent.contextMenu(container.querySelector('.tab') as HTMLElement);
-    await waitFor(() => expect(container.querySelector('[role="menu"]')).not.toBeNull());
-    await question(container);
-    await fireEvent.keyDown(document.activeElement ?? window, { key: 'ArrowDown' });
-    const row = document.activeElement as HTMLElement;
-    expect(row.closest('[role="menu"]'), 'the focus is on a row of the menu').not.toBeNull();
-
-    await fireEvent.keyDown(row, { key: 'Enter' });
-    await new Promise((r) => setTimeout(r, 50));
-
-    expect(sent().map((a) => a.kind)).toEqual(['push']);
+    expect(container.querySelector('[role="menu"]'), 'a menu drawn over the question').toBeNull();
+    expect(dialog.contains(document.activeElement), 'the focus is in the question').toBe(true);
   });
 
   it('keeps the tag notice when its replacement is turned away with another tab in front', async () => {

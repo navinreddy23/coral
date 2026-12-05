@@ -85,6 +85,7 @@
   import type { HostKey, IdentityScopes } from '../ipc/types';
   import Menu, { type MenuItem } from './Menu.svelte';
   import { topModal } from './modal';
+  import { closeMenus } from './menus';
   import HostMark, { hostOf, type HostMarkKind } from './HostMark.svelte';
   import RefMark from './RefMark.svelte';
   import Toasts from './Toasts.svelte';
@@ -816,8 +817,9 @@
       // one's notice up and its reload never run.
       question?.answer(null, '');
       // A menu left open drew over the question and took its keys: Escape there put the question
-      // away unseen, and Enter on the menu's item answered it too.
-      menu = null;
+      // away unseen, and Enter on the menu's item answered it too. Every menu, the tab bar's
+      // and a diff's as well as the window's.
+      closeMenus();
       question = {
         ...q,
         answer: (choice, text) => {

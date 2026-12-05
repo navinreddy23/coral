@@ -44,6 +44,7 @@
 
 <script lang="ts">
   import { handBackFocus } from './handback.svelte';
+  import { menuOpen } from './menus';
   import { tick } from 'svelte';
   import Icon from './Icon.svelte';
   import { fitPanel, fitSubmenu } from './placement';
@@ -153,6 +154,7 @@
    * and drew its keyboard ring down the whole graph after every action chosen from a menu.
    */
   handBackFocus();
+  $effect(() => menuOpen(() => onClose()));
 
   /** The rows the arrow keys step through: the open submenu's while focus is in it. */
   function rowsBeside(row: Element | null): HTMLButtonElement[] {
