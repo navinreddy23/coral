@@ -1119,6 +1119,31 @@ fn a_repository_program_is_refused_after_a_branch_include_naming_it_the_older_wa
     assert_eq!(after, before);
 }
 
+/// Following the app level clears what the repository's own files set, and the working tree's
+/// `config.worktree` is one of them: read as unset by the repository's file, its key and format
+/// were dropped from the save, which said it was done while git went on reading them.
+#[test]
+fn following_the_app_level_says_where_the_working_tree_s_signing_is() {
+    let (repo, _home) = hermetic();
+    repo.git(["config", "extensions.worktreeConfig", "true"]);
+    repo.git(["config", "--local", "commit.gpgsign", "true"]);
+    repo.git(["config", "--worktree", "user.signingkey", "WTKEY"]);
+    repo.git(["config", "--worktree", "gpg.format", "ssh"]);
+
+    let refused = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(async {
+            let runner = GitRunner::discover().await.unwrap();
+            let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+            loc.set_signing_local(&runner, &SigningOverrides::default(), SigningFormat::Ssh)
+                .await
+        })
+        .unwrap_err();
+
+    assert!(refused.to_string().contains("config.worktree"), "{refused}");
+    assert_eq!(repo.git(["config", "--local", "commit.gpgsign"]), "true");
+}
+
 /// This working tree's own file names the program the older way, which git reads over the
 /// repository's newer name: saved there, git went on running the working tree's.
 #[test]

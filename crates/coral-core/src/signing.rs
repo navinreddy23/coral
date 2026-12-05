@@ -244,6 +244,12 @@ impl RepoLocation {
                     own.push(entry);
                 }
             }
+            // The working tree's own `config.worktree` is one of them, read as unset by the
+            // file a save writes: dropped from the save as unchanged, git went on reading it.
+            let cleared: Vec<(&str, bool)> =
+                own.iter().map(|(key, _)| (key.as_str(), true)).collect();
+            self.config_writable(runner, Scope::Repository, &cleared)
+                .await?;
             entries = own;
         }
         self.save_signing(runner, Scope::Repository, &entries, None)

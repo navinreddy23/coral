@@ -522,7 +522,9 @@ refused half way, it left the repository committing under the profile's name wit
 Its ssh part is saved as an edit of what the repository's own file holds, as its signing part
 is, so what it leaves is not touched: read as unset there, a command or helper the working
 tree's own `config.worktree` sets was cleared to say so, and the whole profile was refused over
-a file it never names.
+a file it never names. Following the app level in the signing pane refuses over a key or
+format `config.worktree` sets, as the ssh pane does: read as unset by the repository's file,
+they were dropped from the save as unchanged, and git went on reading them.
 A half of the identity the profile leaves unset is the repository's own: unset, git dropped the
 emptied `[user]`, the email went into a new one after an include, and the signing key, landing
 there too, was refused with the rest already written. A name emptied, as a blanked field once
