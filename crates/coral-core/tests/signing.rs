@@ -662,3 +662,51 @@ fn a_repository_naming_its_program_the_older_way_reads_as_naming_it() {
         assert_eq!(read.effective.program, "/usr/local/bin/gpg-work");
     });
 }
+
+/// A program named in the settings that is not there is not git saying something Coral cannot
+/// read: the pane said "malformed git signing output" and left the reader to guess.
+#[test]
+fn a_signing_program_that_is_not_there_says_it_could_not_be_started() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let error = rt
+        .block_on(coral_core::signing::list_keys(
+            SigningFormat::OpenPgp,
+            "/nonexistent/gpg-work",
+        ))
+        .unwrap_err();
+
+    assert_eq!(error.code(), "refused", "{error}");
+    let said = error.to_string();
+    assert!(said.starts_with("cannot list signing keys: "), "{said}");
+    assert!(
+        said.contains("/nonexistent/gpg-work could not be started"),
+        "{said}"
+    );
+}
+
+/// One that runs and fails says what it said, under what was being done.
+#[cfg(unix)]
+#[test]
+fn a_signing_program_that_fails_says_what_it_said() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("gpg");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\necho 'gpg: keyring locked' >&2\nexit 2\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let error = rt
+        .block_on(coral_core::signing::list_keys(
+            SigningFormat::OpenPgp,
+            program.to_str().unwrap(),
+        ))
+        .unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "cannot list signing keys: gpg: keyring locked"
+    );
+}

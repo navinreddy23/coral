@@ -447,12 +447,14 @@ pub fn ssh_keys_in(dir: &Path) -> Vec<SigningKey> {
     keys
 }
 
-/// Runs a signing program and returns its stdout.
+/// Runs a signing program and returns its stdout. `doing` names, as "cannot ...", what is
+/// refused when it fails.
 ///
 /// Not [`GitCommand`], which exists to run git and adds git's own arguments to everything. The
 /// passphrase goes on stdin: an argument is visible in `ps` to every process on the machine
 /// for as long as the program runs.
 async fn run(
+    doing: &'static str,
     program: &str,
     args: &[&str],
     stdin: Option<&SecretString>,
@@ -470,9 +472,10 @@ async fn run(
     crate::process::hide_console(&mut built);
     let mut command = tokio::process::Command::from(built);
 
-    let mut child = command.spawn().map_err(|e| CoralError::Protocol {
-        label: "signing",
-        detail: format!("could not run {program}: {e}"),
+    // A program that is not there is the settings' word, not git saying something unreadable.
+    let mut child = command.spawn().map_err(|e| CoralError::Refused {
+        label: doing,
+        detail: format!("{program} could not be started: {e}"),
     })?;
 
     if let Some(mut pipe) = child.stdin.take() {
@@ -486,8 +489,8 @@ async fn run(
     let out = child
         .wait_with_output()
         .await
-        .map_err(|e| CoralError::Protocol {
-            label: "signing",
+        .map_err(|e| CoralError::Refused {
+            label: doing,
             detail: format!("{program} failed: {e}"),
         })?;
 
@@ -495,7 +498,7 @@ async fn run(
         return Ok(out.stdout);
     }
     Err(CoralError::Refused {
-        label: "signing",
+        label: doing,
         detail: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
     })
 }
@@ -517,7 +520,13 @@ pub async fn list_keys(
     match format {
         SigningFormat::Ssh => Ok(ssh_keys_in(&crate::ssh::default_directory())),
         SigningFormat::OpenPgp | SigningFormat::X509 => {
-            let out = run(program, &["--list-secret-keys", "--with-colons"], None).await?;
+            let out = run(
+                "list signing keys",
+                program,
+                &["--list-secret-keys", "--with-colons"],
+                None,
+            )
+            .await?;
             Ok(parse_secret_keys(&out))
         }
     }
@@ -540,7 +549,7 @@ pub async fn generate_key(
 ) -> Result<SigningKey, CoralError> {
     if name.trim().is_empty() || email.trim().is_empty() {
         return Err(CoralError::Refused {
-            label: "signing",
+            label: "generate a signing key",
             detail: "a key needs a name and an email address; set user.name and user.email"
                 .to_owned(),
         });
@@ -562,7 +571,7 @@ pub async fn generate_key(
         "sign",
         "2y",
     ];
-    run(program, &args, Some(passphrase)).await?;
+    run("generate a signing key", program, &args, Some(passphrase)).await?;
 
     let keys = list_keys(SigningFormat::OpenPgp, program).await?;
     keys.into_iter()
