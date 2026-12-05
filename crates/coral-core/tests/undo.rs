@@ -3377,8 +3377,14 @@ async fn a_submodule_with_work_of_its_own_where_the_undo_puts_a_file_refuses() {
     std::fs::write(repo.path().join("lib/b.c"), "b, edited\n").unwrap();
     std::fs::write(repo.path().join("lib/notes.txt"), "mine\n").unwrap();
 
-    assert!(loc.undo_step(&runner, true).await.is_err());
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
 
+    assert!(
+        matches!(&refused, coral_core::CoralError::Refused { detail, .. }
+            if detail == "this puts a file where the submodule lib is, and it has work of its own \
+                that would go with it; commit or stash it there first"),
+        "{refused:?}"
+    );
     assert_eq!(
         std::fs::read_to_string(repo.path().join("lib/b.c")).unwrap(),
         "b, edited\n"

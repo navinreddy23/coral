@@ -1300,7 +1300,8 @@ impl RepoLocation {
             return Err(CoralError::Refused {
                 label,
                 detail: format!(
-                    "this puts a file where the submodule {path} is, and it has work of its own                      that would go with it; commit or stash it there first"
+                    "this puts a file where the submodule {path} is, and it has work of its own \
+                     that would go with it; commit or stash it there first"
                 ),
             });
         }
