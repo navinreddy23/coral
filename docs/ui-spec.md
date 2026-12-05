@@ -447,6 +447,10 @@ Escape closes whatever is on top, and only that, wherever the focus is in it: a 
 or a name being edited before the sheet it is in, a sheet first, then a file open over the
 graph, then a new tab's start page. The palette opens over a sheet such as Preferences; the
 help sheet and Preferences open over no other dialog, and `Ctrl+/` closes the help sheet again.
+Over a sheet the palette offers no command that opens a view of its own (Preferences, the code
+search, Recover, the activity logs, a new submodule's form), and the gear's Settings and the
+profile chip's Manage profiles are not offered under one: drawn beneath it, such a view took
+the keys out of sight, and Escape closed it rather than the sheet in front.
 Whatever closes hands the focus back to where it was.
 
 ## Profiles

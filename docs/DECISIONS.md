@@ -434,8 +434,14 @@ Sent back as read and compared with what was there, a command written since unse
 save of the helper, and a key pinned since went back to the one read. The signing pane saves
 the same way: the app level alone reads `commit.gpgsign` from an `includeIf` as unset, and the
 `false` sent back for it, written after the include, turned signing off for every repository
-the include was for. "Follow every repository's settings" is asked for outright and clears
-every override, whatever was read; so does applying a profile, which writes what it sets.
+the include was for. A repository's signing form shows what applies there, its own values and
+otherwise the effective ones, and sends its own value for each field left alone: filled from
+the app level, which cannot see an include for this repository, a save of the tags box wrote
+the app level's key and `commit.gpgsign = false` into a repository the include signed.
+"Follow every repository's settings" is asked for outright and clears every override,
+whatever was read, every credential helper the repository lists with it, an empty one ahead of
+the rest still turning the app level's away; so does applying a profile, which writes what it
+sets.
 
 A pin is a key only word for word. `ssh -i <key>`, with or without `IdentitiesOnly`, lets
 `~/.ssh/config` offer another key first, and a path the shell reads more into (`$HOME`, a
@@ -463,8 +469,9 @@ Git Credential Manager writes one. A save goes to the level's own file, which gi
 the files it includes, so a key read from one of those is not saved over: written beside the
 include it changed nothing, or half a save took, a new signing format with the old key, and
 every signed commit failed. A save that would change such a key is refused before anything is
-written, naming the file to change it in. `gpg.program` is read as the openpgp program at every
-level, as git reads it, not only at the app level.
+written, naming the file to change it in. git runs whichever of `gpg.program` and
+`gpg.openpgp.program` it reads last, at every level, so that is the program read, and a change
+goes under that name; cleared, both names go, or the other is the one git runs.
 
 Where in its file a level's value goes decides what an include does to it, conditional or not,
 and a conditional include that is not this repository's is not seen from it at all. A key new
@@ -474,14 +481,21 @@ and those signed in with the personal key. A cleared key gives way to an include
 level's own value, which comes back: the agent was chosen and every repository ran the
 included key. So a save that would land a key after an include that sets it, or clear one an
 include ahead of it sets, is refused, naming that file; a value replaced where it stands stays
-ahead of or after whatever it was. A section with nothing in it is not listed, so one ahead of
-an include reads as the end, and is refused. `credential.helper` is a list git asks in turn,
+ahead of or after whatever it was. Where git adds a key is read off a copy of the level's file
+git has added it to: a section holding only a comment lists nothing, and git wrote into one
+after the include a key that read as landing ahead of it. An include is followed as git follows
+it, ten deep, whatever its condition: the level is read for more repositories than the one
+open, and an `includeIf` inside an included file, weighed against the open repository, read as
+setting nothing for every other. `credential.helper` is a list git asks in turn,
 so an include's helper is neither hidden nor brought back, and the rule leaves it out. A
 working tree's own `config.worktree` is read over the repository's file once
 `extensions.worktreeConfig` is on, so a key set there is refused at the repository level, not
 saved where it changes nothing. Applying a profile checks its ssh and signing parts against
-these rules before writing any part: refused half way, it left the repository committing
-under the profile's name with the old key.
+these rules before writing any part, and writes its identity first, through the same checks:
+refused half way, it left the repository committing under the profile's name with the old key.
+A half of the identity the profile leaves unset is the repository's own: unset, git dropped the
+emptied `[user]`, the email went into a new one after an include, and the signing key, landing
+there too, was refused with the rest already written.
 
 ## A forced push stands on what was read
 
@@ -498,7 +512,9 @@ So `lease.rs` reads a plan once, the remote-tracking value `X` and the branch's 
 force is `--force-with-lease=refs/heads/<b>:X <remote> <tip>^{commit}:refs/heads/<b>`: an
 explicit expectation, an explicit source, an explicit destination and no `+`. The `^{commit}`
 is there because git reads a source as a ref name before an object id, and a branch may be
-named with forty hex digits. A fetch in between makes
+named with forty hex digits. A pre-push hook is told that source as the local ref, where a plain
+push names `refs/heads/<b>`, so a hook that goes by the local ref's name passes the force by;
+the remote ref still names the branch, and the pinned source is the point of the force. A fetch in between makes
 it "stale info", and the branch having moved here is refused before git is asked. Not
 `--force-if-includes`: with an explicit expectation git ignores it (git-push(1)). The cost is
 that an object id cannot carry `--set-upstream`, so a force leaves the upstream as it was.
