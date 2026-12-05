@@ -2898,6 +2898,45 @@ async fn an_undo_that_fails_after_switching_can_be_redone() {
     );
 }
 
+/// The same for a branch made and checked out: the switch was taken, and the branch it left,
+/// which goes once HEAD is off it, stayed, so the redo said it had moved since, for good.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_undo_of_a_new_branch_that_fails_after_switching_still_deletes_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let repo = TestRepo::new()
+        .write("a.txt", "one\n")
+        .commit("one")
+        .write("a.txt", "two\n")
+        .commit("two");
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "create branch x",
+        &["checkout", "-q", "-b", "x", "HEAD~1"],
+    )
+    .await;
+    let hook = repo.path().join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\n: > \"$(git rev-parse --git-dir)/index.lock\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+    assert_eq!(repo.git(["branch", "--list", "x"]), "");
+    std::fs::remove_file(&hook).unwrap();
+    std::fs::remove_file(repo.path().join(".git/index.lock")).unwrap();
+    loc.undo_step(&runner, false).await.unwrap();
+    assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]).trim(), "x");
+}
+
 /// A merge on `main`, with `config.ini` edited here and marked `--assume-unchanged`, as a
 /// local setting kept out of commits is. `edited` leaves the file as committed instead.
 fn merged_beside_a_file_taken_on_trust(edited: bool) -> TestRepo {

@@ -933,9 +933,24 @@ impl RepoLocation {
                     .map(|(name, now, then)| (name.clone(), then.clone(), now.clone()))
                     .collect();
                 let _ = self.move_refs(runner, &back).await;
+            } else if self.head_is(runner, target).await {
+                // HEAD went where the step puts it, so the step is taken and the rest of it
+                // goes too: the branch it left stayed, and the redo said it had moved since.
+                let _ = self.finish_refs(runner, moves, left, target).await;
             }
             return Err(e);
         }
+        self.finish_refs(runner, moves, left, target).await
+    }
+
+    // What follows the files: the branch HEAD left goes, and each branch moved is settled.
+    async fn finish_refs(
+        &self,
+        runner: &GitRunner,
+        mut moves: Vec<Move>,
+        left: Option<Move>,
+        target: &RefSnapshot,
+    ) -> Result<(), CoralError> {
         if let Some(gone) = left {
             self.move_refs(runner, std::slice::from_ref(&gone)).await?;
             moves.push(gone);
