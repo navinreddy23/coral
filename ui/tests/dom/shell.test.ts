@@ -2324,6 +2324,76 @@ describe('the shell', () => {
       expect(rejectionUp(container), 'the rejection is still up').toBe(true);
     });
 
+    // "Replace v1" turned away again, by a hook or as stale, took the first notice down while
+    // the remote kept its own v1.
+    for (const landed of [true, false]) {
+      it(`${landed ? 'takes down' : 'keeps'} a tag's rejection when replacing it ${landed ? 'lands' : 'is turned away'}`, async () => {
+        const { container } = await shell({
+          repo_refs: [
+            {
+              name: 'refs/tags/v1',
+              short: 'v1',
+              kind: { kind: 'tag' },
+              target: frameOids[0] ?? 'e'.repeat(40),
+              peeled: null,
+              upstream: null,
+              ahead: 0,
+              behind: 0,
+              row: 0,
+            },
+          ],
+          repo_action: (args: { action: { kind: string; forceWithLease?: boolean } }) => {
+            if (args.action.forceWithLease !== true) {
+              return {
+                what: 'push',
+                conflicted: true,
+                stopped: false,
+                message: 'refs/tags/v1 -> refs/tags/v1 [rejected] (already exists)',
+              };
+            }
+            return landed
+              ? { what: 'push', conflicted: false, stopped: false, message: '' }
+              : {
+                  what: 'push',
+                  conflicted: true,
+                  stopped: false,
+                  message: 'refs/tags/v1 -> refs/tags/v1 [remote rejected] (pre-receive hook declined)',
+                };
+          },
+        });
+        await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+        const pill = await waitFor(() => {
+          const found = [...container.querySelectorAll('button.pill')].find((b) =>
+            b.getAttribute('title')?.startsWith('v1\n'),
+          );
+          if (!found) throw new Error('no v1 pill');
+          return found as HTMLElement;
+        });
+        await fireEvent.contextMenu(pill);
+        const item = await waitFor(() => {
+          const found = [...container.querySelectorAll('.menu .label')].find(
+            (e) => e.textContent?.trim() === 'Push v1 to origin',
+          );
+          if (!found) throw new Error('no push item');
+          return found.closest('button') as HTMLButtonElement;
+        });
+        await fireEvent.click(item);
+        const question = await waitFor(() => {
+          const d = container.querySelector('[role="dialog"]');
+          if (!d?.textContent?.includes('The remote refused it')) throw new Error('no question');
+          return d as HTMLElement;
+        });
+        await choose(question, 'Replace v1 on the remote');
+
+        await waitFor(() => expect(sent()).toHaveLength(2));
+        await new Promise((r) => setTimeout(r, 50));
+        const first = [...container.querySelectorAll('.toast')].some((t) =>
+          t.textContent?.includes('already exists'),
+        );
+        expect(first).toBe(!landed);
+      });
+    }
+
     it('takes the rejection down once the force from the question lands', async () => {
       const { container } = await shell(forcedFromTheQuestion(true));
       await choose(await refusal(container), 'Force push');

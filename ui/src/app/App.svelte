@@ -1712,6 +1712,9 @@
    * put back — took each step's repository from whichever tab was in front as it started, and
    * another tab chosen meanwhile had the rest of the chain run in it. Every read after an await
    * asks again whether that repository is still the one in front.
+   *
+   * False for a push the remote turned away, which ran without failing: a tag's replacement
+   * declined too took down the notice that the remote kept its own.
    */
   async function act(action: Action, at: string | null = null): Promise<boolean> {
     const path = at ?? info?.path;
@@ -1855,7 +1858,7 @@
       if (opened) info = opened;
       await focusHead();
     }
-    return true;
+    return !((action.kind === 'push' || action.kind === 'forcePush') && outcome.conflicted);
   }
 
   /**
