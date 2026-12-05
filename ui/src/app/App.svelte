@@ -1552,6 +1552,9 @@
     // A key typed in the shell is the shell's, and xterm passes Ctrl+Shift with a letter on:
     // one slip there staged or unstaged every file, a staging built hunk by hunk thrown away.
     if (group === 'Repo actions' && typedInTerminal(target)) return false;
+    // The start page has no repository on it, and the one behind still answered: Ctrl+Shift+S
+    // staged every file there and Ctrl+Z undid its last operation.
+    if ((group === 'Repo actions' || id === 'undo' || id === 'redo') && showStart) return false;
     // Every field reads keys as the commit box does: Ctrl+Enter in the code search's paths
     // committed the half-written message.
     if (FROM_THE_MESSAGE.has(id) && isTextTarget(target) && !inCommitBox(target)) return false;

@@ -6341,6 +6341,50 @@ describe('where the keys go after a question, and what opens over work that wait
   });
 });
 
+describe('keys pressed on the start page', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('change nothing in the repository beneath it', async () => {
+    // A page with no repository on it, and the one behind it still answered: Ctrl+Shift+S
+    // staged every file there, Ctrl+Z undid its last operation, Ctrl+B asked for a branch.
+    const status = {
+      entries: [
+        { path: 'a.txt', index: 'unmodified', worktree: 'modified', oldPath: null },
+        { path: 'b.txt', index: 'modified', worktree: 'unmodified', oldPath: null },
+      ],
+      conflicted: [],
+    };
+    const { container } = await shell({
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      ssh_keys: [],
+      repo_status: status,
+      stage_paths: status,
+      repo_action: { what: 'undo', conflicted: false, stopped: false, message: '' },
+    });
+    await waitFor(() => expect(invoke.mock.calls.some(([c]) => c === 'repo_status')).toBe(true));
+    await fireEvent.keyDown(window, { key: 't', ctrlKey: true });
+    await waitFor(() => {
+      if (!container.querySelector('.start')) throw new Error('no start page yet');
+    });
+    (document.activeElement as HTMLElement | null)?.blur();
+    invoke.mockClear();
+
+    for (const [key, shiftKey] of [['S', true], ['U', true], ['z', false], ['y', false]] as const) {
+      await fireEvent.keyDown(document.body, { key, code: `Key${key.toUpperCase()}`, ctrlKey: true, shiftKey });
+    }
+    await fireEvent.keyDown(document.body, { key: 'b', code: 'KeyB', ctrlKey: true });
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect(container.querySelector('.start')).not.toBeNull();
+    const acted = invoke.mock.calls.map(([cmd]) => cmd).filter((cmd) => /stage|repo_action/u.test(cmd));
+    expect(acted).toEqual([]);
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  });
+});
+
 describe('keys typed in the terminal', () => {
   beforeEach(() => {
     invoke.mockReset();
