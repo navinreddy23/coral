@@ -5885,3 +5885,152 @@ describe('what the palette and the menus offer over a sheet', () => {
     expect(document.querySelector('[role="dialog"][aria-label="Activity logs"]')).toBeNull();
   });
 });
+
+describe('where the keys go after a question, and what opens over work that waited', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+  const BEHIND = 'refs/heads/feature -> refs/heads/feature [rejected] (non-fast-forward)';
+  const lease = { remote: 'origin', branch: 'feature', expect: 'a'.repeat(40), tip: 'b'.repeat(40), urls: ['/srv/origin.git'] };
+
+  function refusing(over: Record<string, unknown> = {}): Record<string, unknown> {
+    const ref = (name: string, short: string, kind: Record<string, string>, row: number) => ({
+      name, short, kind, target: frameOids[row] ?? 'c'.repeat(40), peeled: null,
+      upstream: null as string | null, ahead: 0, behind: 0, row,
+    });
+    return {
+      open_repo: { path: REPO, gitDir: `${REPO}/.git`, gitVersion: '2.43.0', head: { kind: 'branch', name: 'feature' }, state: 'clean', commitGraph: true },
+      repo_refs: [
+        { ...ref('refs/heads/feature', 'feature', { kind: 'local_branch' }, 0), upstream: 'origin/feature' },
+        ref('refs/remotes/origin/feature', 'origin/feature', { kind: 'remote_branch', remote: 'origin' }, 1),
+      ],
+      force_plan: { lease, replaces: { kind: 'unproven' } },
+      unpushed_merges: false,
+      repo_action: () => ({ what: 'push', conflicted: true, stopped: false, message: BEHIND }),
+      terminal_open: { id: 11, shell: '/bin/sh' },
+      terminal_listening: null,
+      terminal_resize: null,
+      terminal_write: null,
+      terminal_close: null,
+      ...over,
+    };
+  }
+
+  async function push(container: HTMLElement) {
+    const button = [...container.querySelectorAll('.actions button')].find((b) => b.textContent?.trim() === 'Push');
+    await fireEvent.click(button as HTMLButtonElement);
+  }
+
+  async function refusal(container: HTMLElement, not: Element | null = null): Promise<HTMLElement> {
+    return waitFor(() => {
+      const d = container.querySelector<HTMLElement>('[role="dialog"]');
+      if (d === null || d === not || !d.textContent?.includes('The remote refused it')) throw new Error('no refusal');
+      return d;
+    });
+  }
+
+  async function escapeFrom(container: HTMLElement, dialog: HTMLElement) {
+    await fireEvent.keyDown(dialog, { key: 'Escape' });
+    await waitFor(() => expect(container.querySelector('[role="dialog"]')).toBeNull());
+    await new Promise((r) => setTimeout(r, 30));
+  }
+
+  function sentKinds(): string[] {
+    return invoke.mock.calls
+      .filter(([cmd]) => cmd === 'repo_action')
+      .map(([, args]) => (args as { action: { kind: string } }).action.kind);
+  }
+
+  for (const twice of [false, true]) {
+    it(`gives the focus back to where it was after ${twice ? 'a question asked over another' : 'a question'}`, async () => {
+      // Built before the one it replaced was taken down, the second question took that one's
+      // panel for where the focus had been, and handed it to the page when it closed.
+      const { container } = await shell(refusing());
+      const row = container.querySelector('li.row button.hit') as HTMLButtonElement;
+      row.focus();
+      await push(container);
+      const first = await refusal(container);
+      if (twice) {
+        await push(container);
+        await refusal(container, first);
+      }
+      await escapeFrom(container, container.querySelector('[role="dialog"]') as HTMLElement);
+      expect(document.activeElement).toBe(row);
+    });
+  }
+
+  it('hands the keys back to the terminal after a refusal asked over another', async () => {
+    // On the page, the keys meant for the shell went to the window: Ctrl+Z undid the last
+    // operation.
+    const { container } = await shell(refusing());
+    const keys = await waitFor(() => {
+      const t = container.querySelector<HTMLTextAreaElement>('.term textarea');
+      if (!t) throw new Error('no terminal');
+      return t;
+    });
+    keys.focus();
+    await push(container);
+    const first = await refusal(container);
+    await push(container);
+    await escapeFrom(container, await refusal(container, first));
+    expect(document.activeElement).toBe(keys);
+    await fireEvent.keyDown(document.activeElement ?? window, { key: 'z', ctrlKey: true });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(sentKinds()).not.toContain('undo');
+  });
+
+  it('gives the focus back to what had it before a menu the question put away', async () => {
+    const { container } = await shell(
+      refusing({
+        repo_action: () =>
+          new Promise((resolve) =>
+            setTimeout(() => resolve({ what: 'push', conflicted: true, stopped: false, message: BEHIND }), 80),
+          ),
+      }),
+    );
+    const row = container.querySelector('li.row button.hit') as HTMLButtonElement;
+    await push(container);
+    row.focus();
+    const pill = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>('button.pill');
+      if (!found) throw new Error('no pill');
+      return found;
+    });
+    await fireEvent.contextMenu(pill);
+    await waitFor(() => expect(container.querySelector('.menu')).not.toBeNull());
+    const asked = await refusal(container);
+    expect(container.querySelector('.menu')).toBeNull();
+    await escapeFrom(container, asked);
+    expect(document.activeElement).toBe(row);
+  });
+
+  it('gives the focus back to the row after a question asked from its menu', async () => {
+    const { container } = await shell({
+      repo_refs: [
+        { name: 'refs/tags/v1', short: 'v1', kind: { kind: 'tag' }, target: frameOids[0] ?? 'e'.repeat(40), peeled: null, upstream: null, ahead: 0, behind: 0, row: 0 },
+      ],
+    });
+    const row = container.querySelector('li.row button.hit') as HTMLButtonElement;
+    row.focus();
+    const pill = await waitFor(() => {
+      const found = [...container.querySelectorAll<HTMLElement>('button.pill')].find((b) => b.getAttribute('title')?.startsWith('v1'));
+      if (!found) throw new Error('no v1 pill');
+      return found;
+    });
+    await fireEvent.contextMenu(pill);
+    const item = await waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLElement>('.menu button.row')].find((b) => /Delete/u.test(b.textContent ?? ''));
+      if (!found) throw new Error('no delete item');
+      return found;
+    });
+    await fireEvent.click(item);
+    const asked = await waitFor(() => {
+      const d = container.querySelector<HTMLElement>('[role="dialog"]');
+      if (!d) throw new Error('no question');
+      return d;
+    });
+    await escapeFrom(container, asked);
+    expect(document.activeElement).toBe(row);
+  });
+});
