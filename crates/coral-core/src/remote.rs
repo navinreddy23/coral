@@ -225,6 +225,26 @@ impl PushOpts {
     }
 }
 
+// One URL of a `remote -v` line and whether a push goes to it: "<url> (fetch)", with a partial
+// clone's filter after it as "<url> (fetch) [blob:none]", or nothing at all for a remote with
+// only a push URL; "<url> (push)". See `get_one_entry` in git's builtin/remote.c.
+fn listed_url(rest: &[u8]) -> (String, bool) {
+    let rest = match rest.rfind(" (fetch) [") {
+        Some(at) if rest.ends_with(b"]") => &rest[..at + " (fetch)".len()],
+        _ => rest,
+    };
+    let (url, pushes) = match rest.strip_suffix(b" (push)") {
+        Some(url) => (url, true),
+        None => (rest.strip_suffix(b" (fetch)").unwrap_or(rest), false),
+    };
+    // Bytes that are not UTF-8 are escaped rather than replaced: replaced, two URLs read as one
+    // and a push to the one was taken for a push to the other.
+    let text = url
+        .to_str()
+        .map_or_else(|_| url.escape_ascii().to_string(), str::to_owned);
+    (text, pushes)
+}
+
 impl RepoLocation {
     /// Lists configured remotes.
     ///
@@ -238,20 +258,17 @@ impl RepoLocation {
         // "<name>\t<url> (fetch)", then a "(push)" line for each URL a push goes to.
         let mut remotes: Vec<Remote> = Vec::new();
         for line in out.stdout.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
-            let text = line.to_str_lossy();
-            let Some((name, rest)) = text.split_once('\t') else {
+            let Some((name, rest)) = line.split_once_str("\t") else {
                 continue;
             };
-            let Some((url, kind)) = rest.rsplit_once(' ') else {
-                continue;
-            };
-
+            let name = name.to_str_lossy();
+            let (url, pushes) = listed_url(rest);
             match remotes.iter_mut().find(|r| r.name == name) {
-                Some(existing) if kind == "(push)" => existing.push_urls.push(url.to_owned()),
+                Some(existing) if pushes => existing.push_urls.push(url),
                 Some(_) => {}
                 None => remotes.push(Remote {
-                    name: name.to_owned(),
-                    fetch_url: url.to_owned(),
+                    name: name.into_owned(),
+                    fetch_url: url,
                     push_urls: Vec::new(),
                 }),
             }

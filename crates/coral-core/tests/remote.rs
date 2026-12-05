@@ -118,6 +118,67 @@ async fn every_push_url_is_listed_in_the_order_git_pushes_to_them() {
     assert_eq!(remotes[0].push_urls, ["/srv/b.git", "/srv/a.git"]);
 }
 
+/// A partial clone's fetch line ends with its filter, `<url> (fetch) [blob:none]`, and the
+/// filter was read as the line's kind: the remote fetched from `<url> (fetch)` and so read as
+/// pushing somewhere it did not fetch from.
+#[tokio::test]
+async fn a_partial_clone_s_filter_is_not_part_of_its_url() {
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    let (runner, loc) = open(&repo).await;
+    repo.git(["remote", "add", "origin", "/srv/a.git"]);
+    repo.git(["config", "remote.origin.partialclonefilter", "blob:none"]);
+
+    let remotes = loc.remotes(&runner).await.unwrap();
+
+    assert_eq!(remotes.len(), 1);
+    assert_eq!(remotes[0].fetch_url, "/srv/a.git");
+    assert_eq!(remotes[0].push_urls, ["/srv/a.git"]);
+}
+
+/// git lists a remote with a push URL and no URL by its name alone, and the push URL was read
+/// as where it fetched from: a push to a fork read as one to where the branch came from.
+#[tokio::test]
+async fn a_remote_with_only_a_push_url_fetches_from_nowhere() {
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    let (runner, loc) = open(&repo).await;
+    repo.git(["config", "remote.origin.pushurl", "/srv/fork.git"]);
+    repo.git([
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+
+    let remotes = loc.remotes(&runner).await.unwrap();
+
+    assert_eq!(remotes.len(), 1);
+    assert_eq!(remotes[0].fetch_url, "");
+    assert_eq!(remotes[0].push_urls, ["/srv/fork.git"]);
+}
+
+/// URLs that differ only in bytes that are not UTF-8 read as one URL once decoded lossily.
+#[cfg(unix)]
+#[tokio::test]
+async fn urls_that_differ_only_in_bytes_that_are_not_text_stay_apart() {
+    use std::os::unix::ffi::OsStrExt;
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    let (runner, loc) = open(&repo).await;
+    let named = |bytes: &[u8]| std::ffi::OsStr::from_bytes(bytes).to_owned();
+    repo.git([
+        named(b"config"),
+        named(b"remote.origin.url"),
+        named(b"/srv/r\xfe.git"),
+    ]);
+    repo.git([
+        named(b"config"),
+        named(b"remote.origin.pushurl"),
+        named(b"/srv/r\xff.git"),
+    ]);
+
+    let remotes = loc.remotes(&runner).await.unwrap();
+
+    assert_ne!(remotes[0].push_urls, [remotes[0].fetch_url.clone()]);
+}
+
 #[tokio::test]
 async fn pushes_a_new_branch_and_reports_it() {
     let (repo, _home, origin) = with_origin();

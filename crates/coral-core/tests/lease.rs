@@ -93,6 +93,17 @@ async fn a_branch_rebased_onto_a_moved_main_replaces_only_its_own_commits() {
     assert_eq!(plan(&repo).await.replaces, Replaces::OwnOnly { commits: 2 });
 }
 
+/// A partial clone writes its filter after the fetch URL, which read as another URL than the
+/// one it pushes to, and nothing was planned for any branch.
+#[tokio::test]
+async fn a_partial_clone_is_planned_as_any_other() {
+    let (repo, _home, _origin) = pushed_feature();
+    repo.git(["config", "remote.origin.partialclonefilter", "blob:none"]);
+    amend(&repo, "b, as reviewed\n");
+
+    assert_eq!(plan(&repo).await.replaces, Replaces::OwnOnly { commits: 1 });
+}
+
 /// A clone of `origin` by this person, with one commit of its own pushed on `main`.
 fn a_clone_that_pushed_on_main(origin: &Path) -> Teammate {
     let clone = same_person_elsewhere(origin);
