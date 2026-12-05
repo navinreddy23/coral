@@ -161,6 +161,45 @@ describe('the commit signing pane', () => {
     });
   });
 
+  it('fills the repository form with what applies here, and sends only what was changed', async () => {
+    // Signed through an include in the user's own file, which the app level, read where no
+    // repository is, cannot see. Sent whole, the save wrote the app level's key over it and
+    // turned commit signing off, where only the tags box was touched.
+    const { container } = pane({
+      effective: { format: 'openpgp', program: '', key: WORK, signCommits: true, signTags: false },
+    });
+    await waitFor(() => {
+      expect(field<HTMLSelectElement>(container, '#key').value).toBe(WORK);
+    });
+    const boxes = [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    expect(boxes[0]?.checked).toBe(true);
+
+    await fireEvent.click(boxes[1] as HTMLInputElement);
+    await fireEvent.click(
+      [...container.querySelectorAll('footer button')].at(-1) as HTMLButtonElement,
+    );
+
+    await waitFor(() => {
+      const call = invoke.mock.calls.find(([cmd]) => cmd === 'signing_set_repo');
+      if (!call) throw new Error('not saved');
+      const sent = call[1] as { overrides: unknown; read: unknown };
+      expect(sent.overrides).toEqual({
+        format: null,
+        program: null,
+        key: null,
+        signCommits: null,
+        signTags: true,
+      });
+      expect(sent.read).toEqual({
+        format: null,
+        program: null,
+        key: null,
+        signCommits: null,
+        signTags: null,
+      });
+    });
+  });
+
   it('switching to the app level shows the app values', async () => {
     const { container } = pane({
       local: { format: null, program: null, key: WORK, signCommits: null, signTags: null },

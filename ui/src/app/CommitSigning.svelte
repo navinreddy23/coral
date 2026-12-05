@@ -3,7 +3,7 @@
   import Icon from './Icon.svelte';
   import { openInBrowser, pickProgram } from '../ipc/commands';
   import type { SigningConfig, SigningFormat } from '../ipc/types';
-  import { defaultProgram, type SigningState } from '../state/signing.svelte';
+  import { defaultProgram, repoOverrides, type SigningState } from '../state/signing.svelte';
 
   const { signing }: { signing: SigningState } = $props();
 
@@ -20,24 +20,29 @@
    * program name never becomes the one git runs.
    */
   let draft = $state<SigningConfig | null>(null);
+  /** What the form was filled with, so a save can tell what was changed in it. */
+  let filled: SigningConfig | null = null;
   let passphrase = $state('');
 
   // Reloaded whenever the level changes or the engine answers, so the form always starts from
-  // what that level actually holds rather than from the last thing typed at the other one.
+  // what that level actually holds rather than from the last thing typed at the other one. A
+  // repository's form shows what applies there: the app level is read where no repository is,
+  // and an include for this one is not in it.
   $effect(() => {
     const scopes = signing.scopes;
     const level = signing.level;
     if (!scopes) return;
-    draft =
+    filled =
       level === 'app'
         ? { ...scopes.global }
         : {
-            format: scopes.local.format ?? scopes.global.format,
-            program: scopes.local.program ?? scopes.global.program,
-            key: scopes.local.key ?? scopes.global.key,
-            signCommits: scopes.local.signCommits ?? scopes.global.signCommits,
-            signTags: scopes.local.signTags ?? scopes.global.signTags,
+            format: scopes.local.format ?? scopes.effective.format,
+            program: scopes.local.program ?? scopes.effective.program,
+            key: scopes.local.key ?? scopes.effective.key,
+            signCommits: scopes.local.signCommits ?? scopes.effective.signCommits,
+            signTags: scopes.local.signTags ?? scopes.effective.signTags,
           };
+    draft = { ...filled };
   });
 
   /** Which fields this repository sets itself, so the form can mark them. */
@@ -56,16 +61,9 @@
     if (!draft) return;
     if (signing.level === 'app') {
       void signing.saveApp(draft);
-    } else {
-      // Everything the repository is being told, as an override. Clearing one is done with
-      // "Inherit from app settings", which is a different action and says so.
-      void signing.saveRepo({
-        format: draft.format,
-        program: draft.program === '' ? null : draft.program,
-        key: draft.key === '' ? null : draft.key,
-        signCommits: draft.signCommits,
-        signTags: draft.signTags,
-      });
+    } else if (signing.scopes && filled) {
+      // Clearing every override is "Inherit from app settings", which says so.
+      void signing.saveRepo(repoOverrides(signing.scopes.local, filled, draft));
     }
   }
 </script>

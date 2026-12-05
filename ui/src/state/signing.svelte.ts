@@ -15,6 +15,28 @@ import type {
   SigningScopes,
 } from '../ipc/types';
 
+/**
+ * What a repository's form overrides: each field changed from what the form was filled with,
+ * and each left alone as the repository has it now, an override or none. Sent whole, a field
+ * shown from another level was written over this one, and an include signing the repository,
+ * which the app level cannot see, was turned off by a save of the tags box.
+ */
+export function repoOverrides(
+  own: SigningOverrides,
+  filled: SigningConfig,
+  draft: SigningConfig,
+): SigningOverrides {
+  const changed = (field: keyof SigningConfig) => draft[field] !== filled[field];
+  const named = (value: string) => (value === '' ? null : value);
+  return {
+    format: changed('format') ? draft.format : own.format,
+    program: changed('program') ? named(draft.program) : own.program,
+    key: changed('key') ? named(draft.key) : own.key,
+    signCommits: changed('signCommits') ? draft.signCommits : own.signCommits,
+    signTags: changed('signTags') ? draft.signTags : own.signTags,
+  };
+}
+
 /** Which level the settings screen is editing. */
 export type Level = 'app' | 'repo';
 
