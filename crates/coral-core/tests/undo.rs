@@ -1925,6 +1925,65 @@ async fn a_checkout_from_an_orphan_branch_undone_keeps_only_what_was_staged_ther
     assert!(repo.path().join("o.txt").exists());
 }
 
+/// What was staged on the branch with no commit is what an undo back to it leaves: files the
+/// step's commit holds too, staged there before it, are not the step's to take away. git's
+/// own `checkout --orphan` keeps every file staged, and undoing the checkout of main from
+/// there took them all off the disk.
+#[tokio::test]
+async fn a_checkout_from_a_fresh_orphan_branch_undone_keeps_every_file_it_had_staged() {
+    let repo = TestRepo::new()
+        .write("m.txt", "main\n")
+        .write("d/x", "x\n")
+        .commit("main");
+    repo.git(["checkout", "-q", "--orphan", "lone"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "checkout main",
+        &["checkout", "-q", "main"],
+    )
+    .await;
+
+    loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]), "refs/heads/lone");
+    assert_eq!(repo.git(["ls-files"]), "d/x\nm.txt");
+    assert!(repo.path().join("m.txt").exists());
+    assert!(repo.path().join("d/x").exists());
+}
+
+/// A soft reset from a branch with no commit to one that holds some of what was staged: the
+/// undo took those off the disk and out of the index, keeping only what the commit lacked.
+#[tokio::test]
+async fn a_soft_reset_from_a_branch_with_no_commit_undone_keeps_what_was_staged() {
+    let repo = TestRepo::new()
+        .write("b", "b\n")
+        .write("d/a", "a\n")
+        .commit("main");
+    repo.git(["checkout", "-q", "--orphan", "fresh"]);
+    std::fs::write(repo.path().join("e"), "e\n").unwrap();
+    repo.git(["add", "e"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "reset fresh to main",
+        &["reset", "-q", "--soft", "main"],
+    )
+    .await;
+
+    loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]), "refs/heads/fresh");
+    assert_eq!(repo.git(["ls-files"]), "b\nd/a\ne");
+    for file in ["b", "d/a", "e"] {
+        assert!(repo.path().join(file).exists(), "{file}");
+    }
+}
+
 /// Taking those files away loses an edit made to one since, so the undo is refused then,
 /// with nothing moved.
 #[tokio::test]

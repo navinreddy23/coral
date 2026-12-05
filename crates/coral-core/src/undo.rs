@@ -24,6 +24,11 @@ pub struct RefSnapshot {
     /// Absent from journals written before it, which carry only `upstreams`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub branch_settings: BTreeMap<String, Vec<(String, Option<String>)>>,
+    /// What was staged, as a tree, where HEAD had no commit yet: what an undo back to that
+    /// moment leaves in the index and the files. Absent wherever HEAD had one, and from
+    /// journals written before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged: Option<String>,
 }
 
 /// A branch's `branch.<name>.remote` and `branch.<name>.merge`.
@@ -566,6 +571,7 @@ impl JournalEntry {
     fn leads_to(&self, next: &RefSnapshot) -> bool {
         let refs_of = |snapshot: &RefSnapshot| RefSnapshot {
             branch_settings: BTreeMap::new(),
+            staged: None,
             ..snapshot.clone().without_remote_tracking()
         };
         refs_of(&self.after) == refs_of(next)
@@ -822,15 +828,16 @@ impl RepoLocation {
             )
             .await?;
         let (refs, upstreams) = refs_listed(&out.stdout);
-        let (head_branch, head_oid) = match self.head(runner).await? {
-            Head::Branch { name } => (Some(name), self.rev_parse(runner, "HEAD").await.ok()),
-            Head::Detached { oid } => (None, Some(oid)),
-            Head::Unborn { name } => (Some(name), None),
+        let (head_branch, head_oid, staged) = match self.head(runner).await? {
+            Head::Branch { name } => (Some(name), self.rev_parse(runner, "HEAD").await.ok(), None),
+            Head::Detached { oid } => (None, Some(oid), None),
+            Head::Unborn { name } => (Some(name), None, self.staged_tree(runner).await),
         };
         Ok(RefSnapshot {
             refs,
             head_branch,
             head_oid,
+            staged,
             upstreams,
             branch_settings: self.branch_settings(runner).await?,
         })
@@ -1227,11 +1234,15 @@ impl RepoLocation {
         // naming a branch. A commit undone there keeps its change staged, as any commit undone
         // does; refused, it said "commit or stash them first", and git stashes nothing before
         // a first commit. A step that brought a commit's files there, a pull into a new
-        // repository or a checkout from an orphan branch, takes them away again: they stayed
-        // staged, for the next commit to take.
+        // repository or a checkout from an orphan branch, goes back to what was staged then:
+        // its files stayed staged, for the next commit to take. Not to nothing: what was
+        // staged before it, as `checkout --orphan` leaves every file, was taken off the disk.
+        // A journal that did not record it keeps them all.
         if target.head_oid.is_none() {
-            return match (&from.head_oid, restore) {
-                (Some(was), Restore::Worktree) => self.emptied(runner, was, label).await,
+            return match (&from.head_oid, &target.staged, restore) {
+                (Some(was), Some(staged), Restore::Worktree) => {
+                    self.taken_back(runner, was, staged, label).await
+                }
                 _ => Ok(Files::Soft),
             };
         }
@@ -1363,9 +1374,8 @@ impl RepoLocation {
         // change it carried lands in the index, which is where the user left it a moment ago
         // and where they can put it straight back.
         let Some(oid) = &target.head_oid else {
-            if let Files::Carry { from } = files {
-                let empty = self.empty_tree(runner).await?;
-                self.carry(runner, &from, &empty, false).await?;
+            if let (Files::Carry { from }, Some(staged)) = (files, &target.staged) {
+                self.carry(runner, &from, staged, false).await?;
             }
             return Ok(());
         };
@@ -1645,16 +1655,25 @@ impl RepoLocation {
         }
     }
 
-    // The files of `was` taken away as a checkout onto nothing would: what was staged beside
-    // them stays, and a file changed since refuses it, writing nothing.
-    async fn emptied(
+    // The files of `was` taken back to what was `staged`, as a checkout from one tree to the
+    // other would: what was staged beside them stays, and a file changed since refuses it,
+    // writing nothing.
+    async fn taken_back(
         &self,
         runner: &GitRunner,
         was: &str,
+        staged: &str,
         label: &'static str,
     ) -> Result<Files, CoralError> {
-        let empty = self.empty_tree(runner).await?;
-        match self.carry(runner, was, &empty, true).await {
+        // The tree is reachable from nothing, and `gc` takes it in time: gone, the files are
+        // kept as they are.
+        let there = GitCommand::read("cat-file", self.display_path())
+            .args(["cat-file", "-e"])
+            .arg(format!("{staged}^{{tree}}"));
+        if runner.output_allowing(there, &[1, 128]).await?.code != 0 {
+            return Ok(Files::Soft);
+        }
+        match self.carry(runner, was, staged, true).await {
             Ok(()) => Ok(Files::Carry {
                 from: was.to_owned(),
             }),
@@ -1671,6 +1690,15 @@ impl RepoLocation {
     }
 
     // Its name depends on the repository's hash, so it is asked for rather than written down.
+    // The index as a tree, or `None` where it cannot be one, mid-conflict.
+    async fn staged_tree(&self, runner: &GitRunner) -> Option<String> {
+        let out = runner
+            .output(GitCommand::write("write-tree", self.display_path()).arg("write-tree"))
+            .await
+            .ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+
     async fn empty_tree(&self, runner: &GitRunner) -> Result<String, CoralError> {
         let out = runner
             .output(

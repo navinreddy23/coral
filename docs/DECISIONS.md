@@ -867,15 +867,23 @@ done. HEAD already where the step puts it is in place too: a rebase that stopped
 aborted in a terminal left HEAD where the step found it, and every undo after said HEAD had
 moved since. An operation that stops on its branch, as `git am` does, and is aborted there
 comes to nothing in the journal, as a rebase's abort does: undoing the abort brought the first
-patch's commit back with no `git am` under way. The command line journals a pull, a patch
+patch's commit back with no `git am` under way. Carried on past a stop and stopped again, it
+is a chain of entries each left open, and an abort that leads back to where the first began
+folds the whole chain away. The branch HEAD goes back to has its lock checked with the rest: a
+stale one there failed the reset after the checkout, the step done and read as failed. The
+command line journals a pull, a patch
 applied and a rewrite as the window does: `coral undo` after a pull took back the tag made
 before it.
 
 Undoing a step onto a branch with no commit yet keeps a first commit's change staged, as any
-commit undone does, but takes away what a pull into a new repository or a checkout from an
-orphan branch brought: those files stayed staged for the next commit to take. It is a two-way
-`read-tree` from the step's commit onto the empty tree, which keeps what was staged beside them
-and refuses, writing nothing, over a file changed since.
+commit undone does, but puts back what was staged before a pull into a new repository or a
+checkout from an orphan branch brought its files: they stayed staged for the next commit to
+take. The snapshot of a HEAD with no commit records the index as a tree, and the undo is a
+two-way `read-tree` from the step's commit onto it, which keeps what was staged beside them and
+refuses, writing nothing, over a file changed since. Onto the empty tree, as it first was, it
+took off the disk every file staged there that the commit holds too, all of them after
+`git checkout --orphan`, which keeps the files staged. A journal written before the record, or
+a tree `gc` has taken since, keeps every file as it is.
 
 A step that puts a file where a submodule is checked out, at its path, a folder above it or
 inside it, is refused until the submodule is deinitialised; git takes the folder and
