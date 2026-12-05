@@ -97,7 +97,8 @@ fn level_of(outcome: &SshOutcome) -> Level {
         SshOutcome::Refused
         | SshOutcome::CouldNotSign { .. }
         | SshOutcome::NoAnswer { .. }
-        | SshOutcome::Unanswered { .. } => Level::Warn,
+        | SshOutcome::Unanswered { .. }
+        | SshOutcome::StillSigning { .. } => Level::Warn,
     }
 }
 

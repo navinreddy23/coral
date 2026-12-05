@@ -41,6 +41,9 @@ pub enum SshOutcome {
     NoAnswer { reason: Option<String> },
     /// Put this key to the server and ended before it answered: ssh was stopped part way.
     Unanswered { key: OfferedKey },
+    /// The server would take this key, and ssh was still signing with it when it was
+    /// stopped: a security key waiting for a touch, or an agent asking to confirm.
+    StillSigning { key: OfferedKey },
 }
 
 /// One ssh connection, from its own log.
@@ -389,6 +392,10 @@ impl SshConnection {
             SshOutcome::CouldNotSign { key } => format!(
                 "the server would take {}, but ssh could not sign with it: the agent refused, \
                  or the key needs its passphrase",
+                named(key)
+            ),
+            SshOutcome::StillSigning { key } => format!(
+                "the server would take {}, and ssh was still signing with it when stopped",
                 named(key)
             ),
             SshOutcome::Reused => {

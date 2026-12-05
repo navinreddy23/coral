@@ -832,7 +832,7 @@ tooOpen: boolean, };
 /**
  * How one connection ended, as far as keys are concerned.
  */
-export type SshOutcome = { "kind": "signedIn", key: OfferedKey, } | { "kind": "signedInWithout", method: string, } | { "kind": "refused" } | { "kind": "couldNotSign", key: OfferedKey, } | { "kind": "reused" } | { "kind": "noAnswer", reason: string | null, } | { "kind": "unanswered", key: OfferedKey, };
+export type SshOutcome = { "kind": "signedIn", key: OfferedKey, } | { "kind": "signedInWithout", method: string, } | { "kind": "refused" } | { "kind": "couldNotSign", key: OfferedKey, } | { "kind": "reused" } | { "kind": "noAnswer", reason: string | null, } | { "kind": "unanswered", key: OfferedKey, } | { "kind": "stillSigning", key: OfferedKey, };
 
 /**
  * What this repository sets for itself. `None` means it inherits.

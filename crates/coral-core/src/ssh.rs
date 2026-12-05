@@ -1050,7 +1050,15 @@ fn judged(
         }
         Ok(Err(other)) => return Err(other),
         Err(limit) => {
-            test.verdict = stopped(test.connections.last(), is_ssh(&test.command), signing);
+            // Refused or turned down, ssh moves on or ends; still on the key it was taken
+            // with, it is still signing. Gone on to another key or a password, signing failed.
+            if signing
+                && let Some(last) = test.connections.last_mut()
+                && let crate::sshlog::SshOutcome::CouldNotSign { key } = &last.outcome
+            {
+                last.outcome = crate::sshlog::SshOutcome::StillSigning { key: key.clone() };
+            }
+            test.verdict = stopped(test.connections.last(), is_ssh(&test.command));
             let secs = limit.as_secs();
             test.detail = format!(
                 "no answer within {secs} second{}, so the test was stopped",
@@ -1064,12 +1072,9 @@ fn judged(
 // A test stopped at its limit. One whose connection had signed in was let in and then left
 // waiting, which says nothing against the key. Nothing logged by ssh is ssh that never got
 // as far as offering a key; by a program that logs nothing, it says nothing.
-fn stopped(last: Option<&crate::sshlog::SshConnection>, logs: bool, signing: bool) -> SshVerdict {
+fn stopped(last: Option<&crate::sshlog::SshConnection>, logs: bool) -> SshVerdict {
     match verdict_of(last) {
         SshVerdict::CannotRead => SshVerdict::Stalled,
-        // Refused or turned down, ssh moves on or ends; still on the key it was taken with,
-        // it is still signing. Gone on to another key or a password, signing failed.
-        SshVerdict::CouldNotSign if signing => SshVerdict::StillSigning,
         SshVerdict::Failed if logs => SshVerdict::NoConnection,
         other => other,
     }
@@ -1086,6 +1091,7 @@ fn verdict_of(last: Option<&crate::sshlog::SshConnection>) -> SshVerdict {
         Some(SshOutcome::CouldNotSign { .. }) => SshVerdict::CouldNotSign,
         Some(SshOutcome::NoAnswer { .. }) => SshVerdict::NoConnection,
         Some(SshOutcome::Unanswered { .. }) => SshVerdict::Unanswered,
+        Some(SshOutcome::StillSigning { .. }) => SshVerdict::StillSigning,
         None => SshVerdict::Failed,
     }
 }
@@ -1273,6 +1279,14 @@ mod tests {
             .unwrap();
 
         assert_eq!(test.verdict, SshVerdict::StillSigning, "{test:?}");
+        // The line about the connection agrees: it said ssh could not sign.
+        let said = test
+            .connections
+            .last()
+            .map(super::super::sshlog::SshConnection::summary);
+        let said = said.unwrap_or_default();
+        assert!(said.contains("still signing"), "{said}");
+        assert!(!said.contains("could not sign"), "{said}");
     }
 
     /// Stopped after ssh had heard the server turn the key down and gone on to a password: it
