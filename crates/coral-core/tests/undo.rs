@@ -2988,3 +2988,99 @@ async fn an_ignored_file_with_a_name_that_is_not_utf8_where_the_undo_puts_one_re
     let kept = std::fs::read_to_string(repo.path().join(name)).unwrap();
     assert_eq!(kept, "my secret settings\n");
 }
+
+// A repository whose `main` holds `before` and whose `other` holds `after`, with `main` checked
+// out and merged up to `other` as one journaled step. `.gitignore` ignores `*.log` throughout.
+async fn merged_into(
+    before: &[(&str, &str)],
+    after: &[(&str, &str)],
+) -> (TestRepo, GitRunner, RepoLocation) {
+    let mut repo = TestRepo::new().write(".gitignore", "*.log\n");
+    for (path, text) in before {
+        repo = repo.write(path, text);
+    }
+    let repo = repo.commit("main");
+    repo.git(["checkout", "-q", "-b", "other"]);
+    repo.git(["rm", "-q", "-r", "--cached", "."]);
+    for (path, _) in before {
+        let gone = repo.path().join(path.split('/').next().unwrap_or(path));
+        if gone.is_dir() {
+            std::fs::remove_dir_all(gone).unwrap();
+        } else if gone.exists() {
+            std::fs::remove_file(gone).unwrap();
+        }
+    }
+    let mut repo = repo.write(".gitignore", "*.log\n");
+    for (path, text) in after {
+        repo = repo.write(path, text);
+    }
+    repo.git(["add", "-A"]);
+    let repo = repo.commit("other");
+    repo.git(["checkout", "-q", "main"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "merge other",
+        &["merge", "-q", "--ff-only", "other"],
+    )
+    .await;
+    (repo, runner, loc)
+}
+
+/// A tracked folder that the step made a tracked file is not something git does not track:
+/// the guard for ignored files refused every such undo, with advice that could not help.
+#[tokio::test]
+async fn undoing_a_step_that_made_a_tracked_folder_a_file_puts_the_folder_back() {
+    let (repo, runner, loc) = merged_into(&[("d/x", "x\n")], &[("d", "f\n")]).await;
+
+    loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("d/x")).unwrap(),
+        "x\n"
+    );
+}
+
+/// The same the other way about: a tracked file the step made a tracked folder.
+#[tokio::test]
+async fn undoing_a_step_that_made_a_tracked_file_a_folder_puts_the_file_back() {
+    let (repo, runner, loc) = merged_into(&[("d", "f\n")], &[("d/x", "x\n")]).await;
+
+    loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("d")).unwrap(),
+        "f\n"
+    );
+}
+
+/// A tracked folder going back to being a file takes everything in it, and an ignored file in
+/// it is the only copy of what it holds.
+#[tokio::test]
+async fn an_ignored_file_in_a_tracked_folder_the_undo_makes_a_file_refuses() {
+    let (repo, runner, loc) = merged_into(&[("d", "f\n")], &[("d/x", "x\n")]).await;
+    std::fs::write(repo.path().join("d/run.log"), "a log\n").unwrap();
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("d/run.log")).unwrap(),
+        "a log\n"
+    );
+}
+
+/// An ignored file standing where a folder goes back is in the way even under a tracked one.
+#[tokio::test]
+async fn an_ignored_file_where_the_undo_puts_a_folder_inside_a_tracked_one_refuses() {
+    let (repo, runner, loc) =
+        merged_into(&[("d/x", "x\n"), ("d/e/y", "y\n")], &[("d/x", "x\n")]).await;
+    std::fs::write(repo.path().join("d/e"), "").unwrap();
+    std::fs::write(repo.path().join(".git/info/exclude"), "d/e\n").unwrap();
+    assert_eq!(repo.git(["status", "--porcelain"]), "");
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    assert!(repo.path().join("d/e").is_file());
+}

@@ -260,20 +260,25 @@ fn same_place(tracked: &[u8], untracked: &[u8], fold_case: bool) -> bool {
 enum Spot {
     Free,
     Taken,
-    // Something other than a folder where one of the file's folders goes.
-    Blocked,
+    // A folder, holding whatever it holds.
+    Folder,
+    // Something other than a folder where one of the file's folders goes: the name, as the
+    // first so many bytes of the path.
+    Blocked(usize),
 }
 
 fn spot(root: &std::path::Path, path: &[u8]) -> Spot {
-    let parts: Vec<&[u8]> = path.split(|b| *b == b'/').collect();
     let mut at = root.to_path_buf();
-    for (i, part) in parts.iter().enumerate() {
+    let mut end = 0;
+    for part in path.split(|b| *b == b'/') {
+        end += part.len();
         at.push(on_disk(part));
         match std::fs::symlink_metadata(&at) {
             Err(_) => return Spot::Free,
-            Ok(_) if i + 1 == parts.len() => return Spot::Taken,
-            Ok(meta) if !meta.is_dir() => return Spot::Blocked,
-            Ok(_) => {}
+            Ok(meta) if end == path.len() && meta.is_dir() => return Spot::Folder,
+            Ok(_) if end == path.len() => return Spot::Taken,
+            Ok(meta) if !meta.is_dir() => return Spot::Blocked(end),
+            Ok(_) => end += 1,
         }
     }
     Spot::Free
@@ -290,6 +295,13 @@ fn on_disk(name: &[u8]) -> std::ffi::OsString {
 #[cfg(not(unix))]
 fn on_disk(name: &[u8]) -> std::ffi::OsString {
     String::from_utf8_lossy(name).into_owned().into()
+}
+
+// A pathspec that matches `path` and nothing else, whatever characters it holds.
+fn literal(path: &[u8]) -> std::ffi::OsString {
+    let mut spec = std::ffi::OsString::from(":(literal)");
+    spec.push(on_disk(path));
+    spec
 }
 
 // Which copy of the tracked files a comparison is about.
@@ -1390,17 +1402,51 @@ impl RepoLocation {
                 "--",
             ]))
             .await?;
+        // A tracked file or folder standing there is the step's own, and `reset --hard` swaps
+        // one for the other; edits to it are the guard on tracked files'.
         for path in out.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
             let in_the_way = match spot(root, path) {
                 Spot::Free => false,
                 Spot::Taken => !self.on_disk_as(runner, oid, path).await?,
-                Spot::Blocked => true,
+                Spot::Folder => self.untracked_within(runner, path).await?,
+                Spot::Blocked(end) => !self.tracked(runner, &path[..end]).await?,
             };
             if in_the_way {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    // Whether anything under the folder `path` is a file the index does not have, ignored or
+    // not: `reset --hard` takes the folder, and all of it, to put a file there.
+    async fn untracked_within(&self, runner: &GitRunner, path: &[u8]) -> Result<bool, CoralError> {
+        let out = runner
+            .output(
+                GitCommand::read("ls-files", self.display_path())
+                    .args([
+                        "ls-files",
+                        "--others",
+                        "--directory",
+                        "--no-empty-directory",
+                        "-z",
+                        "--",
+                    ])
+                    .arg(literal(path)),
+            )
+            .await?;
+        Ok(!out.stdout.is_empty())
+    }
+
+    async fn tracked(&self, runner: &GitRunner, path: &[u8]) -> Result<bool, CoralError> {
+        let out = runner
+            .output(
+                GitCommand::read("ls-files", self.display_path())
+                    .args(["ls-files", "-z", "--"])
+                    .arg(literal(path)),
+            )
+            .await?;
+        Ok(!out.stdout.is_empty())
     }
 
     // Whether one side of the repository holds exactly what `oid` points at.
