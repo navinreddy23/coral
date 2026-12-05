@@ -360,14 +360,15 @@ pub async fn pull(
     let (runner, loc, trail) = trailed(path).await?;
     // On stderr with carriage returns, as the clone does it: stdout carries the envelope, and
     // a pull of anything large is a wait worth showing.
-    let pulled = loc
-        .pull(&runner, remote.as_deref(), mode.into(), false, |p| {
+    let pulled = super::write::journaled(path, "pull", |_, _| {
+        loc.pull(&runner, remote.as_deref(), mode.into(), false, |p| {
             eprint!(
                 "\r{} {}% ({}/{})\x1b[K",
                 p.phase, p.percent, p.current, p.total
             );
         })
-        .await;
+    })
+    .await;
     // On stderr as well, after the progress, since the outcome has no room for them.
     for c in connections(trail.as_ref()) {
         eprintln!("\r{}\x1b[K", c.summary());

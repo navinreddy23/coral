@@ -111,7 +111,7 @@ impl crate::output::Human for OpOutcome {
 ///
 /// The snapshot is taken before and after every mutation, so undo works for operations the
 /// journal has no special knowledge of.
-async fn journaled<T, F, Fut>(path: &Path, label: &str, f: F) -> Result<T, CoralError>
+pub(crate) async fn journaled<T, F, Fut>(path: &Path, label: &str, f: F) -> Result<T, CoralError>
 where
     F: FnOnce(GitRunner, RepoLocation) -> Fut,
     Fut: Future<Output = Result<T, CoralError>>,

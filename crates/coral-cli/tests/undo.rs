@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 
-use coral_core::testutil::TestRepo;
+use coral_core::testutil::{Teammate, TestRepo, with_origin};
 
 fn argv(repo: &TestRepo, args: &[&str]) -> Vec<OsString> {
     ["coral", "--repo", repo.path().to_str().unwrap()]
@@ -51,4 +51,62 @@ async fn a_checkout_that_failed_after_switching_can_be_undone() {
     coral_cli::run(argv(&repo, &["undo"])).await;
 
     assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]), "main");
+}
+
+/// A pull moves the branch as any other write does. Not journaled, `coral undo` after it took
+/// back the step before, a tag made a moment earlier, and the pulled commits stayed.
+#[tokio::test]
+async fn undoing_a_pull_takes_the_pull_back() {
+    let (repo, _home, origin) = with_origin();
+    let before = repo.git(["rev-parse", "HEAD"]);
+    let teammate = Teammate::of(&origin);
+    teammate.write("t.txt", "theirs\n");
+    teammate.git(&["add", "t.txt"]);
+    teammate.git(&["commit", "--quiet", "-m", "theirs"]);
+    teammate.git(&["push", "--quiet", "origin", "main"]);
+    coral_cli::run(argv(&repo, &["tag-create", "v1"])).await;
+    coral_cli::run(argv(&repo, &["pull"])).await;
+    assert_ne!(repo.git(["rev-parse", "HEAD"]), before, "pulled");
+
+    coral_cli::run(argv(&repo, &["undo"])).await;
+
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), before);
+    assert_eq!(repo.git(["tag", "--list", "v1"]), "v1");
+}
+
+/// The same for a patch applied as a commit.
+#[tokio::test]
+async fn undoing_a_patch_applied_takes_its_commit_back() {
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let base = repo.git(["rev-parse", "HEAD"]);
+    let repo = repo.write("a.txt", "2\n").commit("two");
+    let dir = tempfile::tempdir().unwrap();
+    let patch = dir.path().join("two.patch");
+    repo.git([
+        "format-patch",
+        "-1",
+        "--quiet",
+        "-o",
+        dir.path().to_str().unwrap(),
+    ]);
+    let written = std::fs::read_dir(dir.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::rename(written, &patch).unwrap();
+    repo.git(["reset", "--quiet", "--hard", "HEAD~1"]);
+    coral_cli::run(argv(&repo, &["tag-create", "v1"])).await;
+    coral_cli::run(argv(
+        &repo,
+        &["apply-patch", "--file", patch.to_str().unwrap()],
+    ))
+    .await;
+    assert_ne!(repo.git(["rev-parse", "HEAD"]), base, "applied");
+
+    coral_cli::run(argv(&repo, &["undo"])).await;
+
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), base);
+    assert_eq!(repo.git(["tag", "--list", "v1"]), "v1");
 }
