@@ -545,8 +545,8 @@ pub async fn apply_here(
     let signing = signing_from_profile(runner, loc, &settings.signing).await?;
     let format = signing_format(runner, loc, settings).await;
     // The identity is written first and refused, if it is, before anything is written.
-    if let Some(ssh) = &ssh {
-        loc.ssh_local_writable(runner, ssh).await?;
+    if let Some((own, ssh)) = &ssh {
+        loc.ssh_local_writable(runner, own, ssh).await?;
     }
     if let Some((own, signing)) = &signing {
         loc.signing_local_writable(runner, own, signing, format)
@@ -555,8 +555,8 @@ pub async fn apply_here(
     if let Some(user) = &user {
         loc.set_identity_local(runner, user).await?;
     }
-    if let Some(ssh) = &ssh {
-        loc.set_ssh_local(runner, ssh).await?;
+    if let Some((own, ssh)) = &ssh {
+        loc.edit_ssh_local(runner, own, ssh).await?;
     }
     if let Some((own, signing)) = &signing {
         loc.edit_signing_local(runner, own, signing, format).await?;
@@ -609,10 +609,12 @@ async fn signing_from_profile(
     Ok(Some((own, over)))
 }
 
-/// The ssh settings a profile puts on a repository: a profile that names no key leaves the
-/// repository's own, and its public half, where they are, and a helper it leaves unset is the
-/// repository's. Written as given, a profile kept from 1.9.4 with a helper alone unset the
-/// repository's own `core.sshCommand`.
+/// The repository's own ssh settings, and what a profile puts over them: a profile that names no
+/// key leaves the repository's own, and its public half, where they are, and a helper it leaves
+/// unset is the repository's. Written as given, a profile kept from 1.9.4 with a helper alone
+/// unset the repository's own `core.sshCommand`. Saved as an edit of the first, so what the
+/// profile leaves is not touched: the working tree's own `config.worktree`, read as unset,
+/// was cleared to say so, and the whole profile refused over a file it never names.
 ///
 /// # Errors
 /// Propagates git failures.
@@ -620,23 +622,28 @@ pub async fn ssh_from_profile(
     runner: &coral_core::process::GitRunner,
     loc: &coral_core::repo::RepoLocation,
     profile: &SshOverrides,
-) -> Result<SshOverrides, coral_core::error::CoralError> {
+) -> Result<(SshOverrides, SshOverrides), coral_core::error::CoralError> {
     let own = loc
         .ssh_scopes(runner, coral_core::config::AppConfig::default())
         .await?
         .local;
-    let credential_helper = profile.credential_helper.clone().or(own.credential_helper);
-    if profile.signs_in == coral_core::ssh::SignsIn::Inherit {
-        return Ok(SshOverrides {
-            signs_in: own.signs_in,
-            public_key: own.public_key,
+    let credential_helper = profile
+        .credential_helper
+        .clone()
+        .or_else(|| own.credential_helper.clone());
+    let over = if profile.signs_in == coral_core::ssh::SignsIn::Inherit {
+        SshOverrides {
+            signs_in: own.signs_in.clone(),
+            public_key: own.public_key.clone(),
             credential_helper,
-        });
-    }
-    Ok(SshOverrides {
-        credential_helper,
-        ..profile.clone()
-    })
+        }
+    } else {
+        SshOverrides {
+            credential_helper,
+            ..profile.clone()
+        }
+    };
+    Ok((own, over))
 }
 
 /// Stamps a repository that has just been made, where there is nothing to overwrite.

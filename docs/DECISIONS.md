@@ -514,6 +514,10 @@ working tree's own `config.worktree` is read over the repository's file once
 saved where it changes nothing. Applying a profile checks its ssh and signing parts against
 these rules before writing any part, and writes its identity first, through the same checks:
 refused half way, it left the repository committing under the profile's name with the old key.
+Its ssh part is saved as an edit of what the repository's own file holds, as its signing part
+is, so what it leaves is not touched: read as unset there, a command or helper the working
+tree's own `config.worktree` sets was cleared to say so, and the whole profile was refused over
+a file it never names.
 A half of the identity the profile leaves unset is the repository's own: unset, git dropped the
 emptied `[user]`, the email went into a new one after an include, and the signing key, landing
 there too, was refused with the rest already written. A name emptied, as a blanked field once

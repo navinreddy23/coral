@@ -528,10 +528,10 @@ async fn applying_a_profile_that_names_no_key_keeps_the_repositorys_own() {
         credential_helper: Some("store".to_owned()),
     };
 
-    let ssh = coral_app_lib::profile::ssh_from_profile(&runner, &loc, &profile)
+    let (own, ssh) = coral_app_lib::profile::ssh_from_profile(&runner, &loc, &profile)
         .await
         .unwrap();
-    loc.set_ssh_local(&runner, &ssh).await.unwrap();
+    loc.edit_ssh_local(&runner, &own, &ssh).await.unwrap();
 
     assert_eq!(
         repo.git(["config", "--local", "core.sshCommand"]).trim(),
@@ -568,7 +568,7 @@ async fn applying_a_profile_that_names_a_key_puts_it_in_place() {
         credential_helper: None,
     };
 
-    let ssh = coral_app_lib::profile::ssh_from_profile(&runner, &loc, &profile)
+    let (_, ssh) = coral_app_lib::profile::ssh_from_profile(&runner, &loc, &profile)
         .await
         .unwrap();
 
@@ -748,6 +748,58 @@ async fn a_profile_over_an_emptied_name_writes_every_part_ahead_of_an_include() 
     let read = |key: &str| repo.git(["config", "--get", key]);
     assert_eq!(read("user.email"), "release-bot@example.invalid");
     assert_eq!(read("user.signingkey"), "RELEASEKEY");
+}
+
+/// A profile that leaves the key to the repository leaves its working tree's own command and
+/// helpers as they are: read as unset by the repository's file, they were cleared to say so,
+/// and the whole profile was refused over a file it never touches.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_that_leaves_the_key_alone_applies_beside_the_working_tree_s_own() {
+    use coral_core::ssh::SshOverrides;
+    for (key, value) in [
+        ("core.sshCommand", "ssh -i /k/wt"),
+        ("credential.helper", "wt-helper"),
+    ] {
+        let repo = coral_core::testutil::TestRepo::new()
+            .write("a.txt", "a\n")
+            .commit("first");
+        repo.git(["config", "extensions.worktreeConfig", "true"]);
+        repo.git(["config", "--worktree", key, value]);
+        let runner = coral_core::process::GitRunner::discover().await.unwrap();
+        let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+            .await
+            .unwrap();
+        let ssh = if key == "credential.helper" {
+            SshOverrides {
+                public_key: Some("/k/alice.pub".to_owned()),
+                ..SshOverrides::default()
+            }
+        } else {
+            SshOverrides {
+                credential_helper: Some("store".to_owned()),
+                ..SshOverrides::default()
+            }
+        };
+        let settings = coral_app_lib::profile::ProfileSettings {
+            user: Identity {
+                name: Some("Alice".to_owned()),
+                email: None,
+            },
+            ssh,
+            ..Default::default()
+        };
+
+        coral_app_lib::profile::apply_here(&runner, &loc, &settings)
+            .await
+            .unwrap();
+
+        let own = |key: &str| repo.git(["config", "--local", "--no-includes", "--get", key]);
+        assert_eq!(own("user.name"), "Alice", "{key}");
+        assert_eq!(repo.git(["config", "--get-all", key]), value, "{key}");
+        if key == "core.sshCommand" {
+            assert_eq!(own("credential.helper"), "store");
+        }
+    }
 }
 
 /// The identity is checked with the rest: an email written after an include that sets one

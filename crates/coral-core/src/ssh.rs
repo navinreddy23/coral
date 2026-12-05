@@ -728,17 +728,19 @@ impl RepoLocation {
         Ok(())
     }
 
-    /// Refuses, writing nothing, what [`Self::set_ssh_local`] would refuse.
+    /// Refuses, writing nothing, what [`Self::edit_ssh_local`] would refuse.
     ///
     /// # Errors
     /// [`CoralError::Refused`] as the save would be; otherwise git failures.
     pub async fn ssh_local_writable(
         &self,
         runner: &GitRunner,
-        overrides: &SshOverrides,
+        read: &SshOverrides,
+        edited: &SshOverrides,
     ) -> Result<(), CoralError> {
-        let form = local_fields(overrides);
-        self.ssh_changes(runner, Scope::Repository, &form, None)
+        let read = local_fields(read);
+        let form = local_fields(edited);
+        self.ssh_changes(runner, Scope::Repository, &form, Some(&read))
             .await
             .map(|_| ())
     }
