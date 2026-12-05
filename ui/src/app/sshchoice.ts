@@ -76,7 +76,10 @@ export function keyInForm(form: KeyForm, global: SshConfig, local: SignsIn): Key
     case 'command':
       return local.kind === 'command' ? { kind: 'command', command: local.command } : null;
     case 'inherit':
-      return appLevel();
+      // Saved as it is, what git runs here, which an `includeIf` for this repository in the
+      // app level's file decides; the app level read for every repository stands in only for
+      // a choice not saved yet.
+      return local.kind === 'inherit' ? { kind: 'asConfigured' } : appLevel();
   }
 }
 

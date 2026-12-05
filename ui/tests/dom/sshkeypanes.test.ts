@@ -434,8 +434,9 @@ describe('testing a key', () => {
     await fireEvent.click(view.getByText('Test this key'));
     await view.findByText(/cannot read this repository/);
     expect(view.container.textContent).toContain('could not be found');
+    // Inheriting as saved: what git runs here.
     expect(calls.find((c) => c.cmd === 'ssh_test')?.args).toMatchObject({
-      key: { kind: 'agent' },
+      key: { kind: 'asConfigured' },
     });
   });
 

@@ -56,6 +56,7 @@ describe('the key a test tries', () => {
     ...over,
   });
   const none: SignsIn = { kind: 'inherit' };
+  const PINNED_HERE: SignsIn = { kind: 'key', path: '/keys/here' };
 
   it('is what the form holds, saved or not', () => {
     expect(keyInForm(form({ choice: 'key', privateKey: ' /keys/typed ' }), PINNED, none)).toEqual({
@@ -71,13 +72,21 @@ describe('the key a test tries', () => {
     expect(keyInForm(form({ choice: 'command' }), PINNED, OWN)).toEqual(OWN);
   });
 
-  it('is every repository’s when this one inherits', () => {
-    expect(keyInForm(form({ choice: 'inherit' }), PINNED, none)).toEqual({
+  // The app level read for every repository is not what git runs in one an `includeIf` in it
+  // names: the test ran a bare ssh where git ran the work key.
+  it('is what git runs here when this one inherits as saved', () => {
+    for (const app of [PINNED, AGENT, OWN_APP, NOTHING_APP]) {
+      expect(keyInForm(form({ choice: 'inherit' }), app, none)).toEqual({ kind: 'asConfigured' });
+    }
+  });
+
+  it('is every repository’s when the choice has just been changed to it', () => {
+    expect(keyInForm(form({ choice: 'inherit' }), PINNED, PINNED_HERE)).toEqual({
       kind: 'key',
       path: '/keys/app',
     });
-    expect(keyInForm(form({ choice: 'inherit' }), AGENT, none)).toEqual({ kind: 'agent' });
-    expect(keyInForm(form({ choice: 'inherit' }), OWN_APP, none)).toEqual({
+    expect(keyInForm(form({ choice: 'inherit' }), AGENT, PINNED_HERE)).toEqual({ kind: 'agent' });
+    expect(keyInForm(form({ choice: 'inherit' }), OWN_APP, OWN)).toEqual({
       kind: 'command',
       command: 'ssh -p 2222',
     });
@@ -98,7 +107,7 @@ describe('the key a test tries', () => {
   });
 
   it('is every repository’s command when it is set to nothing, which fails as git would', () => {
-    expect(keyInForm(form({ choice: 'inherit' }), NOTHING_APP, none)).toEqual({
+    expect(keyInForm(form({ choice: 'inherit' }), NOTHING_APP, PINNED_HERE)).toEqual({
       kind: 'command',
       command: '',
     });
