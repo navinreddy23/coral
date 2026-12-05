@@ -269,3 +269,33 @@ impl Teammate {
         );
     }
 }
+
+/// Writes a program a test runs, from another process.
+///
+/// A file this process holds open to write is held by every child any thread forks meanwhile,
+/// until that child execs, and running it then fails with "Text file busy" (ETXTBSY; see
+/// <https://github.com/golang/go/issues/22315>). These tests spawn from many threads at once.
+/// Written by `sh`, the handle is that process's alone.
+///
+/// # Panics
+/// If `sh` cannot write it.
+#[cfg(unix)]
+pub fn executable(path: &Path, body: impl AsRef<[u8]>) {
+    use std::io::Write as _;
+    let mut sh = Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn sh");
+    sh.stdin
+        .take()
+        .expect("piped")
+        .write_all(body.as_ref())
+        .expect("write the program");
+    assert!(
+        sh.wait().expect("wait for sh").success(),
+        "write {}",
+        path.display()
+    );
+}

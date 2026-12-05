@@ -798,7 +798,7 @@ fn the_agent_default_leaves_the_user_config_entirely_alone() {
 /// machine, or fails the way that server did.
 #[cfg(unix)]
 fn fake_ssh(dir: &Path, log: &str, fails: Option<&str>) -> String {
-    use std::os::unix::fs::PermissionsExt as _;
+    use coral_core::testutil::executable;
     let fixture = format!(
         "{}/tests/fixtures/sshlog/{log}.log",
         env!("CARGO_MANIFEST_DIR")
@@ -815,8 +815,7 @@ fn fake_ssh(dir: &Path, log: &str, fails: Option<&str>) -> String {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let ssh = bin.join("ssh");
-    std::fs::write(&ssh, script).unwrap();
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&ssh, script);
     ssh.display().to_string()
 }
 

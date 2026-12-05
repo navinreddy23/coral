@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use coral_core::process::GitRunner;
 use coral_core::repo::RepoLocation;
-use coral_core::testutil::TestRepo;
+use coral_core::testutil::{TestRepo, executable};
 use coral_core::verification::{CHECK_LIMIT, Verification};
 
 /// A keyring in a temporary directory, its agent stopped when it goes.
@@ -79,8 +79,7 @@ impl Drop for Keyring {
 
 fn script(dir: &Path, body: &str) -> PathBuf {
     let path = dir.join("program");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&path, format!("#!/bin/sh\n{body}\n"));
     path
 }
 

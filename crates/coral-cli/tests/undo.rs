@@ -40,12 +40,11 @@ async fn undoing_a_commit_keeps_its_change_beside_other_work() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_checkout_that_failed_after_switching_can_be_undone() {
-    use std::os::unix::fs::PermissionsExt;
+    use coral_core::testutil::executable;
     let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
     repo.git(["branch", "other"]);
     let hook = repo.path().join(".git/hooks/post-checkout");
-    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&hook, "#!/bin/sh\nexit 1\n");
     coral_cli::run(argv(&repo, &["checkout", "other"])).await;
     assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]), "other");
 

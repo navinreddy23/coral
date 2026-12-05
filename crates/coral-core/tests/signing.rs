@@ -401,6 +401,7 @@ fn the_program_is_stored_per_format() {
 /// which is exactly what `gpg.program` is for.
 #[cfg(unix)]
 fn gpg_in_its_own_keyring(home: &std::path::Path) -> std::path::PathBuf {
+    use coral_core::testutil::executable;
     use std::os::unix::fs::PermissionsExt as _;
 
     let gnupg = home.join("gnupg");
@@ -409,15 +410,13 @@ fn gpg_in_its_own_keyring(home: &std::path::Path) -> std::path::PathBuf {
     std::fs::set_permissions(&gnupg, std::fs::Permissions::from_mode(0o700)).unwrap();
 
     let wrapper = home.join("gpg-wrapper");
-    std::fs::write(
+    executable(
         &wrapper,
         format!(
             "#!/bin/sh\nexport GNUPGHOME='{}'\nexec gpg \"$@\"\n",
             gnupg.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     wrapper
 }
 
@@ -780,15 +779,13 @@ fn a_signing_program_that_is_not_there_says_it_could_not_be_started() {
 #[cfg(unix)]
 #[test]
 fn a_signing_program_that_fails_says_what_it_said() {
-    use std::os::unix::fs::PermissionsExt;
+    use coral_core::testutil::executable;
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join("gpg");
-    std::fs::write(
+    executable(
         &program,
         "#!/bin/sh\necho 'gpg: keyring locked' >&2\nexit 2\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let rt = tokio::runtime::Runtime::new().unwrap();
     let error = rt
         .block_on(coral_core::signing::list_keys(

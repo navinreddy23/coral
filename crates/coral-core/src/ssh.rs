@@ -1147,14 +1147,13 @@ mod tests {
     // run it by.
     #[cfg(unix)]
     fn an_ssh_that_hangs_after(bin: &Path, lines: &[&str]) -> super::KeyToTry {
-        use std::os::unix::fs::PermissionsExt as _;
         let ssh = bin.join("ssh");
         let said = lines
             .iter()
             .map(|l| format!(" '{l}'"))
             .collect::<Vec<_>>()
             .concat();
-        std::fs::write(
+        crate::testutil::executable(
             &ssh,
             format!(
                 "#!/bin/sh\n\
@@ -1162,9 +1161,7 @@ mod tests {
                  printf '%s\\n'{said} > \"$log\"\n\
                  exec sleep 30\n"
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         super::KeyToTry::Command {
             command: crate::process::shell_word(&ssh.display().to_string()),
         }

@@ -2830,7 +2830,7 @@ async fn nothing_is_undone_while_the_rest_of_a_cherry_pick_run_waits() {
 #[cfg(unix)]
 #[tokio::test]
 async fn an_undo_whose_checkout_hook_fails_after_switching_is_done() {
-    use std::os::unix::fs::PermissionsExt as _;
+    use coral_core::testutil::executable;
     let (repo, _elsewhere) = two_branches_and_a_commit_elsewhere();
     let (runner, loc) = open(&repo).await;
     step(
@@ -2843,12 +2843,10 @@ async fn an_undo_whose_checkout_hook_fails_after_switching_is_done() {
     .await;
     let hook = repo.path().join(".git/hooks/post-checkout");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(
+    executable(
         &hook,
         "#!/bin/sh\necho 'git-lfs was not found' >&2\nexit 2\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     loc.undo_step(&runner, true).await.unwrap();
 
@@ -2866,7 +2864,7 @@ async fn an_undo_whose_checkout_hook_fails_after_switching_is_done() {
 #[cfg(unix)]
 #[tokio::test]
 async fn an_undo_that_fails_after_switching_can_be_redone() {
-    use std::os::unix::fs::PermissionsExt as _;
+    use coral_core::testutil::executable;
     let (repo, _elsewhere) = two_branches_and_a_commit_elsewhere();
     let (runner, loc) = open(&repo).await;
     step(
@@ -2879,12 +2877,10 @@ async fn an_undo_that_fails_after_switching_can_be_redone() {
     .await;
     let hook = repo.path().join(".git/hooks/post-checkout");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(
+    executable(
         &hook,
         "#!/bin/sh\n: > \"$(git rev-parse --git-dir)/index.lock\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     loc.undo_step(&runner, true).await.unwrap_err();
 
@@ -2903,7 +2899,7 @@ async fn an_undo_that_fails_after_switching_can_be_redone() {
 #[cfg(unix)]
 #[tokio::test]
 async fn an_undo_of_a_new_branch_that_fails_after_switching_still_deletes_it() {
-    use std::os::unix::fs::PermissionsExt as _;
+    use coral_core::testutil::executable;
     let repo = TestRepo::new()
         .write("a.txt", "one\n")
         .commit("one")
@@ -2920,12 +2916,10 @@ async fn an_undo_of_a_new_branch_that_fails_after_switching_still_deletes_it() {
     .await;
     let hook = repo.path().join(".git/hooks/post-checkout");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(
+    executable(
         &hook,
         "#!/bin/sh\n: > \"$(git rev-parse --git-dir)/index.lock\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     loc.undo_step(&runner, true).await.unwrap_err();
 
@@ -2943,7 +2937,7 @@ async fn an_undo_of_a_new_branch_that_fails_after_switching_still_deletes_it() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_branch_a_failed_undo_could_not_delete_is_taken_up_by_the_redo() {
-    use std::os::unix::fs::PermissionsExt as _;
+    use coral_core::testutil::executable;
     let repo = TestRepo::new()
         .write("a.txt", "one\n")
         .commit("one")
@@ -2961,12 +2955,10 @@ async fn a_branch_a_failed_undo_could_not_delete_is_taken_up_by_the_redo() {
     let made = repo.git(["rev-parse", "x"]);
     let hook = repo.path().join(".git/hooks/post-checkout");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(
+    executable(
         &hook,
         "#!/bin/sh\n: > \"$(git rev-parse --git-common-dir)/packed-refs.lock\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     loc.undo_step(&runner, true).await.unwrap_err();
     assert_eq!(repo.git(["rev-parse", "x"]), made);
