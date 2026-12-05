@@ -2062,7 +2062,7 @@
     // git pushes to every push URL a remote has, and a pull from the fetch URL answers none
     // but that one.
     const pullsWherePushed = (name: string) =>
-      !remotes.list.some((r) => r.name === name && r.pushUrls.some((url) => url !== r.fetchUrl));
+      !remotes.list.some((r) => r.name === name && !r.pushesWhereItFetches);
     const pull = pullAnswering(message, plan, from, action.remote, head, upstream, pullsWherePushed);
     const { detail, choices } = branchRefusal(message, plan, merged, from, pull !== null);
     if (choices.length === 0) return;

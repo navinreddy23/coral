@@ -14,6 +14,9 @@ pub struct Remote {
     /// Where a push goes, in git's order: `fetch_url` alone, unless push URLs are configured,
     /// when it goes to every one of them.
     pub push_urls: Vec<String>,
+    /// Whether every push goes to the repository `fetch_url` names: its one URL, rewritten for
+    /// pushing or not, or push URLs that are the fetch URL byte for byte.
+    pub pushes_where_it_fetches: bool,
 }
 
 impl Remote {
@@ -228,21 +231,105 @@ impl PushOpts {
 // One URL of a `remote -v` line and whether a push goes to it: "<url> (fetch)", with a partial
 // clone's filter after it as "<url> (fetch) [blob:none]", or nothing at all for a remote with
 // only a push URL; "<url> (push)". See `get_one_entry` in git's builtin/remote.c.
-fn listed_url(rest: &[u8]) -> (String, bool) {
+fn listed_url(rest: &[u8]) -> (&[u8], bool) {
     let rest = match rest.rfind(" (fetch) [") {
         Some(at) if rest.ends_with(b"]") => &rest[..at + " (fetch)".len()],
         _ => rest,
     };
-    let (url, pushes) = match rest.strip_suffix(b" (push)") {
+    match rest.strip_suffix(b" (push)") {
         Some(url) => (url, true),
         None => (rest.strip_suffix(b" (fetch)").unwrap_or(rest), false),
-    };
-    // Bytes that are not UTF-8 are escaped rather than replaced: replaced, two URLs read as one
-    // and a push to the one was taken for a push to the other.
-    let text = url
-        .to_str()
-        .map_or_else(|_| url.escape_ascii().to_string(), str::to_owned);
-    (text, pushes)
+    }
+}
+
+// Bytes that are not UTF-8 are shown escaped rather than replaced, where two URLs read as one.
+// Compared, URLs are the bytes they are: `\xff` escaped is also a URL spelled that way.
+fn shown(url: &[u8]) -> String {
+    url.to_str()
+        .map_or_else(|_| url.escape_ascii().to_string(), str::to_owned)
+}
+
+// A remote as `remote -v` lists it, with the URLs as the bytes they are.
+struct Listed {
+    remote: Remote,
+    fetch: Vec<u8>,
+    pushes: Vec<Vec<u8>>,
+}
+
+// "<name>\t<url> (fetch)", then a "(push)" line for each URL a push goes to.
+fn listed_remotes(stdout: &[u8]) -> Vec<Listed> {
+    let mut listed: Vec<Listed> = Vec::new();
+    for line in stdout.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+        let Some((name, rest)) = line.split_once_str("\t") else {
+            continue;
+        };
+        let name = name.to_str_lossy();
+        let (url, pushes) = listed_url(rest);
+        match listed.iter_mut().find(|l| l.remote.name == name) {
+            Some(existing) if pushes => {
+                existing.remote.push_urls.push(shown(url));
+                existing.pushes.push(url.to_vec());
+            }
+            Some(_) => {}
+            None => listed.push(Listed {
+                remote: Remote {
+                    name: name.into_owned(),
+                    fetch_url: shown(url),
+                    push_urls: Vec::new(),
+                    pushes_where_it_fetches: false,
+                },
+                fetch: url.to_vec(),
+                pushes: Vec::new(),
+            }),
+        }
+    }
+    listed
+}
+
+// How many URLs of each kind a remote's configuration gives.
+#[derive(Default)]
+struct Urls {
+    fetch: usize,
+    push: usize,
+    // `remote -v` prints such a URL across two lines, and the second read as no line at all.
+    newline: bool,
+}
+
+// `git config -z --get-regexp` records, `key\nvalue\0`. A remote's name may hold dots, so it is
+// what lies between `remote.` and the last one.
+fn configured_urls(stdout: &[u8]) -> std::collections::HashMap<String, Urls> {
+    let mut found: std::collections::HashMap<String, Urls> = std::collections::HashMap::new();
+    for record in stdout.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let (key, value) = record.split_once_str("\n").unwrap_or((record, b""));
+        let Some((name, kind)) = key
+            .strip_prefix(b"remote.")
+            .and_then(|rest| rest.rsplit_once_str("."))
+        else {
+            continue;
+        };
+        let urls = found.entry(name.to_str_lossy().into_owned()).or_default();
+        match kind {
+            b"url" => urls.fetch += 1,
+            b"pushurl" => urls.push += 1,
+            _ => continue,
+        }
+        urls.newline |= value.contains(&b'\n');
+    }
+    found
+}
+
+// Its one URL and no push URL is pushed to as written or rewritten by
+// `url.<base>.pushInsteadOf`, the user's own word that it is the same repository, as https to
+// fetch and ssh to push are. Otherwise every push URL is the fetch URL, as listed after git's
+// rewriting, or a push goes somewhere the tracking refs say nothing of.
+fn pushes_where_it_fetches(urls: &Urls, fetch: &[u8], pushes: &[Vec<u8>]) -> bool {
+    if urls.newline || urls.fetch == 0 {
+        return false;
+    }
+    if urls.push == 0 {
+        return urls.fetch == 1;
+    }
+    !pushes.is_empty() && pushes.iter().all(|url| url == fetch)
 }
 
 impl RepoLocation {
@@ -254,26 +341,28 @@ impl RepoLocation {
         let out = runner
             .output(GitCommand::read("remote", self.display_path()).args(["remote", "--verbose"]))
             .await?;
-
-        // "<name>\t<url> (fetch)", then a "(push)" line for each URL a push goes to.
-        let mut remotes: Vec<Remote> = Vec::new();
-        for line in out.stdout.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
-            let Some((name, rest)) = line.split_once_str("\t") else {
-                continue;
-            };
-            let name = name.to_str_lossy();
-            let (url, pushes) = listed_url(rest);
-            match remotes.iter_mut().find(|r| r.name == name) {
-                Some(existing) if pushes => existing.push_urls.push(url),
-                Some(_) => {}
-                None => remotes.push(Remote {
-                    name: name.into_owned(),
-                    fetch_url: url,
-                    push_urls: Vec::new(),
-                }),
-            }
-        }
-        Ok(remotes)
+        let cmd = GitCommand::read("config", self.display_path()).args([
+            "config",
+            "-z",
+            "--get-regexp",
+            r"^remote\..*\.(url|pushurl)$",
+        ]);
+        let urls = match runner.output(cmd).await {
+            Ok(found) => configured_urls(&found.stdout),
+            // `git config` exits 1 when nothing matches.
+            Err(CoralError::GitExit { code: 1, .. }) => std::collections::HashMap::new(),
+            Err(e) => return Err(e),
+        };
+        Ok(listed_remotes(&out.stdout)
+            .into_iter()
+            .map(|listed| {
+                let mut remote = listed.remote;
+                remote.pushes_where_it_fetches = urls.get(&remote.name).is_some_and(|urls| {
+                    pushes_where_it_fetches(urls, &listed.fetch, &listed.pushes)
+                });
+                remote
+            })
+            .collect())
     }
 
     /// Adds a remote.

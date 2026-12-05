@@ -47,6 +47,7 @@ async fn lists_adds_renames_and_removes_remotes() {
     assert_eq!(remotes[0].name, "origin");
     assert_eq!(remotes[0].fetch_url, "https://example.com/a.git");
     assert_eq!(remotes[0].push_urls, [remotes[0].fetch_url.clone()]);
+    assert!(remotes[0].pushes_where_it_fetches);
 
     loc.remote_set_url(&runner, "origin", "https://example.com/b.git")
         .await
@@ -86,6 +87,7 @@ async fn a_separate_push_url_is_reported_on_the_same_remote() {
     assert_eq!(remotes.len(), 1);
     assert_eq!(remotes[0].fetch_url, "https://example.com/read.git");
     assert_eq!(remotes[0].push_urls, ["ssh://example.com/write.git"]);
+    assert!(!remotes[0].pushes_where_it_fetches);
 }
 
 /// git pushes to every push URL a remote has, in order; only the last was kept.
@@ -116,6 +118,7 @@ async fn every_push_url_is_listed_in_the_order_git_pushes_to_them() {
 
     assert_eq!(remotes[0].fetch_url, "/srv/a.git");
     assert_eq!(remotes[0].push_urls, ["/srv/b.git", "/srv/a.git"]);
+    assert!(!remotes[0].pushes_where_it_fetches);
 }
 
 /// A partial clone's fetch line ends with its filter, `<url> (fetch) [blob:none]`, and the
@@ -133,6 +136,7 @@ async fn a_partial_clone_s_filter_is_not_part_of_its_url() {
     assert_eq!(remotes.len(), 1);
     assert_eq!(remotes[0].fetch_url, "/srv/a.git");
     assert_eq!(remotes[0].push_urls, ["/srv/a.git"]);
+    assert!(remotes[0].pushes_where_it_fetches);
 }
 
 /// git lists a remote with a push URL and no URL by its name alone, and the push URL was read
@@ -153,6 +157,55 @@ async fn a_remote_with_only_a_push_url_fetches_from_nowhere() {
     assert_eq!(remotes.len(), 1);
     assert_eq!(remotes[0].fetch_url, "");
     assert_eq!(remotes[0].push_urls, ["/srv/fork.git"]);
+    assert!(!remotes[0].pushes_where_it_fetches);
+}
+
+/// `url.<base>.pushInsteadOf` rewrites the one URL for pushing, as https to fetch and ssh to
+/// push the same repository: the user's own word that it is one place, where comparing the
+/// two spellings read it as a fork and nothing was asked after a refused push.
+#[tokio::test]
+async fn a_remote_pushing_its_one_url_rewritten_pushes_where_it_fetches() {
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    let (runner, loc) = open(&repo).await;
+    repo.git(["remote", "add", "origin", "https://example.com/a.git"]);
+    repo.git([
+        "config",
+        "url.ssh://git@example.com/.pushInsteadOf",
+        "https://example.com/",
+    ]);
+
+    let remotes = loc.remotes(&runner).await.unwrap();
+
+    assert_eq!(remotes[0].push_urls, ["ssh://git@example.com/a.git"]);
+    assert!(remotes[0].pushes_where_it_fetches);
+}
+
+/// Two URLs and no push URL: git fetches from the first and pushes to both.
+#[tokio::test]
+async fn a_remote_with_two_urls_pushes_beyond_where_it_fetches() {
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    let (runner, loc) = open(&repo).await;
+    repo.git(["remote", "add", "origin", "/srv/a.git"]);
+    repo.git(["config", "--add", "remote.origin.url", "/srv/b.git"]);
+
+    let remotes = loc.remotes(&runner).await.unwrap();
+
+    assert!(!remotes[0].pushes_where_it_fetches);
+}
+
+/// `git remote -v` prints a URL holding a newline across two lines, and the push URL dropped
+/// out of the list: a remote pushing to its own URL and a fork read as pushing nowhere else.
+#[tokio::test]
+async fn a_push_url_holding_a_newline_is_never_taken_for_the_fetch_url() {
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    let (runner, loc) = open(&repo).await;
+    repo.git(["remote", "add", "origin", "/srv/a.git"]);
+    repo.git(["config", "--add", "remote.origin.pushurl", "/srv/a.git"]);
+    repo.git(["config", "--add", "remote.origin.pushurl", "/srv/fork\n"]);
+
+    let remotes = loc.remotes(&runner).await.unwrap();
+
+    assert!(!remotes[0].pushes_where_it_fetches);
 }
 
 /// URLs that differ only in bytes that are not UTF-8 read as one URL once decoded lossily.
@@ -177,6 +230,32 @@ async fn urls_that_differ_only_in_bytes_that_are_not_text_stay_apart() {
     let remotes = loc.remotes(&runner).await.unwrap();
 
     assert_ne!(remotes[0].push_urls, [remotes[0].fetch_url.clone()]);
+    assert!(!remotes[0].pushes_where_it_fetches);
+}
+
+/// A URL that is not UTF-8 is shown escaped, `\xff`, which is also how a URL holding a
+/// backslash, an x and two f's is written: the two are compared as the bytes they are.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_url_shown_escaped_is_not_the_url_spelled_that_way() {
+    use std::os::unix::ffi::OsStrExt;
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    let (runner, loc) = open(&repo).await;
+    let named = |bytes: &[u8]| std::ffi::OsStr::from_bytes(bytes).to_owned();
+    repo.git([
+        named(b"config"),
+        named(b"remote.origin.url"),
+        named(b"/srv/r\xff.git"),
+    ]);
+    repo.git([
+        named(b"config"),
+        named(b"remote.origin.pushurl"),
+        named(br"/srv/r\xff.git"),
+    ]);
+
+    let remotes = loc.remotes(&runner).await.unwrap();
+
+    assert!(!remotes[0].pushes_where_it_fetches);
 }
 
 #[tokio::test]

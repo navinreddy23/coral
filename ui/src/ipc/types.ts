@@ -583,7 +583,12 @@ export type Remote = { name: string, fetchUrl: string,
  * Where a push goes, in git's order: `fetch_url` alone, unless push URLs are configured,
  * when it goes to every one of them.
  */
-pushUrls: Array<string>, };
+pushUrls: Array<string>, 
+/**
+ * Whether every push goes to the repository `fetch_url` names: its one URL, rewritten for
+ * pushing or not, or push URLs that are the fetch URL byte for byte.
+ */
+pushesWhereItFetches: boolean, };
 
 /**
  * Whose commits a force would take off the remote.

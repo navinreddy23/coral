@@ -14,8 +14,8 @@ import type { Remote } from '../../src/ipc/types';
 afterEach(cleanup);
 
 const TWO: Remote[] = [
-  { name: 'mirror', fetchUrl: 'git@example.com:x/mirror.git', pushUrls: ['git@example.com:x/mirror.git'] },
-  { name: 'origin', fetchUrl: 'git@example.com:x/thing.git', pushUrls: ['git@example.com:x/thing.git'] },
+  { name: 'mirror', fetchUrl: 'git@example.com:x/mirror.git', pushUrls: ['git@example.com:x/mirror.git'], pushesWhereItFetches: true },
+  { name: 'origin', fetchUrl: 'git@example.com:x/thing.git', pushUrls: ['git@example.com:x/thing.git'], pushesWhereItFetches: true },
 ];
 
 /** The panel with its list already read, as it is by the time anyone opens it. */

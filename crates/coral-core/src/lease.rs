@@ -101,7 +101,7 @@ impl RepoLocation {
             .remotes(runner)
             .await?
             .iter()
-            .any(|r| r.name == remote && r.push_urls.iter().all(|url| *url == r.fetch_url));
+            .any(|r| r.name == remote && r.pushes_where_it_fetches);
         if !pulls_where_it_pushes || !self.fetches_as_its_own(runner, &remote, &branch).await? {
             return Ok(None);
         }

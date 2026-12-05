@@ -110,7 +110,14 @@ function answers(over: Record<string, unknown> = {}): Record<string, unknown> {
     },
     repo_conflicts: [],
     // A remote, as nearly every repository has, so fetch, pull and push are offered.
-    remote_list: [{ name: 'origin', fetchUrl: '/srv/origin.git', pushUrls: ['/srv/origin.git'] }],
+    remote_list: [
+      {
+        name: 'origin',
+        fetchUrl: '/srv/origin.git',
+        pushUrls: ['/srv/origin.git'],
+        pushesWhereItFetches: true,
+      },
+    ],
     hosting_status: { host: null, detail: 'no remotes', token: 'none' },
     hosting_pull_requests: [],
     session_get: { tabs: [{ id: 1, path: REPO, group: null }], active: 1, groups: [] },
@@ -2574,11 +2581,13 @@ describe('the shell', () => {
     // origin fetches upstream's repository and pushes to a fork: the pull read upstream, brought
     // nothing the fork had, and took the notice down.
     // Pushing to the fork and to origin as well, git pushes to both, and the fork turned it
-    // away: only the last push URL was read, and that one was origin's.
+    // away: only the last push URL was read, and that one was origin's. Its one URL rewritten
+    // for pushing, ssh for https, is where it fetches from, and was read as a fork.
     for (const [pushUrls, asked] of [
       [['/srv/origin.git'], true],
       [['/srv/fork.git'], false],
       [['/srv/fork.git', '/srv/origin.git'], false],
+      [['ssh://git@example.com/origin.git'], true],
     ] as const) {
       it(`${asked ? 'offers' : 'offers no'} pull for a dropped branch refused pushing to ${pushUrls.join(' and ')}`, async () => {
         const { container } = await shell({
@@ -2587,7 +2596,9 @@ describe('the shell', () => {
             ['refs/heads/feature', 'feature', null],
             ['refs/remotes/origin/feature', 'origin/feature', 'origin'],
           ),
-          remote_list: [{ name: 'origin', fetchUrl: '/srv/origin.git', pushUrls }],
+          remote_list: [
+            { name: 'origin', fetchUrl: '/srv/origin.git', pushUrls, pushesWhereItFetches: asked },
+          ],
           force_plan: null,
           unpushed_merges: false,
           repo_action: {
@@ -2612,14 +2623,16 @@ describe('the shell', () => {
     it('reads where the remote pushes when the push is refused, not when the window opened', async () => {
       // `git remote set-url --push` in the terminal since: the list read at open said the
       // remote pushed where it fetched from, and a pull was offered from where it no longer did.
-      let pushUrls = ['/srv/origin.git'];
+      let [pushUrls, pushesWhereItFetches] = [['/srv/origin.git'], true];
       const { container } = await shell({
         ...onFeature(),
         ...pills(
           ['refs/heads/feature', 'feature', null],
           ['refs/remotes/origin/feature', 'origin/feature', 'origin'],
         ),
-        remote_list: () => [{ name: 'origin', fetchUrl: '/srv/origin.git', pushUrls }],
+        remote_list: () => [
+          { name: 'origin', fetchUrl: '/srv/origin.git', pushUrls, pushesWhereItFetches },
+        ],
         force_plan: null,
         unpushed_merges: false,
         repo_action: {
@@ -2630,7 +2643,7 @@ describe('the shell', () => {
         },
       });
       await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
-      pushUrls = ['/srv/fork.git'];
+      [pushUrls, pushesWhereItFetches] = [['/srv/fork.git'], false];
 
       await drag(container, 'feature', 'origin/feature');
       await waitFor(() => expect(sent().map((a) => a.kind)).toEqual(['push']));
@@ -3041,7 +3054,7 @@ describe('another repository being left while it is still read', () => {
       repo_refs: (a: { path: string }) =>
         a.path === WORK ? [tag('work-v1'), tag('work-v2')] : [tag('personal-1')],
       remote_list: (a: { path: string }) => [
-        { name: a.path === WORK ? 'work-origin' : 'origin', fetchUrl: '', pushUrls: [''] },
+        { name: a.path === WORK ? 'work-origin' : 'origin', fetchUrl: '', pushUrls: [''], pushesWhereItFetches: true },
       ],
     });
     invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
@@ -3105,7 +3118,7 @@ describe('another repository being left while it is still read', () => {
       repo_refs: (a: { path: string }) =>
         a.path === WORK ? [tag('work-v1'), tag('work-v2')] : [tag('personal-1')],
       remote_list: (a: { path: string }) => [
-        { name: a.path === WORK ? 'work-origin' : 'origin', fetchUrl: '', pushUrls: [''] },
+        { name: a.path === WORK ? 'work-origin' : 'origin', fetchUrl: '', pushUrls: [''], pushesWhereItFetches: true },
       ],
     });
     invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {

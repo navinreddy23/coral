@@ -545,7 +545,13 @@ never seen. Nor is anything planned for a remote with a push URL of its own, whi
 tracking ref for where it pushes; for the same reason no pull answers a refusal from one. git
 pushes to every push URL a remote has, so one of several is enough: only the last was read,
 and with the fetch URL last a force was planned, and a pull offered, for a push another URL
-had turned away. The CLI has
+had turned away. A remote's one URL with no push URL is pushed where it fetches, rewritten by
+`url.<base>.pushInsteadOf` or not: that rewrite is the user's own word that https to fetch and
+ssh to push are one repository, and compared as spelled it read as a fork and a refused push
+asked nothing at all. Push URLs are compared with the fetch URL as bytes, not as shown, where
+an escaped `\xff` equals a URL spelled that way, and one holding a newline, which
+`git remote -v` prints across two lines, is never taken for it. The core says this once, as
+`Remote.pushesWhereItFetches`, for the lease, the CLI and the window alike. The CLI has
 no refusal line either, and a remote and branch named on its command line went unchecked, so
 `coral push origin feature --force-with-lease` replaced a teammate's `feature` where git's
 push of it went to `alice/feature`. It asks git itself, with `git push --dry-run`, where the

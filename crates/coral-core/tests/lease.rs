@@ -745,6 +745,30 @@ async fn a_remote_pushing_to_another_url_is_not_planned() {
     );
 }
 
+/// One URL rewritten for pushing by `url.<base>.pushInsteadOf` is the same repository by the
+/// user's own rule, as https to fetch and ssh to push are: compared as spelled, it read as a
+/// fork, nothing was planned, and a refused push asked nothing at all.
+#[tokio::test]
+async fn a_remote_pushing_its_url_rewritten_for_pushing_is_planned() {
+    let (repo, _home, origin) = pushed_feature();
+    let (runner, loc) = open(&repo).await;
+    let origin = origin.to_str().unwrap();
+    repo.git(["remote", "set-url", "origin", &format!("file://{origin}")]);
+    repo.git([
+        "config",
+        &format!("url.{origin}.pushInsteadOf"),
+        &format!("file://{origin}"),
+    ]);
+    amend(&repo, "b2\n");
+
+    assert!(
+        loc.force_plan(&runner, Some("origin"), Some("feature"))
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
 /// Two push URLs, the second the fetch URL: git pushes to both, and only the remote list's
 /// last line was kept, which named the fetch URL, so a plan was made for the other as well.
 #[tokio::test]
