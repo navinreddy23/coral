@@ -9,6 +9,7 @@
 
   import { openInBrowser } from '../ipc/commands';
   import { topModal } from './modal';
+  import { keyEventOf, tabJump } from '../state/shortcuts';
   import {
     terminalListen,
     terminalResize,
@@ -125,8 +126,12 @@
     term.loadAddon(new WebLinksAddon((_, uri) => void openInBrowser(uri)));
     term.open(host);
     // F6 leaves the pane for the next one, the only way out that is not closing it: the shell
-    // has Tab. Declined here, xterm lets the key reach the window instead of the shell.
-    term.attachCustomKeyEventHandler((event) => event.key !== 'F6');
+    // has Tab. Declined here, xterm lets the key reach the window instead of the shell. So
+    // does Ctrl with a digit, the tab of that number: xterm made Ctrl+3 an Escape and Ctrl+8 a
+    // Delete in the shell, and no tab changed.
+    term.attachCustomKeyEventHandler(
+      (event) => event.key !== 'F6' && tabJump(keyEventOf(event)) === null,
+    );
     fit.fit();
 
     void begin();

@@ -471,10 +471,11 @@ not offered, and the status bar's logs and update and the new tab's `+` open not
 beneath it, such a view took the keys out of sight, and Escape closed it rather than the
 dialog in front, and the start page took the place of a request form with what was typed.
 Whatever closes hands the focus back to where it was. A key typed in the terminal runs none of
-the repository's actions: Ctrl+Shift+S there is the shell's, not Stage all. Committing and
-staging or unstaging everything answer a field only in the commit box: Ctrl+Enter in the code
-search committed the half-written message. With the start page up, no action on the repository
-beneath it runs from a key, Undo and Redo included.
+the repository's actions: Ctrl+Shift+S there is the shell's, not Stage all. Ctrl and a digit
+go to the tab of that number there too, as everywhere else, not to the shell as a control
+character. Committing and staging or unstaging everything answer a field only in the commit
+box: Ctrl+Enter in the code search committed the half-written message. With the start page up,
+no action on the repository beneath it runs from a key, Undo and Redo included.
 
 ## Profiles
 

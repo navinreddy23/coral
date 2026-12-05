@@ -6423,4 +6423,37 @@ describe('keys typed in the terminal', () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(invoke.mock.calls.filter(([cmd]) => cmd === 'stage_paths')).toEqual([]);
   });
+
+  it('leave Ctrl and a digit to the tabs, as the window takes them everywhere else', async () => {
+    // xterm turns Ctrl+3 to Ctrl+8 into control characters: Ctrl+3 sent the shell an Escape
+    // and Ctrl+8 a Delete, and no tab changed.
+    const { container } = await shell({
+      terminal_open: { id: 11, shell: '/bin/sh' },
+      terminal_listening: null,
+      terminal_resize: null,
+      terminal_write: null,
+      terminal_close: null,
+    });
+    const keys = await waitFor(() => {
+      const typed = container.querySelector<HTMLTextAreaElement>('[data-panel="terminal"] textarea');
+      if (!typed) throw new Error('no terminal yet');
+      return typed;
+    });
+    keys.focus();
+    invoke.mockClear();
+    for (const digit of [3, 8]) {
+      const event = new KeyboardEvent('keydown', {
+        key: String(digit),
+        code: `Digit${digit}`,
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      // As a browser sets it: xterm reads the key code, not the key.
+      Object.defineProperty(event, 'keyCode', { value: 48 + digit });
+      keys.dispatchEvent(event);
+    }
+    await new Promise((r) => setTimeout(r, 50));
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'terminal_write')).toEqual([]);
+  });
 });
