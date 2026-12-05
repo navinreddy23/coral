@@ -659,8 +659,8 @@ impl Journal {
     // stop is neither undone nor in the way. `None` when the whole came to nothing, as an
     // abort does.
     fn finishing(&mut self, entry: JournalEntry) -> Option<JournalEntry> {
-        if self.aborts(&entry) {
-            self.entries.pop();
+        if let Some(start) = self.aborted_from(&entry) {
+            self.entries.truncate(start);
             return None;
         }
         let Some(branch) = entry.after.head_branch.clone() else {
@@ -704,16 +704,26 @@ impl Journal {
         })
     }
 
-    // An operation that stopped on its branch, as `git am` does, and was aborted there: the
-    // abort took back exactly what the stop had moved, and undoing it brought the first patch's
-    // commit back with no `git am` under way. The two come to nothing.
-    fn aborts(&self, entry: &JournalEntry) -> bool {
-        self.entries.last().is_some_and(|open| {
-            open.left_open
-                && !entry.left_open
-                && open.leads_to(&entry.before)
-                && entry.leads_to(&open.before)
-        })
+    // Where an operation that stopped on its branch, as `git am` does, and was aborted there
+    // began: the abort took back exactly what the stops had moved, and undoing it brought the
+    // patches back with no `git am` under way, so they all come to nothing. Carried on past a
+    // stop and stopped again, it is a chain of entries each left open, and the abort leads back
+    // to where the first began.
+    fn aborted_from(&self, entry: &JournalEntry) -> Option<usize> {
+        if entry.left_open {
+            return None;
+        }
+        let mut reached = &entry.before;
+        for (at, open) in self.entries.iter().enumerate().rev() {
+            if !open.left_open || !open.leads_to(reached) {
+                return None;
+            }
+            if entry.leads_to(&open.before) {
+                return Some(at);
+            }
+            reached = &open.before;
+        }
+        None
     }
 
     /// The entry `undo` would reverse.

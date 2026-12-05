@@ -2760,6 +2760,61 @@ async fn a_patch_series_that_stopped_and_was_aborted_comes_to_nothing() {
     assert_eq!(repo.git(["log", "-1", "--format=%s"]), "local");
 }
 
+/// A series that stopped, was carried on past the stop and stopped again is a chain of entries,
+/// each left open: only the last was looked at, so the abort stood as an entry of its own and
+/// undoing it brought the patches back with no `git am` under way.
+#[tokio::test]
+async fn a_patch_series_that_stopped_twice_and_was_aborted_comes_to_nothing() {
+    let repo = TestRepo::new().write("f", "1\n").commit("base");
+    let repo = repo.write("g", "g\n").commit("adds g");
+    let repo = repo.write("f", "2\n").commit("changes f");
+    let repo = repo.write("h", "h\n").commit("adds h");
+    let repo = repo.write("f", "3\n").commit("changes f again");
+    let patches = tempfile::tempdir().unwrap();
+    repo.git([
+        "format-patch",
+        "-q",
+        "-4",
+        "-o",
+        patches.path().to_str().unwrap(),
+    ]);
+    repo.git(["reset", "-q", "--hard", "HEAD~4"]);
+    let repo = repo.write("f", "x\n").commit("local");
+    let (runner, loc) = open(&repo).await;
+    step(&repo, &loc, &runner, "create tag early", &["tag", "early"]).await;
+    let mut files: Vec<_> = std::fs::read_dir(patches.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    files.sort();
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    let mut am = repo.command(["am", "-q"]);
+    am.args(&files);
+    assert!(
+        !am.output().unwrap().status.success(),
+        "the second patch stops"
+    );
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("apply 4 patches", before, after.clone(), Restore::Worktree)
+        .unwrap();
+    std::fs::write(repo.path().join("f"), "y\n").unwrap();
+    repo.git(["add", "f"]);
+    let carried = repo.command(["am", "-q", "--continue"]).output().unwrap();
+    assert!(!carried.status.success(), "the fourth patch stops");
+    let stopped = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("continue", after, stopped.clone(), Restore::Worktree)
+        .unwrap();
+    repo.git(["am", "--abort"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("abort", stopped, after, Restore::Worktree)
+        .unwrap();
+
+    let said = loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(said, "undid create tag early");
+    assert_eq!(repo.git(["log", "-1", "--format=%s"]), "local");
+}
+
 /// Undoing `checkout -b foo` under a stale `packed-refs.lock`, or foo's own lock: HEAD and
 /// the files went back to main, then foo could not be deleted, and the step read as undone
 /// with foo left standing for good.
