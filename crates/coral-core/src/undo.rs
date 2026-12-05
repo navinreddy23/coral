@@ -320,21 +320,19 @@ fn raw_entries(stdout: &[u8]) -> Vec<(bool, &[u8])> {
 // does not tell `README.MD` from `README.md`, neither does this.
 fn same_place(tracked: &[u8], untracked: &[u8], fold_case: bool) -> bool {
     let untracked = untracked.strip_suffix(b"/").unwrap_or(untracked);
-    // Compared where they lie rather than copied: this runs for every pair of a tree's paths
-    // and the untracked ones, and copying both put seconds on an undo in a large tree.
-    let same = |a: &[u8], b: &[u8]| {
-        if fold_case {
-            a.eq_ignore_ascii_case(b)
-        } else {
-            a == b
-        }
-    };
-    let inside = |path: &[u8], folder: &[u8]| {
-        path.len() > folder.len()
-            && path[folder.len()] == b'/'
-            && same(&path[..folder.len()], folder)
-    };
-    same(tracked, untracked) || inside(tracked, untracked) || inside(untracked, tracked)
+    same_name(tracked, untracked, fold_case)
+        || inside(tracked, untracked, fold_case)
+        || inside(untracked, tracked, fold_case)
+}
+
+// Compared where they lie rather than copied: this runs for every pair of a tree's paths and
+// the untracked ones, and copying both put seconds on an undo in a large tree.
+fn same_name(a: &[u8], b: &[u8], fold_case: bool) -> bool {
+    if fold_case {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
 }
 
 // A tree part way through a rebase or a bisect shows as detached, but the branch is still its:
@@ -469,7 +467,7 @@ fn covered_submodules(raw: &[u8]) -> Vec<&[u8]> {
         .filter(|path| {
             files
                 .iter()
-                .any(|file| path == file || inside(path, file) || inside(file, path))
+                .any(|file| path == file || inside(path, file, false) || inside(file, path, false))
         })
         .collect()
 }
@@ -483,10 +481,20 @@ fn file_in_the_way(label: &'static str) -> CoralError {
     }
 }
 
+fn staged_file_in_the_way(label: &'static str) -> CoralError {
+    CoralError::Refused {
+        label,
+        detail: "a file staged and in no commit is in the way of a file or folder this puts back \
+                 or takes away; commit or stash it first"
+            .to_owned(),
+    }
+}
+
 // Whether `path` is somewhere under the folder `folder`.
-fn inside(path: &[u8], folder: &[u8]) -> bool {
-    path.strip_prefix(folder)
-        .is_some_and(|rest| rest.starts_with(b"/"))
+fn inside(path: &[u8], folder: &[u8], fold_case: bool) -> bool {
+    path.len() > folder.len()
+        && path[folder.len()] == b'/'
+        && same_name(&path[..folder.len()], folder, fold_case)
 }
 
 // A pathspec that matches `path` and nothing else, whatever characters it holds.
@@ -1296,6 +1304,12 @@ impl RepoLocation {
     ) -> Result<Files, CoralError> {
         match self.carries(runner, target, from).await? {
             Some(from) => {
+                if self
+                    .staged_in_the_way(runner, &from, target.head_oid.as_deref())
+                    .await?
+                {
+                    return Err(staged_file_in_the_way(label));
+                }
                 // `read-tree` turns away an untracked file where the commit puts one, and
                 // writes over an ignored one: a file taken out of the commit and kept out of
                 // commits since was written over, edits and all.
@@ -1521,6 +1535,13 @@ impl RepoLocation {
                 detail: "the worktree has changes; commit or stash them first".to_owned(),
             });
         };
+        if let Files::Carry { from: was } = &files
+            && self
+                .staged_in_the_way(runner, was, target.head_oid.as_deref())
+                .await?
+        {
+            return Err(staged_file_in_the_way(label));
+        }
         if self
             .overwrites_untracked(runner, target, &untracked)
             .await?
@@ -1697,6 +1718,9 @@ impl RepoLocation {
         }
         self.no_submodule_in_the_way(runner, Some(staged), label)
             .await?;
+        if self.staged_in_the_way(runner, was, Some(staged)).await? {
+            return Err(staged_file_in_the_way(label));
+        }
         match self.carry(runner, was, staged, true).await {
             Ok(()) => Ok(Files::Carry {
                 from: was.to_owned(),
@@ -1799,10 +1823,7 @@ impl RepoLocation {
                 oid,
             ]))
             .await?;
-        let fold_case = self
-            .config_get(runner, crate::config::Scope::Repository, "core.ignorecase")
-            .await?
-            .is_some_and(|v| crate::config::truthy(&v));
+        let fold_case = self.folds_case(runner).await?;
         let in_the_way = |t: &&[u8]| {
             untracked
                 .iter()
@@ -1814,6 +1835,67 @@ impl RepoLocation {
             }
         }
         Ok(false)
+    }
+
+    async fn folds_case(&self, runner: &GitRunner) -> Result<bool, CoralError> {
+        Ok(self
+            .config_get(runner, crate::config::Scope::Repository, "core.ignorecase")
+            .await?
+            .is_some_and(|v| crate::config::truthy(&v)))
+    }
+
+    // A file staged and in no commit where the step puts a folder, or inside a folder of the
+    // name of a file it puts or takes away: `read-tree` takes the entry for up to date and
+    // drops it, or swaps it for the step's, without a word, as `git checkout` does, and its
+    // only copies go with it. One at the step's own path is `read-tree`'s to refuse, or to keep
+    // where the two agree. What the step leaves as it was, `read-tree` leaves too.
+    async fn staged_in_the_way(
+        &self,
+        runner: &GitRunner,
+        from: &str,
+        to: Option<&str>,
+    ) -> Result<bool, CoralError> {
+        let Some(to) = to else {
+            return Ok(false);
+        };
+        let staged = runner
+            .output(GitCommand::read("diff-index", self.display_path()).args([
+                "diff-index",
+                "--cached",
+                "--no-renames",
+                "--diff-filter=A",
+                "--name-only",
+                "-z",
+                from,
+                "--",
+            ]))
+            .await?;
+        let staged: Vec<&[u8]> = staged
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .collect();
+        if staged.is_empty() {
+            return Ok(false);
+        }
+        let puts = runner
+            .output(GitCommand::read("diff-tree", self.display_path()).args([
+                "diff-tree",
+                "-r",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                from,
+                to,
+                "--",
+            ]))
+            .await?;
+        let fold_case = self.folds_case(runner).await?;
+        Ok(puts.stdout.split(|b| *b == 0).any(|put| {
+            staged
+                .iter()
+                .any(|s| inside(put, s, fold_case) || inside(s, put, fold_case))
+        }))
     }
 
     // `status` lists nothing git ignores, and `reset --hard` writes over an ignored file as

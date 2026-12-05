@@ -4324,3 +4324,132 @@ async fn an_undo_leaves_a_submodule_s_edits_whatever_submodule_recurse_says() {
         "b, edited\n"
     );
 }
+
+/// Puts `text` at `path` and stages it, a folder made for it where it needs one.
+fn stage_new(repo: &TestRepo, path: &str, text: &str) {
+    let full = repo.path().join(path);
+    std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+    std::fs::write(full, text).unwrap();
+    repo.git(["add", path]);
+}
+
+/// A file staged and in no commit, inside a folder where the step puts a file of the folder's
+/// name or takes one away, or where it puts a folder: `read-tree` dropped it or swapped it for
+/// the step's without a word, as `git checkout` does, and with it went its only copies.
+#[tokio::test]
+async fn undoing_a_reset_keeps_a_staged_file_where_it_puts_a_folder_or_a_file() {
+    // What the commit the reset took away had at `e` and the one before did not, or the other
+    // way about, and what is staged once it is gone.
+    for (before, after, staged) in [
+        (None, Some("e"), "e/z"),
+        (None, Some("e/z"), "e"),
+        (Some("e"), None, "e/z"),
+    ] {
+        let mut repo = TestRepo::new().write("a", "a\n");
+        if let Some(path) = before {
+            repo = repo.write(path, "file\n");
+        }
+        let repo = repo.commit("c0");
+        repo.git(["rm", "-rq", "--ignore-unmatch", "e"]);
+        let mut repo = repo.write("a", "changed\n");
+        if let Some(path) = after {
+            repo = repo.write(path, "file\n");
+        }
+        let repo = repo.commit("c1");
+        let (runner, loc) = open(&repo).await;
+        step(
+            &repo,
+            &loc,
+            &runner,
+            "reset",
+            &["reset", "-q", "--hard", "HEAD~1"],
+        )
+        .await;
+        repo.git(["rm", "-rq", "--ignore-unmatch", "e"]);
+        stage_new(&repo, staged, "precious\n");
+        if staged == "e" {
+            // Its working copy gone, the staged version is the only one.
+            std::fs::remove_file(repo.path().join("e")).unwrap();
+        }
+
+        assert!(loc.undo_step(&runner, true).await.is_err(), "{staged}");
+
+        assert_eq!(repo.git(["show", &format!(":{staged}")]), "precious");
+        assert_eq!(
+            repo.git(["rev-parse", "HEAD"]),
+            repo.git(["rev-parse", "main"])
+        );
+        if staged == "e/z" {
+            assert_eq!(read(&repo, "e/z"), "precious\n");
+        }
+    }
+}
+
+#[tokio::test]
+async fn redoing_a_commit_keeps_a_staged_file_in_a_folder_where_it_puts_a_file() {
+    let repo = TestRepo::new().write("a", "a\n").commit("c0");
+    let (runner, loc) = open(&repo).await;
+    journaled_commit(&repo, &loc, &runner, &[("e", "file\n")]).await;
+    loc.undo_step(&runner, true).await.unwrap();
+    repo.git(["rm", "-q", "--cached", "e"]);
+    std::fs::remove_file(repo.path().join("e")).unwrap();
+    stage_new(&repo, "e/z", "precious\n");
+
+    assert!(loc.undo_step(&runner, false).await.is_err());
+
+    assert_eq!(read(&repo, "e/z"), "precious\n");
+    assert_eq!(repo.git(["show", ":e/z"]), "precious");
+}
+
+#[tokio::test]
+async fn an_undo_onto_a_branch_with_no_commit_keeps_a_staged_file_where_it_puts_one() {
+    let repo = TestRepo::new().write("a", "a\n").commit("c0");
+    repo.git(["checkout", "-q", "--orphan", "fresh"]);
+    stage_new(&repo, "e", "file\n");
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "checkout main",
+        &["checkout", "-q", "main"],
+    )
+    .await;
+    repo.git(["rm", "-q", "--cached", "e"]);
+    std::fs::remove_file(repo.path().join("e")).unwrap();
+    stage_new(&repo, "e/z", "precious\n");
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    assert_eq!(read(&repo, "e/z"), "precious\n");
+    assert_eq!(repo.git(["show", ":e/z"]), "precious");
+}
+
+/// What the step leaves as it was counts for nothing: a file both commits keep, made a folder
+/// and staged since, is left as it is by `read-tree`, and the undo goes ahead with it.
+#[tokio::test]
+async fn undoing_a_reset_carries_a_staged_folder_over_a_file_the_step_leaves() {
+    let repo = TestRepo::new()
+        .write("a", "a\n")
+        .write("e", "file\n")
+        .commit("c0")
+        .write("a", "changed\n")
+        .commit("c1");
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "reset",
+        &["reset", "-q", "--hard", "HEAD~1"],
+    )
+    .await;
+    repo.git(["rm", "-q", "e"]);
+    stage_new(&repo, "e/z", "precious\n");
+
+    loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(read(&repo, "a"), "changed\n");
+    assert_eq!(read(&repo, "e/z"), "precious\n");
+    assert_eq!(repo.git(["show", ":e/z"]), "precious");
+}
