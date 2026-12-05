@@ -2957,3 +2957,34 @@ async fn a_file_marked_assume_unchanged_and_left_alone_does_not_stop_an_undo() {
 
     assert!(!repo.path().join("b.txt").exists());
 }
+
+/// The same for a file whose name is not UTF-8. Read as text, the name came back as another
+/// one, which was not on disk, and the file under the real one was written over.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_ignored_file_with_a_name_that_is_not_utf8_where_the_undo_puts_one_refuses() {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::OsStr::from_bytes(b"local-\xff.cfg");
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("base");
+    std::fs::write(repo.path().join(name), "default=1\n").unwrap();
+    repo.git([std::ffi::OsStr::new("add"), name]);
+    repo.git(["commit", "-q", "-m", "track the settings"]);
+    repo.git([std::ffi::OsStr::new("rm"), std::ffi::OsStr::new("-q"), name]);
+    let repo = repo.write(".gitignore", "local-*.cfg\n");
+    repo.git(["add", ".gitignore"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "commit",
+        &["commit", "-q", "-m", "stop tracking the settings"],
+    )
+    .await;
+    std::fs::write(repo.path().join(name), "my secret settings\n").unwrap();
+
+    let _ = loc.undo_step(&runner, true).await;
+
+    let kept = std::fs::read_to_string(repo.path().join(name)).unwrap();
+    assert_eq!(kept, "my secret settings\n");
+}

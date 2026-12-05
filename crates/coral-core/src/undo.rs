@@ -220,7 +220,7 @@ fn without_refetched(
 
 // `git diff --raw -z` as pairs of whether the two modes differ, where both sides have the
 // file, and its path. Each entry is `:<mode> <mode> <oid> <oid> <status>`, then the path.
-fn raw_entries(stdout: &[u8]) -> Vec<(bool, String)> {
+fn raw_entries(stdout: &[u8]) -> Vec<(bool, &[u8])> {
     let mut fields = stdout.split(|b| *b == 0);
     let mut entries = Vec::new();
     while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
@@ -228,10 +228,7 @@ fn raw_entries(stdout: &[u8]) -> Vec<(bool, String)> {
         let mut words = meta.trim_start_matches(':').split(' ');
         let (old, new) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
         let both = old != "000000" && new != "000000";
-        entries.push((
-            both && old != new,
-            String::from_utf8_lossy(path).into_owned(),
-        ));
+        entries.push((both && old != new, path));
     }
     entries
 }
@@ -267,11 +264,11 @@ enum Spot {
     Blocked,
 }
 
-fn spot(root: &std::path::Path, path: &str) -> Spot {
-    let parts: Vec<&str> = path.split('/').collect();
+fn spot(root: &std::path::Path, path: &[u8]) -> Spot {
+    let parts: Vec<&[u8]> = path.split(|b| *b == b'/').collect();
     let mut at = root.to_path_buf();
     for (i, part) in parts.iter().enumerate() {
-        at.push(part);
+        at.push(on_disk(part));
         match std::fs::symlink_metadata(&at) {
             Err(_) => return Spot::Free,
             Ok(_) if i + 1 == parts.len() => return Spot::Taken,
@@ -280,6 +277,19 @@ fn spot(root: &std::path::Path, path: &str) -> Spot {
         }
     }
     Spot::Free
+}
+
+// A name as git gives it, as the disk names it. A unix name is bytes, and one that is not
+// UTF-8, read as text, named another file; git for Windows writes its names in UTF-8.
+#[cfg(unix)]
+fn on_disk(name: &[u8]) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::OsStr::from_bytes(name).to_os_string()
+}
+
+#[cfg(not(unix))]
+fn on_disk(name: &[u8]) -> std::ffi::OsString {
+    String::from_utf8_lossy(name).into_owned().into()
 }
 
 // Which copy of the tracked files a comparison is about.
@@ -1349,10 +1359,7 @@ impl RepoLocation {
                 .any(|entry| same_place(t, entry.path.as_ref(), fold_case))
         };
         for path in listed.stdout.split(|b| *b == 0).filter(in_the_way) {
-            if !self
-                .on_disk_as(runner, oid, &String::from_utf8_lossy(path))
-                .await?
-            {
+            if !self.on_disk_as(runner, oid, path).await? {
                 return Ok(true);
             }
         }
@@ -1384,10 +1391,9 @@ impl RepoLocation {
             ]))
             .await?;
         for path in out.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-            let path = String::from_utf8_lossy(path);
-            let in_the_way = match spot(root, &path) {
+            let in_the_way = match spot(root, path) {
                 Spot::Free => false,
-                Spot::Taken => !self.on_disk_as(runner, oid, &path).await?,
+                Spot::Taken => !self.on_disk_as(runner, oid, path).await?,
                 Spot::Blocked => true,
             };
             if in_the_way {
@@ -1415,7 +1421,7 @@ impl RepoLocation {
         // commit's own content, and undoing the reset was refused over it. A file whose mode
         // alone changed, made executable since, has the commit's content and is not its copy.
         for (modes_differ, path) in raw_entries(&out.stdout) {
-            if modes_differ || !self.on_disk_as(runner, oid, &path).await? {
+            if modes_differ || !self.on_disk_as(runner, oid, path).await? {
                 return Ok(false);
             }
         }
@@ -1427,22 +1433,33 @@ impl RepoLocation {
         &self,
         runner: &GitRunner,
         oid: &str,
-        path: &str,
+        path: &[u8],
     ) -> Result<bool, CoralError> {
         let Some(root) = &self.workdir else {
             return Ok(false);
         };
-        if !root.join(path).is_file() {
+        let name = on_disk(path);
+        if !root.join(&name).is_file() {
             return Ok(false);
         }
-        let Ok(there) = self.rev_parse(runner, &format!("{oid}:{path}")).await else {
+        let mut rev = std::ffi::OsString::from(format!("{oid}:"));
+        rev.push(&name);
+        let Ok(there) = runner
+            .output(
+                GitCommand::read("rev-parse", self.display_path())
+                    .args(["rev-parse", "--verify"])
+                    .arg(rev),
+            )
+            .await
+        else {
             return Ok(false);
         };
+        let there = String::from_utf8_lossy(&there.stdout).trim().to_owned();
         let out = runner
             .output(
                 GitCommand::read("hash-object", self.display_path())
                     .args(["hash-object", "--"])
-                    .arg(path),
+                    .arg(name),
             )
             .await?;
         Ok(String::from_utf8_lossy(&out.stdout).trim() == there)
