@@ -473,7 +473,8 @@ away a plain set over a key given twice and kept reading the old ones. `credenti
 the exception: it is a list git asks in turn, and the pane shows its last entry, so it is
 written only when that entry changed, and then in its place alone (`--fixed-value
 --replace-all`); the other helpers stay, and so does an empty entry clearing the system's, as
-Git Credential Manager writes one. A save goes to the level's own file, which git reads before
+Git Credential Manager writes one. An empty last entry is that reset, shown as no helper, and
+one typed there goes after it: put in its place, the helpers it turned away answered first. A save goes to the level's own file, which git reads before
 the files it includes, so a key read from one of those is not saved over: written beside the
 include it changed nothing, or half a save took, a new signing format with the old key, and
 every signed commit failed. A save that would change such a key is refused before anything is
@@ -500,7 +501,8 @@ after the include a key that read as landing ahead of it. An include is followed
 it, ten deep, whatever its condition: the level is read for more repositories than the one
 open, and an `includeIf` inside an included file, weighed against the open repository, read as
 setting nothing for every other. `credential.helper` is a list git asks in turn,
-so an include's helper is neither hidden nor brought back, and the rule leaves it out. A
+so an include's helper is hidden only by an empty entry after it, and brought back only when
+that goes, which the whole list going does: following the app level again is refused then. A
 working tree's own `config.worktree` is read over the repository's file once
 `extensions.worktreeConfig` is on, so a key set there is refused at the repository level, not
 saved where it changes nothing. Applying a profile checks its ssh and signing parts against

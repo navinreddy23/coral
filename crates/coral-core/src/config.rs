@@ -252,14 +252,20 @@ async fn shadowed(
     key: &str,
     clears: bool,
 ) -> Result<Option<String>, CoralError> {
-    // Every helper is asked in turn, so one included is neither hidden nor brought back.
-    // See gitcredentials(7), "Custom helpers".
-    if key == "credential.helper" {
-        return Ok(None);
-    }
     let entries = own_entries(runner, dir, scope).await?;
     let name = listed_as(key);
-    let lands = if clears {
+    let lands = if key == "credential.helper" {
+        // Every helper is asked in turn, so an included one is hidden only by an empty entry
+        // after it, git's reset of the list, and brought back only when that goes, as it does
+        // with the whole list. See gitcredentials(7), "Custom helpers".
+        let reset = entries
+            .iter()
+            .rposition(|e| e.key == name && e.value.is_empty());
+        let Some(reset) = reset.filter(|_| clears) else {
+            return Ok(None);
+        };
+        reset
+    } else if clears {
         // Cleared, the value it was ahead of is git's again, whichever name it was under.
         let own = entries
             .iter()
@@ -551,7 +557,8 @@ impl RepoLocation {
     }
 
     /// Puts `value` in place of the entry `was` of a key git reads as a list, such as
-    /// `credential.helper`, leaving the rest of the list; `None` unsets that entry alone.
+    /// `credential.helper`, leaving the rest of the list; `None` unsets that entry alone. An
+    /// empty `was` is the list's reset rather than an entry, and `value` goes after it.
     pub(crate) async fn config_swap(
         &self,
         runner: &GitRunner,
@@ -564,10 +571,13 @@ impl RepoLocation {
             return self.config_put(runner, scope, key, value).await;
         };
         // `--fixed-value` takes `was` as written, where git otherwise reads it as a pattern.
-        let base = self.writer(scope).arg("--fixed-value");
+        let base = self.writer(scope);
         let cmd = match value {
-            Some(value) => base.args(["--replace-all", key, value, was]),
-            None => base.args(["--unset-all", key, was]),
+            // Replaced, the reset went, and what it turned away was asked again ahead of the
+            // new value. See gitcredentials(7), "Custom helpers".
+            Some(value) if was.is_empty() => base.args(["--add", key, value]),
+            Some(value) => base.args(["--fixed-value", "--replace-all", key, value, was]),
+            None => base.args(["--fixed-value", "--unset-all", key, was]),
         };
         match runner.output(cmd).await {
             // 5 is "nothing was set", which for an unset is the state that was asked for.

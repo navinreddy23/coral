@@ -2150,3 +2150,108 @@ fn a_key_picked_over_a_command_in_the_working_tree_s_own_file_says_where_it_is()
     assert!(refused.to_string().contains("config.worktree"), "{refused}");
     assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
 }
+
+/// An empty entry is git's reset of the helpers read ahead of it, and the form shows it as no
+/// helper at all. One typed there replaced it, and the app level's keychain, turned away until
+/// then, was asked again ahead of the new one.
+#[test]
+fn a_helper_typed_over_the_repository_s_reset_goes_after_it() {
+    let repo = fixture();
+    let app = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(app.path(), "[credential]\n\thelper = osxkeychain\n").unwrap();
+    repo.git(["config", "--local", "credential.helper", ""]);
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = loc
+            .ssh_scopes(&runner, AppConfig(Some(app.path())))
+            .await
+            .unwrap()
+            .local;
+        let edited = SshOverrides {
+            credential_helper: Some("cache".to_owned()),
+            ..read.clone()
+        };
+        loc.edit_ssh_local(&runner, &read, &edited).await.unwrap();
+    });
+    assert_eq!(helpers_in(&repo.path().join(".git/config")), ["", "cache"]);
+}
+
+/// The same at the app level: `[store, ""]` asks no helper, and `cache` typed into the empty
+/// field had `store` asked again.
+#[test]
+fn a_helper_typed_over_the_app_level_s_reset_goes_after_it() {
+    let repo = fixture();
+    let app = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(app.path(), "[credential]\n\thelper = store\n\thelper =\n").unwrap();
+    let at = AppConfig(Some(app.path()));
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = loc.ssh_scopes(&runner, at).await.unwrap().global;
+        let edited = SshConfig {
+            credential_helper: "cache".to_owned(),
+            ..read.clone()
+        };
+        loc.edit_ssh_global(&runner, at, &read, &edited)
+            .await
+            .unwrap();
+    });
+    assert_eq!(helpers_in(app.path()), ["store", "", "cache"]);
+}
+
+/// A reset after an include turns its helper away. Following the app level again drops every
+/// entry of the repository's own, the reset too, and the included helper was asked again.
+#[test]
+fn following_the_app_level_is_refused_where_it_would_bring_an_included_helper_back() {
+    let repo = fixture();
+    std::fs::write(
+        repo.path().join(".git/creds.inc"),
+        "[credential]\n\thelper = cache\n",
+    )
+    .unwrap();
+    repo.git(["config", "include.path", "creds.inc"]);
+    repo.git(["config", "--add", "credential.helper", ""]);
+    repo.git(["config", "--add", "credential.helper", "store"]);
+    let config = repo.path().join(".git/config");
+    let before = std::fs::read_to_string(&config).unwrap();
+
+    let refused = run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.set_ssh_local(&runner, &SshOverrides::default()).await
+    })
+    .unwrap_err();
+
+    assert!(refused.to_string().contains("creds.inc"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+}
+
+/// The helper the form shows taken out at the app level leaves the reset ahead of it, so what
+/// an include ahead of that adds stays turned away: nothing comes back, and nothing is refused.
+#[test]
+fn a_helper_taken_out_behind_a_reset_leaves_an_included_one_turned_away() {
+    let repo = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let included = dir.path().join("creds.inc");
+    std::fs::write(&included, "[credential]\n\thelper = cache\n").unwrap();
+    let app = dir.path().join("app.gitconfig");
+    std::fs::write(
+        &app,
+        format!(
+            "[include]\n\tpath = {}\n[credential]\n\thelper =\n\thelper = store\n",
+            included.display()
+        ),
+    )
+    .unwrap();
+    let at = AppConfig(Some(&app));
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = loc.ssh_scopes(&runner, at).await.unwrap().global;
+        let edited = SshConfig {
+            credential_helper: String::new(),
+            ..read.clone()
+        };
+        loc.edit_ssh_global(&runner, at, &read, &edited)
+            .await
+            .unwrap();
+    });
+    assert_eq!(helpers_in(&app), [""]);
+}

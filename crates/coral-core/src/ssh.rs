@@ -784,7 +784,8 @@ impl RepoLocation {
                 matches!(command, Some(None)),
             ),
             ("coral.sshPublicKey", public_key, form.public_key.is_none()),
-            ("credential.helper", helper, form.helper.is_none()),
+            // Cleared only when the whole list goes: one entry swapped for none leaves the rest.
+            ("credential.helper", helper, drops_all),
         ]
         .into_iter()
         .filter_map(|(key, changes, clears)| changes.then_some((key, clears)))
