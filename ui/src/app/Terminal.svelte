@@ -178,8 +178,9 @@
 
   // A dialog open over the window keeps them: the pane shown again by a tab switch under
   // Preferences took the focus behind it, and what was typed next went to a shell nobody saw.
+  // So does a menu, which is no dialog: the Enter meant for its row went to the shell.
   function takeKeys() {
-    if (topModal() === undefined) term?.focus();
+    if (topModal() === undefined && document.querySelector('[role="menu"]') === null) term?.focus();
   }
 
   /** A new size refits the grid and tells the shell how many columns it now has. */

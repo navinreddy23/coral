@@ -708,6 +708,33 @@ describe('two repositories in two tabs', () => {
     expect(alpha, 'only the shell the restart ended').toHaveLength(1);
   });
 
+  it('leaves the keys with a menu opened while the next tab was read', async () => {
+    // The tab came up and its terminal took the focus from the menu, still open, and the
+    // Enter meant for the menu's row went to the shell.
+    let release = () => {};
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    const { container } = await shell(async (cmd, args) => {
+      if (cmd === 'open_repo' && String(args['path']) === B) await slow;
+      return undefined;
+    });
+    await switchTo(container, 'beta');
+    const tab = [...container.querySelectorAll<HTMLElement>('nav .tab button.pick')].find((b) =>
+      b.textContent?.includes('alpha'),
+    ) as HTMLElement;
+    await fireEvent.contextMenu(tab);
+    await waitFor(() => {
+      if (!document.querySelector('.menu button.row')) throw new Error('no menu');
+    });
+    release();
+    await waitFor(() => {
+      if (!listeners.has('terminal://22')) throw new Error('no shell in beta yet');
+    });
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(document.querySelector('.menu')).not.toBeNull();
+    expect(container.querySelector('.term')?.contains(document.activeElement)).toBe(false);
+  });
+
   it('starts a shell on the next showing when the last start failed', async () => {
     // Only a shell's exit marked the pane as needing one, so a start that failed was never
     // tried again until the tab was closed.

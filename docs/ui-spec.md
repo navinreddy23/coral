@@ -448,7 +448,8 @@ desktop has already read them for the session Coral was started in. Restarted, t
 the new shell on a screen cleared after everything the old one wrote; once a shell exits, keys
 typed into the pane go nowhere until it is started again. A shell lives as long as its tab,
 whatever path the tab was opened by, a link included, and no longer: one whose tab closes while
-it starts or restarts is ended, and a tab back meanwhile starts one of its own.
+it starts or restarts is ended, and a tab back meanwhile starts one of its own. The pane takes
+the focus when its tab comes up only with no dialog or menu open over the window.
 
 ## Command palette and shortcuts
 
