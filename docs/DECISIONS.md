@@ -905,7 +905,9 @@ moved since. An operation that stops on its branch, as `git am` does, and is abo
 comes to nothing in the journal, as a rebase's abort does: undoing the abort brought the first
 patch's commit back with no `git am` under way. Carried on past a stop and stopped again, it
 is a chain of entries each left open, and an abort that leads back to where the first began
-folds the whole chain away. The branch HEAD goes back to has its lock checked with the rest: a
+folds the whole chain away. A hard reset made at a stop back to where the operation began is
+the abort by another name, and folds the same way; what it threw away is in HEAD's reflog, as
+an abort's is. The branch HEAD goes back to has its lock checked with the rest: a
 stale one there failed the reset after the checkout, the step done and read as failed. The
 command line journals a pull, a patch
 applied and a rewrite as the window does: `coral undo` after a pull took back the tag made
