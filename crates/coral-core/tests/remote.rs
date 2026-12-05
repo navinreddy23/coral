@@ -195,6 +195,21 @@ async fn a_remote_with_two_urls_pushes_beyond_where_it_fetches() {
 
 /// `git remote -v` prints a URL holding a newline across two lines, and the push URL dropped
 /// out of the list: a remote pushing to its own URL and a fork read as pushing nowhere else.
+/// git 2.46 reads an empty `remote.<name>.url` as clearing the list, and earlier gits as a URL
+/// of nothing; with a `.git/remotes` file beside it git fetches from that file's first URL and
+/// pushes to every one. Neither is one URL pushed to as it is fetched from.
+#[tokio::test]
+async fn a_remote_whose_url_is_emptied_does_not_push_where_it_fetches() {
+    let (repo, _home, _origin) = with_origin();
+    repo.git(["config", "remote.origin.url", ""]);
+    let (runner, loc) = open(&repo).await;
+
+    let remotes = loc.remotes(&runner).await.unwrap();
+
+    let origin = remotes.iter().find(|r| r.name == "origin").expect("listed");
+    assert!(!origin.pushes_where_it_fetches, "{origin:?}");
+}
+
 #[tokio::test]
 async fn a_push_url_holding_a_newline_is_never_taken_for_the_fetch_url() {
     let repo = TestRepo::new().write("a.txt", "a\n").commit("first");

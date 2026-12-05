@@ -291,8 +291,10 @@ fn listed_remotes(stdout: &[u8]) -> Vec<Listed> {
 struct Urls {
     fetch: usize,
     push: usize,
-    // `remote -v` prints such a URL across two lines, and the second read as no line at all.
-    newline: bool,
+    // A newline, which `remote -v` prints across two lines, the second read as no line at all;
+    // or nothing, which git 2.46 reads as clearing the list and earlier gits as a URL, and
+    // beside a `.git/remotes` file sends the push to every URL there.
+    unreadable: bool,
 }
 
 // `git config -z --get-regexp` records, `key\nvalue\0`. A remote's name may hold dots, so it is
@@ -313,7 +315,7 @@ fn configured_urls(stdout: &[u8]) -> std::collections::HashMap<String, Urls> {
             b"pushurl" => urls.push += 1,
             _ => continue,
         }
-        urls.newline |= value.contains(&b'\n');
+        urls.unreadable |= value.is_empty() || value.contains(&b'\n');
     }
     found
 }
@@ -323,7 +325,7 @@ fn configured_urls(stdout: &[u8]) -> std::collections::HashMap<String, Urls> {
 // fetch and ssh to push are. Otherwise every push URL is the fetch URL, as listed after git's
 // rewriting, or a push goes somewhere the tracking refs say nothing of.
 fn pushes_where_it_fetches(urls: &Urls, fetch: &[u8], pushes: &[Vec<u8>]) -> bool {
-    if urls.newline || urls.fetch == 0 {
+    if urls.unreadable || urls.fetch == 0 {
         return false;
     }
     if urls.push == 0 {
