@@ -810,6 +810,9 @@
       // waited for good: a second push while the first refusal was being read left the first
       // one's notice up and its reload never run.
       question?.answer(null, '');
+      // A menu left open drew over the question and took its keys: Escape there put the question
+      // away unseen, and Enter on the menu's item answered it too.
+      menu = null;
       question = {
         ...q,
         answer: (choice, text) => {
@@ -7428,19 +7431,23 @@
   />
 {/if}
 
+<!-- Keyed: a question asked over another kept the first one's dialog, its typed text and its
+     focus, and Enter gave the first one's answer to the second. -->
 {#if question}
-  <Ask
-    title={question.title}
-    detail={question.detail}
-    asksText={question.asksText}
-    lines={question.lines ?? 1}
-    code={question.code ?? false}
-    optional={question.optional ?? false}
-    placeholder={question.placeholder}
-    initial={question.initial}
-    choices={question.choices}
-    onAnswer={question.answer}
-  />
+  {#key question}
+    <Ask
+      title={question.title}
+      detail={question.detail}
+      asksText={question.asksText}
+      lines={question.lines ?? 1}
+      code={question.code ?? false}
+      optional={question.optional ?? false}
+      placeholder={question.placeholder}
+      initial={question.initial}
+      choices={question.choices}
+      onAnswer={question.answer}
+    />
+  {/key}
 {/if}
 
 {#if rebase.open}

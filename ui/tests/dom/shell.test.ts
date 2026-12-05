@@ -2315,6 +2315,52 @@ describe('the shell', () => {
       };
     }
 
+    it('closes a menu left open when the refusal is asked', async () => {
+      // The menu drew over the question and took its keys: Escape there put the question away
+      // unseen, and Enter on the menu's item answered the question too.
+      const { container } = await shell({
+        ...refusedThenForced({ kind: 'unproven' }),
+        repo_action: () =>
+          new Promise((resolve) =>
+            setTimeout(() => resolve({ what: 'push', conflicted: true, stopped: false, message: BEHIND }), 60),
+          ),
+      });
+      const push = [...container.querySelectorAll('.actions button')].find(
+        (b) => b.textContent?.trim() === 'Push',
+      ) as HTMLButtonElement;
+      await fireEvent.click(push);
+      const pill = await waitFor(() => {
+        const found = container.querySelector('button.pill');
+        if (!found) throw new Error('no pill');
+        return found as HTMLElement;
+      });
+      await fireEvent.contextMenu(pill);
+      await waitFor(() => expect(container.querySelector('.menu')).not.toBeNull());
+
+      await waitFor(() => {
+        const d = container.querySelector('[role="dialog"]');
+        if (!d?.textContent?.includes('The remote refused it')) throw new Error('no question');
+      });
+      expect(container.querySelector('.menu')).toBeNull();
+    });
+
+    it('starts a question asked over another on its own Enter answer', async () => {
+      // The first question's dialog stayed, focus and all: Enter on the second, which leads
+      // with merging, rebased.
+      let merges = false;
+      const { container } = await shell({
+        ...refusedThenForced({ kind: 'unproven' }),
+        unpushed_merges: () => merges,
+      });
+      const first = await refusal(container);
+      await waitFor(() => expect(document.activeElement?.textContent?.trim()).toBe('Pull and rebase'));
+      merges = true;
+      await refusal(container);
+
+      await waitFor(() => expect(labels(first.isConnected ? first : (container.querySelector('[role="dialog"]') as HTMLElement))[0]).toBe('Pull and merge'));
+      expect(document.activeElement?.textContent?.trim()).toBe('Pull and merge');
+    });
+
     it('keeps the rejection up when the force from the question is refused as stale', async () => {
       const { container } = await shell(forcedFromTheQuestion(false));
       await choose(await refusal(container), 'Force push');
