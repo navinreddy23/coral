@@ -118,6 +118,9 @@ struct Reading {
     /// logged first, so the last acceptance is not always it.
     last: Option<OfferedKey>,
     signed_with: Option<OfferedKey>,
+    // The server said what it made of the last key offered, taking it or listing what else it
+    // would take.
+    answered: bool,
     method: Option<String>,
     connected: bool,
     multiplexed: bool,
@@ -160,6 +163,11 @@ impl Reading {
             };
             self.accepted.clone_from(&key);
             self.last = key;
+            self.answered = true;
+        } else if line.starts_with("Authentications that can continue: ") {
+            // After an offer, the server turning that key down: ssh may go on to a password
+            // and wait at its prompt, which is not a key left unanswered.
+            self.answered = true;
         } else if let Some(rest) = line.strip_prefix("Authenticated to ") {
             // Before 8.0 this line named no method; "Authentication succeeded" had already.
             if let Some(method) = rest.split('"').nth(1) {
@@ -192,6 +200,7 @@ impl Reading {
     }
 
     fn offer(&mut self, key: OfferedKey) {
+        self.answered = false;
         self.last = Some(key.clone());
         self.offered.push(key);
     }
@@ -224,6 +233,7 @@ impl Reading {
             (None, None)
                 if self.ending == Ending::Unsaid
                     && self.reason.is_none()
+                    && !self.answered
                     && !self.offered.is_empty() =>
             {
                 SshOutcome::Unanswered {
