@@ -2823,3 +2823,77 @@ async fn nothing_is_undone_while_the_rest_of_a_cherry_pick_run_waits() {
     );
     assert!(repo.git(["tag", "--list", "t"]).contains('t'));
 }
+
+/// A post-checkout hook's exit is checkout's, after the switch: git-lfs's, where git-lfs is
+/// not installed, failed an undo that had happened, and every undo after it said HEAD had
+/// moved since. See githooks(5), post-checkout.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_undo_whose_checkout_hook_fails_after_switching_is_done() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (repo, _elsewhere) = two_branches_and_a_commit_elsewhere();
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "checkout feature",
+        &["checkout", "-q", "feature"],
+    )
+    .await;
+    let hook = repo.path().join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\necho 'git-lfs was not found' >&2\nexit 2\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+    assert!(!repo.path().join("f.txt").exists());
+    loc.undo_step(&runner, false).await.unwrap();
+    assert_eq!(
+        repo.git(["symbolic-ref", "--short", "HEAD"]).trim(),
+        "feature"
+    );
+}
+
+/// Failing after the switch, on a lock taken between the checkout and the reset after it:
+/// reported, and the journal says the step was taken, as HEAD does, so redo puts it back.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_undo_that_fails_after_switching_can_be_redone() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (repo, _elsewhere) = two_branches_and_a_commit_elsewhere();
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "checkout feature",
+        &["checkout", "-q", "feature"],
+    )
+    .await;
+    let hook = repo.path().join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\n: > \"$(git rev-parse --git-dir)/index.lock\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+    std::fs::remove_file(&hook).unwrap();
+    std::fs::remove_file(repo.path().join(".git/index.lock")).unwrap();
+    loc.undo_step(&runner, false).await.unwrap();
+    assert_eq!(
+        repo.git(["symbolic-ref", "--short", "HEAD"]).trim(),
+        "feature"
+    );
+}

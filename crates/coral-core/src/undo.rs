@@ -1080,13 +1080,20 @@ impl RepoLocation {
         from: &RefSnapshot,
         detached: bool,
     ) -> Result<(), CoralError> {
-        match (&target.head_branch, &target.head_oid) {
+        let moved = match (&target.head_branch, &target.head_oid) {
             (Some(branch), Some(_)) if from.head_branch.as_ref() != Some(branch) => {
                 self.switch_to(runner, branch).await
             }
             (Some(branch), None) => self.point_head_at(runner, branch).await,
             (None, Some(oid)) if !detached => self.switch_to(runner, oid).await,
             _ => Ok(()),
+        };
+        match moved {
+            // A post-checkout hook's exit is checkout's, given after the switch, as git-lfs's
+            // is where git-lfs is not installed: where HEAD is says whether it happened.
+            // See githooks(5), post-checkout.
+            Err(CoralError::GitExit { .. }) if self.head_is(runner, target).await => Ok(()),
+            other => other,
         }
     }
 
@@ -1510,15 +1517,36 @@ impl RepoLocation {
         let restore = if backwards { entry.restore } else { entry.redo };
         // Only a commit keeps the changes when it is undone; a soft reset keeps them both ways.
         let follow = !backwards && entry.restore == Restore::KeepChanges;
-        self.restore_refs_following(runner, &target, &from, restore, follow, verb)
-            .await?;
+        let failed = match self
+            .restore_refs_following(runner, &target, &from, restore, follow, verb)
+            .await
+        {
+            Ok(()) => None,
+            Err(e) if self.taken_anyway(runner, &from, &target).await => Some(e),
+            Err(e) => return Err(e),
+        };
         journal.undone = if backwards {
             journal.undone + 1
         } else {
             journal.undone.saturating_sub(1)
         };
         journal.save(self)?;
+        if let Some(e) = failed {
+            return Err(e);
+        }
         let verb = if backwards { "undid" } else { "redid" };
         Ok(format!("{verb} {}", entry.label))
+    }
+
+    // A step that failed after HEAD went where it puts it, as the reset after a checkout can
+    // on a lock, has been taken, and the refs stay as it left them. Unrecorded, every undo
+    // after it said HEAD had moved since, and redo had nothing to put back.
+    async fn taken_anyway(
+        &self,
+        runner: &GitRunner,
+        from: &RefSnapshot,
+        target: &RefSnapshot,
+    ) -> bool {
+        !self.head_is(runner, from).await && self.head_is(runner, target).await
     }
 }
