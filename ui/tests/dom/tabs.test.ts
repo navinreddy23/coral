@@ -62,11 +62,11 @@ afterEach(cleanup);
 const A = '/repos/alpha';
 const B = '/repos/beta';
 
-/** A session with both tabs, active as given. */
+/** A session with both tabs, active as given, the first showing the submodule entered. */
 function session(active: number) {
   return {
     tabs: [
-      { id: 1, path: A, group: null },
+      { id: 1, path: A, group: null, submodule: entered },
       { id: 2, path: B, group: null },
     ],
     active,
@@ -75,9 +75,11 @@ function session(active: number) {
 }
 
 let active = 1;
+let entered: string | null = null;
 
 function wire() {
   active = 1;
+  entered = null;
   invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
     const path = String(args['path'] ?? '');
     switch (cmd) {
@@ -88,10 +90,14 @@ function wire() {
       case 'tab_activate':
         active = Number(args['id']);
         return session(active);
+      case 'tab_enter_submodule':
+        entered = path;
+        return session(active);
+      case 'tab_leave_submodule':
+        entered = null;
+        return session(active);
       case 'tab_open':
       case 'tab_close':
-      case 'tab_enter_submodule':
-      case 'tab_leave_submodule':
         return session(active);
       case 'open_repo':
         return {
@@ -345,6 +351,32 @@ describe('two repositories in two tabs', () => {
         .map(([, args]) => (args as { path: string }).path);
       if (!paths.includes(B)) throw new Error('no shell in the second repository');
     });
+  });
+
+  it('keeps the repository’s shell while its tab shows one of its submodules', async () => {
+    // The tab's path then named the submodule alone, and the shell of the repository the tab
+    // still belongs to was closed, with whatever was running in it.
+    const { container } = await shell();
+    await waitFor(() => {
+      if (!invoke.mock.calls.some(([cmd]) => cmd === 'terminal_open')) throw new Error('no shell yet');
+    });
+    const rows = await waitFor(() => {
+      const found = [...container.querySelectorAll('[data-section="submodules"] li .row')];
+      if (found.length === 0) throw new Error('no submodules listed');
+      return found as HTMLElement[];
+    });
+    await fireEvent.click(rows[0]?.querySelector('.dots') as HTMLElement);
+    const open = [...document.querySelectorAll('.menu .label')].find(
+      (e) => e.textContent?.trim() === 'Open this submodule',
+    ) as HTMLElement;
+    await fireEvent.click(open);
+    await waitFor(() => {
+      const opened = invoke.mock.calls.filter(([cmd]) => cmd === 'terminal_open');
+      if (opened.length < 2) throw new Error('no shell in the submodule yet');
+    });
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'terminal_close')).toEqual([]);
   });
 
   it('keeps each repository’s shell, rather than starting another on every visit', async () => {

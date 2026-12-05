@@ -1041,9 +1041,10 @@
 
   // A shell belongs to a repository, and a repository with no tab left has nowhere to show
   // one. Watching the session catches every way a tab goes — the close button, the group
-  // close, the command — rather than each of them having to remember.
+  // close, the command — rather than each of them having to remember. A tab showing one of its
+  // submodules still holds its own repository, and the shell running there with it.
   $effect(() => {
-    const open = new Set(tabs.session.tabs.map((t) => TabsState.workingPath(t)));
+    const open = new Set(tabs.session.tabs.flatMap((t) => [t.path, TabsState.workingPath(t)]));
     void terminal.keepOnly(open);
     const kept = untrack(() => terminalsFor).filter((p) => open.has(p));
     if (kept.length !== untrack(() => terminalsFor).length) terminalsFor = kept;
