@@ -365,6 +365,10 @@
   }
 
   function onKey(event: KeyboardEvent) {
+    // A key something took on its way here is not the window's. A real key press runs Svelte's
+    // update between listeners, so a palette that closed on Ctrl+Enter was off the stack by
+    // the time this asked what was on top, and the key committed the staged files as well.
+    if (event.defaultPrevented) return;
     // An open menu has the keys: the arrows that step through it moved the graph beneath.
     if (event.target instanceof Element && event.target.closest('[role="menu"]')) return;
     const e = keyEventOf(event);

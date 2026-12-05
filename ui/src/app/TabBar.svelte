@@ -95,6 +95,7 @@
 
   function searchKey(event: KeyboardEvent) {
     if (event.key === 'Enter') {
+      event.preventDefault();
       const first = found[0];
       if (first) {
         onPick();

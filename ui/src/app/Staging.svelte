@@ -703,10 +703,10 @@
         onfocus={onWantPeople}
         onchange={addCoAuthor}
         onkeydown={(e) => {
-          if (e.key === 'Enter') {
-            addCoAuthor();
-            e.preventDefault();
-          }
+          if (e.key !== 'Enter') return;
+          addCoAuthor();
+          // Ctrl+Enter goes on to the window, which commits with the name just added.
+          if (!e.ctrlKey && !e.metaKey) e.preventDefault();
         }}
       />
       <datalist id="coral-people">

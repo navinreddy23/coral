@@ -4,6 +4,7 @@ import { fireEvent } from '@testing-library/dom';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushSync } from 'svelte';
 
 /**
  * The shell driven through a real encoded frame.
@@ -304,6 +305,153 @@ describe('the shell', () => {
       const committed = invoke.mock.calls.find((c) => c[0] === 'commit_staged');
       if (!committed) throw new Error('no commit yet');
       expect((committed[1] as { message?: string }).message).toBe('a message typed by hand');
+    });
+  });
+
+  describe('a key a dialog took on its way out', () => {
+    // A real key press runs the microtasks, and with them Svelte's update, between one listener
+    // and the next: the dialog that took the key was gone from the stack by the time the
+    // window's own listener asked what was on top, and it read the key as its own. A listener
+    // on the document runs between the field's and the window's, which is where that is.
+    const flush = () => flushSync();
+    beforeEach(() => document.addEventListener('keydown', flush));
+    afterEach(() => document.removeEventListener('keydown', flush));
+
+    async function stagedWithAMessage() {
+      const view = await shell({
+        repo_status: {
+          entries: [
+            { path: 'a.txt', staged: 'modified', worktree: null, conflict: null },
+            { path: 'b.txt', staged: null, worktree: 'modified', conflict: null },
+          ],
+          conflicted: [],
+        },
+        commit_staged: { entries: [], conflicted: [] },
+        stage_paths: { entries: [], conflicted: [] },
+      });
+      await waitFor(() => {
+        if (!view.container.querySelector('button.row.wip')) throw new Error('no working copy row yet');
+      });
+      await fireEvent.click(view.container.querySelector('button.row.wip') as HTMLButtonElement);
+      const summary = await waitFor(() => {
+        const found = view.container.querySelector<HTMLInputElement>('input.summary');
+        if (!found) throw new Error('no staging panel yet');
+        return found;
+      });
+      summary.value = 'half a thought';
+      await fireEvent.input(summary);
+      return view;
+    }
+
+    async function palette(query: string) {
+      await fireEvent.keyDown(window, { key: 'p', ctrlKey: true });
+      const field = await waitFor(() => {
+        const found = document.querySelector<HTMLInputElement>('[aria-label="Command palette"] input');
+        if (!found) throw new Error('no palette');
+        return found;
+      });
+      field.value = query;
+      await fireEvent.input(field);
+      return field;
+    }
+
+    const wrote = () => invoke.mock.calls.map(([cmd]) => cmd).filter((cmd) => /commit|stage/u.test(cmd));
+
+    it('commits nothing when Ctrl+Enter runs a command from the palette', async () => {
+      await stagedWithAMessage();
+      const field = await palette('theme');
+      invoke.mockClear();
+
+      await fireEvent.keyDown(field, { key: 'Enter', ctrlKey: true });
+
+      await new Promise((r) => setTimeout(r, 50));
+      expect(document.querySelector('[aria-label="Command palette"]')).toBeNull();
+      expect(wrote()).toEqual([]);
+    });
+
+    it('stages nothing when Ctrl+Shift+Enter runs a command from the palette', async () => {
+      await stagedWithAMessage();
+      const field = await palette('theme');
+      invoke.mockClear();
+
+      await fireEvent.keyDown(field, { key: 'Enter', ctrlKey: true, shiftKey: true });
+
+      await new Promise((r) => setTimeout(r, 50));
+      expect(wrote()).toEqual([]);
+    });
+
+    it('commits nothing when Ctrl+Enter picks a tab from the tab search', async () => {
+      const { container } = await stagedWithAMessage();
+      await fireEvent.click(container.querySelector('button.find') as HTMLButtonElement);
+      const field = await waitFor(() => {
+        const found = container.querySelector<HTMLInputElement>('.finder input');
+        if (!found) throw new Error('no tab search');
+        return found;
+      });
+      invoke.mockClear();
+
+      await fireEvent.keyDown(field, { key: 'Enter', ctrlKey: true });
+
+      await new Promise((r) => setTimeout(r, 50));
+      expect(container.querySelector('.finder')).toBeNull();
+      expect(wrote()).toEqual([]);
+    });
+
+    it('still commits on Ctrl+Enter in the co-author field, with the co-author added', async () => {
+      const { container } = await stagedWithAMessage();
+      const who = container.querySelector<HTMLInputElement>('input[list="coral-people"]') as HTMLInputElement;
+      who.value = 'Bob <bob@example.invalid>';
+      await fireEvent.input(who);
+      invoke.mockClear();
+
+      await fireEvent.keyDown(who, { key: 'Enter', ctrlKey: true });
+
+      await waitFor(() => {
+        const committed = invoke.mock.calls.find(([cmd]) => cmd === 'commit_staged');
+        if (!committed) throw new Error('no commit yet');
+        expect(JSON.stringify(committed[1])).toContain('Bob <bob@example.invalid>');
+      });
+    });
+
+    const findBar = (container: HTMLElement) => container.querySelector('.find input');
+
+    async function findOpen(container: HTMLElement) {
+      await fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+      return waitFor(() => {
+        const found = findBar(container);
+        if (!found) throw new Error('no find bar');
+        return found as HTMLInputElement;
+      });
+    }
+
+    it('leaves the find bar open when Escape closes the palette over it', async () => {
+      const { container } = await shell();
+      (await findOpen(container)).focus();
+      const field = await palette('');
+
+      await fireEvent.keyDown(field, { key: 'Escape' });
+
+      await new Promise((r) => setTimeout(r, 20));
+      expect(document.querySelector('[aria-label="Command palette"]')).toBeNull();
+      expect(findBar(container), 'the find bar beneath the palette').not.toBeNull();
+    });
+
+    it('leaves the find bar open when Escape closes the code search over it', async () => {
+      const { container } = await shell();
+      await findOpen(container);
+      await fireEvent.keyDown(window, { key: 'F', ctrlKey: true, shiftKey: true });
+      const pattern = await waitFor(() => {
+        const found = container.querySelector<HTMLInputElement>('input[aria-label="What to search for"]');
+        if (!found) throw new Error('no code search');
+        return found;
+      });
+      pattern.focus();
+
+      await fireEvent.keyDown(pattern, { key: 'Escape' });
+
+      await new Promise((r) => setTimeout(r, 20));
+      expect(container.querySelector('input[aria-label="What to search for"]')).toBeNull();
+      expect(findBar(container), 'the find bar open before the code search').not.toBeNull();
     });
   });
 
