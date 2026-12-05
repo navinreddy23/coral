@@ -808,16 +808,10 @@
     choices: Choice[];
     /** Asked when an operation ends rather than by the key or click just made. */
     arrived?: boolean;
-    /** For one that arrived, when a key was last pressed before it. */
-    typedAt?: number | null;
     answer: (choice: string | null, text: string) => void;
   } | null>(null);
-  // When a key was last pressed anywhere, in the terminal too, which keeps its keys from the
-  // window: a question arriving in the middle of typing takes none of what follows.
-  let keyedAt = -Infinity;
-
   function ask(
-    q: Omit<typeof question & object, 'answer' | 'typedAt'>,
+    q: Omit<typeof question & object, 'answer'>,
   ): Promise<{ choice: string | null; text: string }> {
     return new Promise((resolve) => {
       // A question asked over another puts that one away. Replaced unanswered, its caller
@@ -830,7 +824,6 @@
       closeMenus();
       question = {
         ...q,
-        typedAt: q.arrived === true ? keyedAt : null,
         answer: (choice, text) => {
           question = null;
           resolve({ choice, text });
@@ -1967,7 +1960,9 @@
       named === null
         ? 'git will not rebase while there are uncommitted changes, even ones the pull does not touch. '
         : 'The pull changes what you are still working on, and git will not overwrite it. ';
+    // Asked once the fetch is done: git turns the pull away only after fetching.
     const { choice } = await ask({
+      arrived: true,
       title: named === null ? 'Uncommitted changes are in the way' : `Uncommitted changes to ${named} are in the way`,
       detail:
         why +
@@ -2622,6 +2617,7 @@
       return;
     }
     const { choice } = await ask({
+      arrived: true,
       title: `Delete ${name} from ${remote}?`,
       detail:
         'The tag goes for everyone, not only here. Anyone who has already fetched it keeps ' +
@@ -3579,7 +3575,9 @@
       toasts.push('error', 'The fixup was not made', worktree.error);
       return;
     }
+    // Asked once the commit is made, past any hook it ran.
     const { choice } = await ask({
+      arrived: true,
       title: 'Fixup recorded',
       detail: `fixup! ${summary}\n\nFold it into that commit now? Everything above the commit is replayed, so their object ids change.`,
       asksText: false,
@@ -6309,6 +6307,7 @@
     if (!done && /modified or untracked files/u.test(actions.report?.text ?? '')) {
       // Forcing is a second question rather than a flag on the first.
       const { choice: anyway } = await ask({
+        arrived: true,
         title: 'It has changes in it. Remove it anyway?',
         detail:
           'git refused because the working tree holds changes that are recorded nowhere else. ' +
@@ -6606,7 +6605,7 @@
 
 </script>
 
-<svelte:window onkeydowncapture={() => (keyedAt = performance.now())} onkeydown={onKey} onfocus={() => void refreshOnFocus()} oncontextmenu={platformMenu} />
+<svelte:window onkeydown={onKey} onfocus={() => void refreshOnFocus()} oncontextmenu={platformMenu} />
 
 <Border active={!decorated} />
 
@@ -7476,7 +7475,7 @@
       placeholder={question.placeholder}
       initial={question.initial}
       choices={question.choices}
-      typedAt={question.typedAt ?? null}
+      arrived={question.arrived ?? false}
       onAnswer={question.answer}
     />
   {/key}

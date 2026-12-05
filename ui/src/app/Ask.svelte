@@ -31,7 +31,7 @@
     lines = 1,
     code = false,
     choices,
-    typedAt = null,
+    arrived = false,
     onAnswer,
   }: {
     title: string;
@@ -61,11 +61,8 @@
     placeholder?: string;
     initial?: string;
     choices: Choice[];
-    /**
-     * When a key was last pressed before a question that arrived on its own, as one does when
-     * a push ends; null for one asked by the key or click just made.
-     */
-    typedAt?: number | null;
+    /** Asked when an operation ends rather than by the key or click just made. */
+    arrived?: boolean;
     /** The chosen id and the typed text, or null when dismissed. */
     onAnswer: (choice: string | null, text: string) => void;
   } = $props();
@@ -98,21 +95,20 @@
     onAnswer(id, code ? text : text.trim());
   }
 
-  // Keys still coming as a question arrives on its own were meant for what had the focus: the
-  // space typed in the terminal pressed the button the question starts on, and an Enter
-  // answered it unseen. It starts on none of its buttons then, so no space presses one, and
-  // takes no Enter until the keyboard has rested once. Each key is timed as it is handled, on
-  // the clock the question's arrival is read on.
+  // A question that arrives on its own meets keys meant for what had the focus: the space typed
+  // in the terminal pressed the button it started on, and an Enter answered it unseen, however
+  // near the end of a pause it came. It starts on none of its buttons, so no space presses one,
+  // and takes no Enter until it has been up, and the keyboard still, for a moment.
   const REST_MS = 500;
   // svelte-ignore state_referenced_locally
-  let typing = typedAt !== null && performance.now() - typedAt < REST_MS ? typedAt : null;
-  const held = typing !== null;
+  const held = arrived;
+  let lastKey = held ? performance.now() : null;
 
   function stillTyping(): boolean {
-    if (typing === null) return false;
+    if (lastKey === null) return false;
     const now = performance.now();
-    typing = now - typing < REST_MS ? now : null;
-    return typing !== null;
+    lastKey = now - lastKey < REST_MS ? now : null;
+    return lastKey !== null;
   }
 
   function key(event: KeyboardEvent) {

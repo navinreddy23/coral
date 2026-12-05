@@ -1492,6 +1492,28 @@ describe('the shell', () => {
     });
   });
 
+  it('takes no Enter typed elsewhere as the offer to stash around arrives', async () => {
+    // git turns the pull away only after fetching, so the offer came long after the click and
+    // started on "Stash, pull and put back": a space typed in the terminal pulled with
+    // --autostash, which leaves a clash marked in the files and the changes in the stash.
+    const { container } = await shell({
+      repo_action: (args: { action: { autostash?: boolean } }) => {
+        if (args.action.autostash === true) return { what: 'pull', conflicted: false, message: '' };
+        throw new Error(
+          'git pull exited with 1: error: Your local changes to the following files would be ' +
+            'overwritten by merge:\n\tREADME.md\nAborting',
+        );
+      },
+    });
+    await fireEvent.click(container.querySelector('[aria-label="Pull"]') as HTMLButtonElement);
+
+    const dialog = await question(container);
+    expect(document.activeElement, 'none of its buttons').toBe(dialog);
+    await fireEvent.keyDown(dialog, { key: 'Enter' });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(sent().some((a) => a.kind === 'pull' && a.autostash === true)).toBe(false);
+  });
+
   it('offers to stash around uncommitted work when the pull is to rebase', async () => {
     // git refuses to rebase over any uncommitted work, in words that name no file, so the
     // offer above never came and the pull ended in git's message.
@@ -2491,12 +2513,19 @@ describe('the shell', () => {
         unpushed_merges: () => merges,
       });
       const first = await refusal(container);
-      await waitFor(() => expect(document.activeElement?.textContent?.trim()).toBe('Pull and rebase'));
+      expect(labels(first)[0]).toBe('Pull and rebase');
       merges = true;
       await refusal(container);
 
-      await waitFor(() => expect(labels(first.isConnected ? first : (container.querySelector('[role="dialog"]') as HTMLElement))[0]).toBe('Pull and merge'));
-      expect(document.activeElement?.textContent?.trim()).toBe('Pull and merge');
+      const second = await waitFor(() => {
+        const d = container.querySelector('[role="dialog"]') as HTMLElement;
+        expect(labels(d)[0]).toBe('Pull and merge');
+        return d;
+      });
+      expect(document.activeElement, 'on the new question, none of its buttons').toBe(second);
+      await new Promise((r) => setTimeout(r, 600));
+      await fireEvent.keyDown(second, { key: 'Enter' });
+      await waitFor(() => expect(sent()).toContainEqual(expect.objectContaining({ kind: 'pull', mode: 'merge' })));
     });
 
     it('keeps the rejection up when the force from the question is refused as stale', async () => {

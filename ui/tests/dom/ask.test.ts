@@ -35,57 +35,68 @@ function ask(over: Record<string, unknown> = {}) {
   return { answers, ...view };
 }
 
-describe('a question that arrives as keys are pressed', () => {
-  // Asked when a push ends, long after its click: the keys still coming were meant for what
-  // had the focus, the terminal or a field, and the space pressed "Pull and rebase", on which
-  // the question starts, and an Enter answered it unseen.
+describe('a question that arrives on its own', () => {
+  // Asked when a push or a fetch ends, long after its click, it meets keys meant for what had
+  // the focus, the terminal or a field: the space pressed "Pull and rebase", on which the
+  // question started, and an Enter answered it unseen. However near the end of a pause it
+  // came, an Enter 60 ms after it was up trusted an unknown host key.
   const pulls = [
     { id: 'pull', label: 'Pull and rebase', primary: true },
     { id: 'force', label: 'Force push', danger: true },
   ];
 
-  it('takes no space or Enter until the keyboard has rested', async () => {
-    let now = 10_000;
-    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
-    const { answers, container } = ask({ asksText: false, choices: pulls, typedAt: now - 40 });
+  function clock() {
+    const at = { now: 10_000 };
+    const spy = vi.spyOn(performance, 'now').mockImplementation(() => at.now);
+    return { at, restore: () => spy.mockRestore() };
+  }
+
+  it('starts on none of its buttons and takes no Enter or space until it has been up a while', async () => {
+    const { at, restore } = clock();
+    const { answers, container } = ask({ asksText: false, choices: pulls, arrived: true });
     const panel = container.querySelector('[role="dialog"]') as HTMLElement;
     const primary = container.querySelector('button.primary') as HTMLButtonElement;
     expect(document.activeElement, 'no button of its own takes the typing').toBe(panel);
-    primary.focus();
 
-    now += 150;
-    expect(await fireEvent.keyDown(primary, { key: ' ' }), 'the space is kept from the button').toBe(false);
-    now += 300;
-    expect(await fireEvent.keyDown(primary, { key: 'Enter' })).toBe(false);
-    now += 300;
+    at.now += 60;
     await fireEvent.keyDown(document.body, { key: 'Enter' });
     expect(answers).toEqual([]);
+    primary.focus();
+    at.now += 300;
+    expect(await fireEvent.keyDown(primary, { key: ' ' }), 'the space is kept from the button').toBe(false);
 
-    now += 1000;
+    at.now += 600;
     await fireEvent.keyDown(document.body, { key: 'Enter' });
     expect(answers).toEqual([{ choice: 'pull', text: '' }]);
-    clock.mockRestore();
+    restore();
+  });
+
+  it('waits for keys still coming to stop', async () => {
+    const { at, restore } = clock();
+    const { answers } = ask({ asksText: false, choices: pulls, arrived: true });
+    for (const step of [300, 400, 400, 450]) {
+      at.now += step;
+      await fireEvent.keyDown(document.body, { key: step === 450 ? 'Enter' : 'a' });
+    }
+    expect(answers).toEqual([]);
+    at.now += 600;
+    await fireEvent.keyDown(document.body, { key: 'Enter' });
+    expect(answers).toEqual([{ choice: 'pull', text: '' }]);
+    restore();
   });
 
   it('still lets Escape put it away', async () => {
-    let now = 10_000;
-    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
-    const { answers } = ask({ asksText: false, choices: pulls, typedAt: now - 40 });
-    now += 100;
+    const { at, restore } = clock();
+    const { answers } = ask({ asksText: false, choices: pulls, arrived: true });
+    at.now += 100;
     await fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(answers).toEqual([{ choice: null, text: '' }]);
-    clock.mockRestore();
+    restore();
   });
 
-  it('answers at once when nothing was being pressed as it came', async () => {
-    const { answers, container } = ask({ asksText: false, choices: pulls, typedAt: null });
+  it('answers at once when asked by the key just pressed', async () => {
+    const { answers, container } = ask({ asksText: false, choices: pulls });
     expect(document.activeElement).toBe(container.querySelector('button.primary'));
-    await fireEvent.keyDown(document.body, { key: 'Enter' });
-    expect(answers).toEqual([{ choice: 'pull', text: '' }]);
-  });
-
-  it('answers at once when the last key was long before it came', async () => {
-    const { answers } = ask({ asksText: false, choices: pulls, typedAt: performance.now() - 5000 });
     await fireEvent.keyDown(document.body, { key: 'Enter' });
     expect(answers).toEqual([{ choice: 'pull', text: '' }]);
   });
