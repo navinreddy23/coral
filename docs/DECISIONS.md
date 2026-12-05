@@ -630,7 +630,14 @@ goes after `--end-of-options`: `coral push origin -- --force` reached git as `--
 replaced a teammate's commit with no lease at all. So does every name the command line hands
 on: a branch or tag named `-f` moved the one named as where it goes, `coral checkout -- -f`
 and a soft reset to `--hard` threw an edit away, a fetch from `--prune-tags` deleted the tags
-only here, and asking a remote named `--upload-pack=…` for a tag ran the command. The window does not:
+only here, and asking a remote named `--upload-pack=…` for a tag ran the command. So does a
+revision handed to a rebase, cherry-pick, revert, merge, log, line history, comparison or code
+search: `coral rebase -- --skip` while a rebase was stopped dropped the commit and the
+resolution staged for it, `--output=<file>` wrote over the file, and the code search's
+`--open-files-in-pager=<command>` ran the command. Two cannot take it where the name goes, and
+a name starting with `-` is refused there: past `--end-of-options`, `blame` reads the `--`
+that keeps its path a path as one more revision, and `pull` hands the remote on to `fetch`
+without it, where `--upload-pack=…` still ran. The window does not:
 the dry run is another connection, and another credential prompt, for an answer its refusal
 line already gave.
 

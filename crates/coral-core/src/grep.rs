@@ -87,6 +87,7 @@ impl RepoLocation {
         let cmd = cmd
             .arg("-e")
             .arg(&query.pattern)
+            .arg("--end-of-options")
             .arg(rev)
             .arg("--")
             .args(&query.paths);

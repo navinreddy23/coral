@@ -574,6 +574,7 @@ impl RepoLocation {
                 .args(["diff-tree", "-r", "-M", "--no-commit-id"])
                 .args(mode)
                 .args(args)
+                .arg("--end-of-options")
                 .args(revs)
                 .literal_paths(paths)
         };
@@ -641,7 +642,9 @@ impl RepoLocation {
         if q.follow && q.path.is_some() {
             cmd = cmd.arg("--follow");
         }
-        cmd = cmd.arg(q.rev.as_deref().unwrap_or("HEAD"));
+        cmd = cmd
+            .arg("--end-of-options")
+            .arg(q.rev.as_deref().unwrap_or("HEAD"));
         if let Some(p) = &q.path {
             cmd = cmd.literal_paths([p]);
         }
@@ -684,6 +687,7 @@ impl RepoLocation {
                     .arg(format!("-L{from},{to}:{path}"))
                     .args(["--no-patch", "--format=%x1e%H"])
                     .arg(format!("--max-count={limit}"))
+                    .arg("--end-of-options")
                     .arg(rev),
             )
             .await?;
@@ -1001,7 +1005,8 @@ impl RepoLocation {
     /// wrote a line.
     ///
     /// # Errors
-    /// Propagates git failures and [`CoralError::Protocol`] on malformed output.
+    /// [`CoralError::Refused`] for a revision spelled like an option; otherwise propagates git
+    /// failures and [`CoralError::Protocol`] on malformed output.
     pub async fn blame(
         &self,
         runner: &GitRunner,
@@ -1010,6 +1015,15 @@ impl RepoLocation {
         was: Option<&str>,
         listed: crate::blame::ListedCommits,
     ) -> Result<crate::blame::Blame, CoralError> {
+        // Refused rather than put after `--end-of-options`, which blame cannot take here: past
+        // it, the `--` that keeps the path a path is read as one more revision. Read as an
+        // option, `--contents=<file>` blamed that file's lines as these.
+        if rev.starts_with('-') {
+            return Err(CoralError::Refused {
+                label: "blame",
+                detail: format!("{rev} is not a revision: git would read it as an option"),
+            });
+        }
         let named = self.named_at(runner, rev, path, was).await?;
         let (skips, skipping) = self.skips(runner, listed).await?;
         let cmd = GitCommand::read("blame", self.display_path())

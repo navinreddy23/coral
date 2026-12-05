@@ -200,7 +200,12 @@ impl RepoLocation {
     ) -> Result<(), CoralError> {
         let flag = if force { "-D" } else { "-d" };
         runner
-            .output(GitCommand::write("branch", self.display_path()).args(["branch", flag, name]))
+            .output(GitCommand::write("branch", self.display_path()).args([
+                "branch",
+                flag,
+                "--end-of-options",
+                name,
+            ]))
             .await
             .map(|_| ())
     }
@@ -265,6 +270,7 @@ impl RepoLocation {
             .output(GitCommand::write("branch", self.display_path()).args([
                 "branch",
                 &format!("--set-upstream-to={upstream}"),
+                "--end-of-options",
                 branch,
             ]))
             .await
@@ -279,7 +285,7 @@ impl RepoLocation {
         runner
             .output(
                 GitCommand::write("branch", self.display_path())
-                    .args(["branch", "--unset-upstream"])
+                    .args(["branch", "--unset-upstream", "--end-of-options"])
                     .arg(branch),
             )
             .await
@@ -370,7 +376,8 @@ impl RepoLocation {
             }
             _ => cmd.arg("--no-sign"),
         };
-        runner.output(cmd.arg(name).arg(at)).await.map(|_| ())
+        let cmd = cmd.arg("--end-of-options").arg(name).arg(at);
+        runner.output(cmd).await.map(|_| ())
     }
 
     /// Moves a branch that is not checked out up to `at`, refusing anything but a
@@ -404,7 +411,12 @@ impl RepoLocation {
     /// Propagates git failures.
     pub async fn tag_delete(&self, runner: &GitRunner, name: &str) -> Result<(), CoralError> {
         runner
-            .output(GitCommand::write("tag", self.display_path()).args(["tag", "-d", name]))
+            .output(GitCommand::write("tag", self.display_path()).args([
+                "tag",
+                "-d",
+                "--end-of-options",
+                name,
+            ]))
             .await
             .map(|_| ())
     }
@@ -504,6 +516,7 @@ impl RepoLocation {
             GitCommand::write("stash", self.display_path()).args([
                 "stash",
                 "branch",
+                "--end-of-options",
                 name,
                 &format!("stash@{{{index}}}"),
             ]),
@@ -653,7 +666,7 @@ impl RepoLocation {
             cmd = cmd.args(["-m", m]);
         }
         // Without this git opens an editor for the merge message and hangs.
-        cmd = cmd.arg("--no-edit").arg(rev);
+        cmd = cmd.args(["--no-edit", "--end-of-options"]).arg(rev);
         self.run_stoppable(runner, cmd).await
     }
 
@@ -671,7 +684,10 @@ impl RepoLocation {
         if update_refs {
             cmd = cmd.arg("--update-refs");
         }
-        self.run_stoppable(runner, cmd.arg(onto)).await
+        // As with every revision the command line hands on: `--skip`, asked for while one was
+        // stopped, dropped the commit and the resolution staged for it.
+        self.run_stoppable(runner, cmd.arg("--end-of-options").arg(onto))
+            .await
     }
 
     /// Replays the current branch's commits after `from` onto `onto`, leaving `from` and
@@ -696,8 +712,12 @@ impl RepoLocation {
         if update_refs {
             cmd = cmd.arg("--update-refs");
         }
-        self.run_stoppable(runner, cmd.arg("--onto").arg(onto).arg(from))
-            .await
+        let cmd = cmd
+            .arg("--onto")
+            .arg(onto)
+            .arg("--end-of-options")
+            .arg(from);
+        self.run_stoppable(runner, cmd).await
     }
 
     /// Applies commits onto the current branch.
@@ -721,7 +741,9 @@ impl RepoLocation {
             // resolved and continued the same way.
             cmd = cmd.arg("--no-commit");
         }
-        let out = self.run_stoppable(runner, cmd.args(revs)).await?;
+        let out = self
+            .run_stoppable(runner, cmd.arg("--end-of-options").args(revs))
+            .await?;
         if !commit && revs.len() > 1 && out.completed {
             // git leaves only the last commit's message in MERGE_MSG, which is where the
             // commit box starts; folded together, the changes are every commit's.
@@ -738,6 +760,7 @@ impl RepoLocation {
             .output(
                 GitCommand::read("log", self.display_path())
                     .args(["log", "--no-walk=unsorted", "--format=%B%x00"])
+                    .arg("--end-of-options")
                     .args(revs),
             )
             .await
@@ -765,7 +788,9 @@ impl RepoLocation {
         mainline: Option<u32>,
     ) -> Result<OpOutcome, CoralError> {
         let cmd = GitCommand::write("revert", self.display_path()).args(["revert", "--no-edit"]);
-        let cmd = with_mainline(cmd, mainline).args(revs);
+        let cmd = with_mainline(cmd, mainline)
+            .arg("--end-of-options")
+            .args(revs);
         self.run_stoppable(runner, cmd).await
     }
 

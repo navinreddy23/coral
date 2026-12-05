@@ -78,6 +78,83 @@ async fn a_name_spelled_like_an_option_is_not_read_as_one() {
     );
 }
 
+/// A rebase, cherry-pick or revert stopped on a conflict, with its resolution staged, and the
+/// same operation asked for again with `--skip` as its revision: git read it as the option and
+/// dropped the commit along with the resolution.
+#[tokio::test]
+async fn skip_as_a_revision_leaves_a_stopped_operation_and_its_resolution() {
+    for op in ["rebase", "cherry-pick", "revert"] {
+        let repo = match op {
+            // Taking back the change below one that rewrote the same line.
+            "revert" => conflicting().write("f.txt", "later\n").commit("later"),
+            _ => conflicting(),
+        };
+        let (runner, loc) = open(&repo).await;
+        let side = repo.git(["rev-parse", "side"]);
+        let stopped = match op {
+            "rebase" => loc.rebase(&runner, "side", false).await,
+            "cherry-pick" => loc.cherry_pick(&runner, &[&side], true, None).await,
+            _ => loc.revert(&runner, &["HEAD~1"], None).await,
+        };
+        assert!(!stopped.unwrap().completed, "{op} stops on the conflict");
+        let state = loc.op_state();
+        std::fs::write(repo.path().join("f.txt"), "resolved\n").unwrap();
+        repo.git(["add", "f.txt"]);
+
+        let _ = match op {
+            "rebase" => loc.rebase(&runner, "--skip", false).await,
+            "cherry-pick" => loc.cherry_pick(&runner, &["--skip"], true, None).await,
+            _ => loc.revert(&runner, &["--skip"], None).await,
+        };
+        assert_eq!(loc.op_state(), state, "{op} is still stopped");
+        assert_eq!(repo.git(["show", ":f.txt"]), "resolved", "{op}");
+    }
+}
+
+/// More revisions the command line took after `--`: a merge of `--squash` squashed in the
+/// branch's upstream, a rebase from `--root` replayed every commit, and moving tag
+/// `--create-reflog` moved the tag named as where it goes.
+#[tokio::test]
+async fn a_revision_spelled_like_an_option_is_not_read_as_one() {
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    repo.git(["tag", "v1.0"]);
+    let first = repo.git(["rev-parse", "HEAD"]);
+    repo.git(["checkout", "--quiet", "-b", "feature"]);
+    let repo = repo.write("b.txt", "b\n").commit("feature work");
+    repo.git(["checkout", "--quiet", "main"]);
+    let repo = repo.write("a.txt", "main\n").commit("main work");
+    repo.git(["branch", "--quiet", "--set-upstream-to=feature"]);
+    let tip = repo.git(["rev-parse", "HEAD"]);
+    let (runner, loc) = open(&repo).await;
+
+    let _ = loc.merge(&runner, "--squash", MergeMode::Auto, None).await;
+    assert_eq!(
+        repo.git(["status", "--porcelain"]),
+        "",
+        "nothing squashed in"
+    );
+    let _ = loc.rebase_onto(&runner, "feature", "--root", false).await;
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), tip, "nothing replayed");
+    let _ = loc.tag_move(&runner, "--create-reflog", "v1.0").await;
+    assert_eq!(repo.git(["rev-parse", "v1.0"]), first);
+}
+
+/// `-q` as the branch to stop following anything: git read it as the option and stopped the
+/// branch checked out following its own.
+#[tokio::test]
+async fn unsetting_the_upstream_of_a_branch_spelled_like_an_option_leaves_head_s() {
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    repo.git(["branch", "feature"]);
+    repo.git(["branch", "--quiet", "--set-upstream-to=feature"]);
+    let (runner, loc) = open(&repo).await;
+
+    assert!(loc.unset_upstream(&runner, "-q").await.is_err());
+    assert_eq!(
+        repo.git(["config", "branch.main.merge"]),
+        "refs/heads/feature"
+    );
+}
+
 #[tokio::test]
 async fn commits_amends_and_signs_off() {
     let repo = TestRepo::new().write("a.txt", "1\n");

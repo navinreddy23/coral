@@ -783,7 +783,8 @@ impl RepoLocation {
     /// around it when `autostash` is set.
     ///
     /// # Errors
-    /// Propagates git failures; a stopped merge or rebase is reported as an outcome.
+    /// [`CoralError::Refused`] for a remote spelled like an option; otherwise propagates git
+    /// failures, and a stopped merge or rebase is reported as an outcome.
     pub async fn pull<F>(
         &self,
         runner: &GitRunner,
@@ -795,6 +796,14 @@ impl RepoLocation {
     where
         F: FnMut(&Progress),
     {
+        // Refused rather than put after `--end-of-options`: git's pull hands the remote on to
+        // fetch without one of its own, and `--upload-pack=<command>` still ran the command.
+        if let Some(name) = remote.filter(|r| r.starts_with('-')) {
+            return Err(CoralError::Refused {
+                label: "pull",
+                detail: format!("{name} is not a remote: git would read it as an option"),
+            });
+        }
         let mut cmd = GitCommand::network("pull", self.display_path()).args([
             "pull",
             "--progress",

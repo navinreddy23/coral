@@ -710,6 +710,27 @@ async fn fetch_all_and_prune_drop_a_deleted_branch() {
     );
 }
 
+/// git's pull hands the remote it is given on to fetch with no `--end-of-options` of its own,
+/// so one spelled like an option reached fetch as one even behind ours, and
+/// `--upload-pack=<command>` ran the command.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_remote_to_pull_spelled_like_an_option_is_refused() {
+    let (repo, _home, _origin) = with_origin();
+    let mark = repo.path().join("mark");
+    let (runner, loc) = open(&repo).await;
+
+    let remote = format!("--upload-pack=touch {};", mark.display());
+    let pulled = loc
+        .pull(&runner, Some(&remote), PullMode::FfOnly, false, |_| {})
+        .await;
+    assert!(
+        matches!(pulled, Err(CoralError::Refused { .. })),
+        "{pulled:?}"
+    );
+    assert!(!mark.exists());
+}
+
 /// A teammate's change to a file with uncommitted work in it stops a pull dead; stashing
 /// around it is what lets the pull through with the work kept.
 #[tokio::test]

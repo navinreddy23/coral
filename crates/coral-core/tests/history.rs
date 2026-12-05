@@ -1,4 +1,5 @@
 use coral_core::blame::{BlameParser, ListedCommits, Skipping};
+use coral_core::diff::DiffOptions;
 use coral_core::history::LogQuery;
 use coral_core::process::GitRunner;
 use coral_core::repo::RepoLocation;
@@ -764,6 +765,40 @@ async fn the_history_of_some_lines_is_the_commits_that_changed_them_across_a_ren
     assert_eq!(newest.len(), 1);
     assert!(
         loc.line_history(&runner, "HEAD", "g.txt", (3, 2), 50)
+            .await
+            .is_err()
+    );
+}
+
+/// A revision the command line took after `--` reached git as an option: `--output=<file>` had
+/// the log, the history of some lines and a comparison each write over that file, and blame
+/// read the file's lines as the ones asked about.
+#[tokio::test]
+async fn a_revision_spelled_like_an_option_is_not_read_as_one() {
+    let repo = TestRepo::new()
+        .write("a.txt", "1\n")
+        .commit("first")
+        .write("a.txt", "2\n")
+        .commit("second");
+    let victim = repo.path().join("victim");
+    std::fs::write(&victim, "kept\n").unwrap();
+    let (runner, loc) = open(&repo).await;
+    let output = format!("--output={}", victim.display());
+
+    let log = LogQuery {
+        rev: Some(output.clone()),
+        ..LogQuery::default()
+    };
+    let _ = loc.log(&runner, &log).await;
+    let _ = loc.line_history(&runner, &output, "a.txt", (1, 1), 5).await;
+    let _ = loc
+        .compare_diff(&runner, &output, "HEAD", &[], DiffOptions::default())
+        .await;
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "kept\n");
+
+    let contents = format!("--contents={}", victim.display());
+    assert!(
+        loc.blame(&runner, &contents, "a.txt", None, ListedCommits::Skip)
             .await
             .is_err()
     );

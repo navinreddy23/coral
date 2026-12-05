@@ -141,3 +141,19 @@ async fn stops_at_the_most_it_will_hold_and_says_there_was_more() {
     assert_eq!(found.matches.len(), MOST);
     assert!(found.more);
 }
+
+/// A revision the command line took after `--` reached git as an option, and
+/// `--open-files-in-pager=<command>` ran the command over what was found.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_revision_spelled_like_an_option_is_not_read_as_one() {
+    let repo = TestRepo::new().write("a.txt", "count\n").commit("first");
+    let mark = repo.path().join("mark");
+    let (runner, loc) = open(&repo).await;
+
+    let rev = format!("--open-files-in-pager=touch {}", mark.display());
+    let _ = loc
+        .grep(&runner, &rev, &query("count", GrepPattern::Fixed))
+        .await;
+    assert!(!mark.exists());
+}
