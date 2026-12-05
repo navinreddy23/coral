@@ -36,7 +36,8 @@ export class ToastsState {
 
   /**
    * How many are shown at once. Older ones fall off the top rather than filling the window:
-   * those that go by themselves first, since one that waits to be dismissed went unread.
+   * those that go by themselves first, since one that waits to be dismissed went unread, and
+   * the newest too when it is the only one that would go by itself.
    */
   static readonly MAX = 5;
 
@@ -44,14 +45,14 @@ export class ToastsState {
     const id = this.#next++;
     const items = [...this.items, { id, kind, title, detail, repo }];
     while (items.length > ToastsState.MAX) {
-      const passing = items.findIndex((t, i) => LIFETIME[t.kind] > 0 && i < items.length - 1);
+      const passing = items.findIndex((t) => LIFETIME[t.kind] > 0);
       const [gone] = items.splice(passing === -1 ? 0 : passing, 1);
       if (gone !== undefined) this.#forget(gone.id);
     }
     this.items = items;
 
     const life = LIFETIME[kind];
-    if (life > 0) {
+    if (life > 0 && items.some((t) => t.id === id)) {
       this.#timers.set(
         id,
         setTimeout(() => this.dismiss(id), life),

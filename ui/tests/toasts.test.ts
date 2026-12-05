@@ -47,6 +47,23 @@ describe('toasts', () => {
     expect(toasts.items.map((t) => t.title)).toEqual(['error 2', 'error 3', 'error 4', 'error 5', 'error 6']);
   });
 
+  it('lets a success go rather than a failure when every older one waits', () => {
+    // A refused push, four failed fetches, then one that worked: the refusal fell off for a
+    // notice that would have gone by itself in seconds.
+    const toasts = new ToastsState();
+    toasts.push('warn', 'push was rejected');
+    for (let i = 0; i < 4; i++) toasts.push('error', `fetch failed ${i}`);
+    toasts.push('ok', 'fetch complete');
+
+    expect(toasts.items.map((t) => t.title)).toEqual([
+      'push was rejected',
+      'fetch failed 0',
+      'fetch failed 1',
+      'fetch failed 2',
+      'fetch failed 3',
+    ]);
+  });
+
   it('dismisses a success by itself but leaves a failure up', () => {
     vi.useFakeTimers();
     try {
