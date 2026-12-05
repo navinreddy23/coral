@@ -328,7 +328,9 @@ cloned or created under the profile, since there is nothing there to overwrite. 
 repository that was merely opened: the Profiles pane says who that repository commits as, says
 when it differs from the profile, and offers one button. A repository is somebody's, and
 changing how it records authorship because they looked at it is not a thing to do without
-being asked.
+being asked. That button writes only what the profile sets: a profile that names no ssh key
+leaves the repository's own command, and its public key, where they are, as a profile kept
+from 1.9.4 with a credential helper alone did not.
 
 ## What a profile does not own
 
@@ -444,9 +446,16 @@ against the directory it runs in, and read in the repository open, the app level
 repository's command, or credential helper, as every repository's, and a save wrote it there
 for all of them. From nowhere, a `gitdir:` or `onbranch:` include applies to no repository,
 which is what the level is. A set replaces every value of the key at its level, since git turns
-away a plain set over a key given twice and kept reading the old ones. A value set in an
-included file still wins over one a save writes into the level's own file, when the include
-comes after it.
+away a plain set over a key given twice and kept reading the old ones. `credential.helper` is
+the exception: it is a list git asks in turn, and the pane shows its last entry, so it is
+written only when that entry changed, and then in its place alone (`--fixed-value
+--replace-all`); the other helpers stay, and so does an empty entry clearing the system's, as
+Git Credential Manager writes one. A save goes to the level's own file, which git reads before
+the files it includes, so a key read from one of those is not saved over: written beside the
+include it changed nothing, or half a save took, a new signing format with the old key, and
+every signed commit failed. A save that would change such a key is refused before anything is
+written, naming the file to change it in. `gpg.program` is read as the openpgp program at every
+level, as git reads it, not only at the app level.
 
 ## A forced push stands on what was read
 
@@ -483,7 +492,12 @@ mapped back through the remote's fetch refspec, not the destination itself, so a
 `alice/*` and fetched back from there into `origin/*` read as pushed to its own name: nothing
 is planned for a remote with any `remote.<name>.push`, whose mapping only a dry run can apply.
 Nothing is planned where git cannot resolve `@{push}`, which includes a branch never fetched
-from its remote. The CLI has
+from its remote. The tracking ref stands for the remote's branch only where the fetch files
+`refs/heads/<b>` there and no other refspec fills it: under `push.default=upstream` and a
+namespace fetch (`refs/heads/alice/*:refs/remotes/origin/*`) `@{push}` read as the branch's own
+name while the ref held another branch, and a force planned on it replaced what the lease had
+never seen. Nor is anything planned for a remote with a push URL of its own, which has no
+tracking ref for where it pushes; for the same reason no pull answers a refusal from one. The CLI has
 no refusal line either, and a remote and branch named on its command line went unchecked, so
 `coral push origin feature --force-with-lease` replaced a teammate's `feature` where git's
 push of it went to `alice/feature`. It asks git itself, with `git push --dry-run`, where the
@@ -693,7 +707,16 @@ The guard against writing over an untracked file lists every one by name, whatev
 `status.showUntrackedFiles` says, and a file made executable since is not the commit's copy.
 An ignored file is as much the only copy, and `status` lists none: the paths the commit has and
 the index does not, the only ones a hard reset can write, are looked for on disk instead of
-listing every ignored file a built tree holds.
+listing every ignored file a built tree holds, by their names as bytes, which on unix need not
+be UTF-8. `status` and `diff` take a file marked `--assume-unchanged` on trust and `reset
+--hard` writes over it all the same, so such files are compared on a copy of the index with
+the marks taken off, and an edited one is a change like any other.
+
+A post-checkout hook's exit is checkout's, given after the switch (githooks(5)), as git-lfs's
+is where git-lfs is not installed. Where HEAD stands afterwards says whether the step happened:
+a step whose checkout failed with HEAD already moved is done, and one that failed later, on a
+lock say, is recorded as taken and reported, so Redo puts it back rather than Undo stepping
+past it.
 
 ## A push is not something undo offers
 
