@@ -575,3 +575,81 @@ async fn applying_a_profile_that_names_a_key_puts_it_in_place() {
     assert_eq!(ssh.signs_in, profile.signs_in);
     assert_eq!(ssh.public_key, None);
 }
+
+/// Each part of a profile is written only once none of them would be refused: the identity
+/// went in, then the ssh settings were refused over an included command, and the repository
+/// committed under the profile's name with its old key.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_with_a_part_that_would_be_refused_writes_none_of_it() {
+    use coral_core::ssh::{SignsIn, SshOverrides};
+    let repo = coral_core::testutil::TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first");
+    let dir = tempfile::tempdir().unwrap();
+    let included = dir.path().join("ssh.inc");
+    std::fs::write(&included, "[core]\n\tsshCommand = work-ssh -p 2222\n").unwrap();
+    repo.git(["config", "include.path", included.to_str().unwrap()]);
+    let config = repo.path().join(".git/config");
+    let before = std::fs::read_to_string(&config).unwrap();
+    let runner = coral_core::process::GitRunner::discover().await.unwrap();
+    let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+        .await
+        .unwrap();
+    let settings = coral_app_lib::profile::ProfileSettings {
+        user: Identity {
+            name: Some("Alice".to_owned()),
+            email: Some("alice@example.invalid".to_owned()),
+        },
+        ssh: SshOverrides {
+            signs_in: SignsIn::Key {
+                path: "/keys/alice".to_owned(),
+            },
+            public_key: None,
+            credential_helper: None,
+        },
+        ..Default::default()
+    };
+
+    let refused = coral_app_lib::profile::apply_here(&runner, &loc, &settings)
+        .await
+        .unwrap_err();
+
+    assert!(refused.to_string().contains("ssh.inc"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+}
+
+/// The same when it is the signing key that would be refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_whose_signing_would_be_refused_writes_none_of_it() {
+    let repo = coral_core::testutil::TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first");
+    let dir = tempfile::tempdir().unwrap();
+    let included = dir.path().join("sign.inc");
+    std::fs::write(&included, "[user]\n\tsigningkey = WORKKEY\n").unwrap();
+    repo.git(["config", "include.path", included.to_str().unwrap()]);
+    let config = repo.path().join(".git/config");
+    let before = std::fs::read_to_string(&config).unwrap();
+    let runner = coral_core::process::GitRunner::discover().await.unwrap();
+    let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+        .await
+        .unwrap();
+    let settings = coral_app_lib::profile::ProfileSettings {
+        user: Identity {
+            name: Some("Alice".to_owned()),
+            email: Some("alice@example.invalid".to_owned()),
+        },
+        signing: coral_core::signing::SigningOverrides {
+            key: Some("ALICEKEY".to_owned()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let refused = coral_app_lib::profile::apply_here(&runner, &loc, &settings)
+        .await
+        .unwrap_err();
+
+    assert!(refused.to_string().contains("sign.inc"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+}

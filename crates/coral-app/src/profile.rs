@@ -520,25 +520,46 @@ pub async fn profile_apply_here(
 ) -> Result<IdentityScopes, IpcError> {
     let settings = profiles.read().current().settings.clone();
     let (runner, loc) = located(&path).await?;
-
-    if !settings.user.is_empty() {
-        loc.set_identity_local(&runner, &settings.user).await?;
-    }
-    if !settings.ssh.is_empty() {
-        let ssh = ssh_from_profile(&runner, &loc, &settings.ssh).await?;
-        loc.set_ssh_local(&runner, &ssh).await?;
-    }
-    if !settings.signing.is_empty() {
-        loc.set_signing_local(
-            &runner,
-            &settings.signing,
-            signing_format(&runner, &loc, &settings).await,
-        )
-        .await?;
-    }
+    apply_here(&runner, &loc, &settings).await?;
     Ok(loc
         .identity_scopes(&runner, coral_core::config::AppConfig::default())
         .await?)
+}
+
+/// Writes what `settings` sets into the repository at `loc`, or, when any part of it would be
+/// refused, none of it: half a profile is commits under its name signed in with another's key.
+///
+/// # Errors
+/// The refusal of the first part that would be refused; otherwise git failures.
+pub async fn apply_here(
+    runner: &coral_core::process::GitRunner,
+    loc: &coral_core::repo::RepoLocation,
+    settings: &ProfileSettings,
+) -> Result<(), coral_core::error::CoralError> {
+    let ssh = if settings.ssh.is_empty() {
+        None
+    } else {
+        Some(ssh_from_profile(runner, loc, &settings.ssh).await?)
+    };
+    let format = signing_format(runner, loc, settings).await;
+    if let Some(ssh) = &ssh {
+        loc.ssh_local_writable(runner, ssh).await?;
+    }
+    if !settings.signing.is_empty() {
+        loc.signing_local_writable(runner, &settings.signing, format)
+            .await?;
+    }
+    if !settings.user.is_empty() {
+        loc.set_identity_local(runner, &settings.user).await?;
+    }
+    if let Some(ssh) = &ssh {
+        loc.set_ssh_local(runner, ssh).await?;
+    }
+    if !settings.signing.is_empty() {
+        loc.set_signing_local(runner, &settings.signing, format)
+            .await?;
+    }
+    Ok(())
 }
 
 /// The ssh settings a profile puts on a repository: a profile that names no key leaves the
