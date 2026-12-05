@@ -2607,6 +2607,119 @@ async fn an_undo_that_brings_a_branch_back_under_a_stale_config_lock_changes_not
     assert_eq!(repo.git(["config", "branch.feat.description"]), "my notes");
 }
 
+/// Undoing `checkout -b foo` under a stale `packed-refs.lock`, or foo's own lock: HEAD and
+/// the files went back to main, then foo could not be deleted, and the step read as undone
+/// with foo left standing for good.
+#[tokio::test]
+async fn an_undo_that_deletes_a_branch_under_a_stale_ref_lock_changes_nothing() {
+    for lock in ["packed-refs.lock", "refs/heads/foo.lock"] {
+        let repo = TestRepo::new()
+            .write("f", "one\n")
+            .commit("one")
+            .write("f", "two\n")
+            .commit("two");
+        let (runner, loc) = open(&repo).await;
+        step(
+            &repo,
+            &loc,
+            &runner,
+            "create branch foo",
+            &["checkout", "-q", "-b", "foo", "HEAD~1"],
+        )
+        .await;
+        std::fs::write(repo.path().join(".git").join(lock), "").unwrap();
+
+        assert!(loc.undo_step(&runner, true).await.is_err(), "{lock}");
+
+        assert_eq!(
+            repo.git(["symbolic-ref", "--short", "HEAD"]),
+            "foo",
+            "{lock}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("f")).unwrap(),
+            "one\n"
+        );
+        assert_eq!(repo.git(["status", "--porcelain"]), "", "{lock}");
+    }
+}
+
+/// A linked working tree of a reftable repository keeps HEAD in a table list of its own,
+/// locked by a lock of its own, which went unchecked: the undo wrote main's files and index
+/// under a HEAD that stayed where it was.
+#[tokio::test]
+async fn an_undo_in_a_linked_tree_under_its_own_stale_reftable_lock_changes_nothing() {
+    let repo = TestRepo::new()
+        .write("f", "one\n")
+        .commit("one")
+        .write("f", "two\n")
+        .commit("two");
+    repo.git(["refs", "migrate", "--ref-format=reftable"]);
+    let trees = tempfile::tempdir().unwrap();
+    let wt = trees.path().join("wt");
+    let at = wt.to_str().unwrap();
+    repo.git(["worktree", "add", "-q", "-b", "side", at, "main"]);
+    let runner = GitRunner::discover().await.unwrap();
+    let loc = RepoLocation::discover(&runner, &wt).await.unwrap();
+    let before = loc
+        .snapshot_refs(&runner)
+        .await
+        .unwrap()
+        .without_remote_tracking();
+    repo.git(["-C", at, "checkout", "-q", "-b", "foo", "HEAD~1"]);
+    let after = loc
+        .snapshot_refs(&runner)
+        .await
+        .unwrap()
+        .without_remote_tracking();
+    loc.journal_change("create branch foo", before, after, Restore::Worktree)
+        .unwrap();
+    let lock = repo
+        .path()
+        .join(".git/worktrees/wt/reftable/tables.list.lock");
+    std::fs::write(&lock, "").unwrap();
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    assert_eq!(
+        repo.git(["-C", at, "symbolic-ref", "--short", "HEAD"]),
+        "foo"
+    );
+    assert_eq!(
+        repo.git(["-C", at, "status", "--porcelain"]),
+        "",
+        "nothing changed"
+    );
+}
+
+/// Undoing the rename of the branch HEAD is on, under a stale `index.lock`: the renamed branch
+/// was deleted and made again before the checkout failed on the lock, and came back with a
+/// reflog of one entry.
+#[tokio::test]
+async fn an_undo_of_a_rename_under_a_stale_index_lock_keeps_the_reflog() {
+    let repo = TestRepo::new()
+        .write("f", "one\n")
+        .commit("one")
+        .write("f", "two\n")
+        .commit("two");
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "rename main",
+        &["branch", "-m", "main", "foo/bar"],
+    )
+    .await;
+    let log = repo.git(["reflog", "show", "--format=%gs", "foo/bar"]);
+    std::fs::write(repo.path().join(".git/index.lock"), "").unwrap();
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    assert_eq!(repo.git(["reflog", "show", "--format=%gs", "foo/bar"]), log);
+    assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]), "foo/bar");
+}
+
 /// Undoing `checkout -b foo` deleted foo, then could not check main out, which another
 /// working tree had: HEAD was left on a branch that no longer existed.
 #[tokio::test]
@@ -2698,9 +2811,11 @@ async fn a_branch_made_where_the_undo_needs_a_folder_refuses_and_keeps_every_ref
     assert_eq!(repo.git(["reflog", "show", "--format=%gs", "baz"]), log);
 }
 
-/// Undoing a rename of `foo/bar` to `foo` deletes `foo`, then makes `foo/bar`: a stale lock
-/// there refused that, putting `foo` back was refused too, its folder taken by the lock, and
-/// the error was git's alone, naming neither the branch gone nor its commit.
+/// Undoing a rename of `foo/bar` to `foo` deletes `foo`, then makes `foo/bar`: should git turn
+/// that away, and putting `foo` back too, the error was git's alone, naming neither the branch
+/// gone nor its commit. A lock left behind is refused before anything moves now, so a hook
+/// turns the two away here.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_branch_that_cannot_be_put_back_is_named_with_its_commit() {
     let repo = TestRepo::new().write("a.txt", "one\n").commit("one");
@@ -2717,9 +2832,10 @@ async fn a_branch_that_cannot_be_put_back_is_named_with_its_commit() {
     )
     .await;
     let tip = repo.git(["rev-parse", "foo"]);
-    repo.git(["pack-refs", "--all"]);
-    std::fs::create_dir_all(repo.path().join(".git/refs/heads/foo")).unwrap();
-    std::fs::write(repo.path().join(".git/refs/heads/foo/bar.lock"), "").unwrap();
+    coral_core::testutil::executable(
+        &repo.path().join(".git/hooks/reference-transaction"),
+        "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\nwhile read -r old new ref; do\n  case \"$ref:$new\" in\n    refs/heads/foo/bar:*) exit 1 ;;\n    refs/heads/foo:*[!0]*) exit 1 ;;\n  esac\ndone\n",
+    );
 
     let failed = loc.undo_step(&runner, true).await.unwrap_err();
 

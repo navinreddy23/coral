@@ -95,16 +95,30 @@ fn moved_since(now: &RefSnapshot, from: &RefSnapshot, target: &RefSnapshot) -> O
 
 impl RepoLocation {
     // git's word that something the step changes is being changed, or was by a git that
-    // stopped. HEAD's: `checkout` writes the other branch's files and only then fails on it,
-    // past where a step is put back. In a reftable repository the table list's lock is every
-    // ref's, HEAD's among them. The configuration's, for a step that deletes or brings back a
-    // branch: its settings go or come back after the ref has moved.
+    // stopped. HEAD's and the index's: `checkout` writes the other branch's files and only then
+    // fails on them, past where a step is put back, and a rename taken back has made its branch
+    // again by then, reflog and all. In a reftable repository the table list's lock is every
+    // ref's, and a linked working tree keeps HEAD in a list of its own. Otherwise each ref has
+    // its own, and deleting one takes the packed list's: a branch the undo deletes after its
+    // checkout stayed, with the step read as undone. The configuration's, for a step that
+    // deletes or brings back a branch: its settings go or come back after the ref has moved.
     fn held_lock(&self, from: &RefSnapshot, target: &RefSnapshot) -> Option<std::path::PathBuf> {
+        let changed = from.diff(target);
         let mut locks = vec![
             self.git_path("HEAD.lock"),
+            self.git_path("reftable/tables.list.lock"),
             self.common_dir.join("reftable").join("tables.list.lock"),
         ];
-        let branch_comes_or_goes = from.diff(target).iter().any(|(name, now, then)| {
+        if from.head_branch != target.head_branch || from.head_oid != target.head_oid {
+            locks.push(self.git_path("index.lock"));
+        }
+        for (name, _, then) in &changed {
+            locks.push(self.common_dir.join(format!("{name}.lock")));
+            if then.is_none() {
+                locks.push(self.common_dir.join("packed-refs.lock"));
+            }
+        }
+        let branch_comes_or_goes = changed.iter().any(|(name, now, then)| {
             name.starts_with("refs/heads/") && (now.is_none() || then.is_none())
         });
         if branch_comes_or_goes {
