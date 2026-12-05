@@ -904,6 +904,21 @@ removed the second's. Two fetches of one repository cancelled each other; the wi
 ever avoided that by running one thing at a time. A transfer under a key already held is now
 refused, naming the one that is running.
 
+## A question that arrives on its own waits for the keyboard to rest
+
+A refused push or tag, a host key to trust, a pull stopped by the remote's commits or a
+switch by changes in the way: each is asked when an operation ends, seconds after the click
+that started it, by which time the user is typing somewhere else: the terminal pane, the commit
+message, the palette. The question takes the focus, on the answer Enter gives, so the next
+space pressed that button and the next Enter answered it, and a pull ran that nobody had read
+the question for. A question asked when an operation ends, with a key pressed less than half a
+second before it came, takes neither until the keyboard has rested that long once, and starts
+with the focus on itself rather than on a button, so a space presses nothing; Escape still puts
+it away, since cancelling loses nothing. The window notes every key on its way down, in
+the capture phase, because the terminal stops its own from reaching the window. A question
+asked by the key or click just made takes Enter at once: held, the Enter typed straight after a
+branch's name was lost.
+
 ## Deepening a shallow clone is noticed by the file that says where history stops
 
 `fetch --deepen` and `--unshallow` move no ref, and every check of whether the graph is stale was

@@ -35,6 +35,62 @@ function ask(over: Record<string, unknown> = {}) {
   return { answers, ...view };
 }
 
+describe('a question that arrives as keys are pressed', () => {
+  // Asked when a push ends, long after its click: the keys still coming were meant for what
+  // had the focus, the terminal or a field, and the space pressed "Pull and rebase", on which
+  // the question starts, and an Enter answered it unseen.
+  const pulls = [
+    { id: 'pull', label: 'Pull and rebase', primary: true },
+    { id: 'force', label: 'Force push', danger: true },
+  ];
+
+  it('takes no space or Enter until the keyboard has rested', async () => {
+    let now = 10_000;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const { answers, container } = ask({ asksText: false, choices: pulls, typedAt: now - 40 });
+    const panel = container.querySelector('[role="dialog"]') as HTMLElement;
+    const primary = container.querySelector('button.primary') as HTMLButtonElement;
+    expect(document.activeElement, 'no button of its own takes the typing').toBe(panel);
+    primary.focus();
+
+    now += 150;
+    expect(await fireEvent.keyDown(primary, { key: ' ' }), 'the space is kept from the button').toBe(false);
+    now += 300;
+    expect(await fireEvent.keyDown(primary, { key: 'Enter' })).toBe(false);
+    now += 300;
+    await fireEvent.keyDown(document.body, { key: 'Enter' });
+    expect(answers).toEqual([]);
+
+    now += 1000;
+    await fireEvent.keyDown(document.body, { key: 'Enter' });
+    expect(answers).toEqual([{ choice: 'pull', text: '' }]);
+    clock.mockRestore();
+  });
+
+  it('still lets Escape put it away', async () => {
+    let now = 10_000;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const { answers } = ask({ asksText: false, choices: pulls, typedAt: now - 40 });
+    now += 100;
+    await fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(answers).toEqual([{ choice: null, text: '' }]);
+    clock.mockRestore();
+  });
+
+  it('answers at once when nothing was being pressed as it came', async () => {
+    const { answers, container } = ask({ asksText: false, choices: pulls, typedAt: null });
+    expect(document.activeElement).toBe(container.querySelector('button.primary'));
+    await fireEvent.keyDown(document.body, { key: 'Enter' });
+    expect(answers).toEqual([{ choice: 'pull', text: '' }]);
+  });
+
+  it('answers at once when the last key was long before it came', async () => {
+    const { answers } = ask({ asksText: false, choices: pulls, typedAt: performance.now() - 5000 });
+    await fireEvent.keyDown(document.body, { key: 'Enter' });
+    expect(answers).toEqual([{ choice: 'pull', text: '' }]);
+  });
+});
+
 describe('asking a question in the window', () => {
   it('leaves Enter on another of its buttons to that button', async () => {
     // Tab to Cancel and Enter is Cancel. The window's own Enter answered the primary wherever

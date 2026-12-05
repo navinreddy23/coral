@@ -806,11 +806,18 @@
     placeholder: string;
     initial: string;
     choices: Choice[];
+    /** Asked when an operation ends rather than by the key or click just made. */
+    arrived?: boolean;
+    /** For one that arrived, when a key was last pressed before it. */
+    typedAt?: number | null;
     answer: (choice: string | null, text: string) => void;
   } | null>(null);
+  // When a key was last pressed anywhere, in the terminal too, which keeps its keys from the
+  // window: a question arriving in the middle of typing takes none of what follows.
+  let keyedAt = -Infinity;
 
   function ask(
-    q: Omit<typeof question & object, 'answer'>,
+    q: Omit<typeof question & object, 'answer' | 'typedAt'>,
   ): Promise<{ choice: string | null; text: string }> {
     return new Promise((resolve) => {
       // A question asked over another puts that one away. Replaced unanswered, its caller
@@ -823,6 +830,7 @@
       closeMenus();
       question = {
         ...q,
+        typedAt: q.arrived === true ? keyedAt : null,
         answer: (choice, text) => {
           question = null;
           resolve({ choice, text });
@@ -880,6 +888,7 @@
    */
   async function trustHost(key: HostKey): Promise<boolean> {
     const { choice } = await ask({
+      arrived: true,
       title: `Trust ${key.host}?`,
       detail:
         `Coral has not connected to ${key.host} before. Its ${key.kind} key fingerprint is\n` +
@@ -1921,6 +1930,7 @@
     const merged = await unpushedMerges(at).catch(() => false);
     if (!inFront(at)) return;
     const { choice } = await ask({
+      arrived: true,
       title: `${branch} and the remote have both moved`,
       detail:
         'A pull that only fast-forwards cannot bring these together, because each has commits ' +
@@ -1986,6 +1996,7 @@
     const target = action.kind === 'checkout' ? action.rev : action.name;
     const named = files.length === 1 ? files[0] : `${files.length} files`;
     const { choice } = await ask({
+      arrived: true,
       title: `Uncommitted changes to ${named} are in the way`,
       detail:
         `${target} has a different version, and git will not check it out over your changes. ` +
@@ -2072,6 +2083,7 @@
     const { detail, choices } = branchRefusal(message, plan, merged, from, pull !== null);
     if (choices.length === 0) return;
     const { choice } = await ask({
+      arrived: true,
       title: 'The remote refused it',
       detail,
       asksText: false,
@@ -2148,6 +2160,7 @@
   ) {
     const name = action.refspec?.slice('refs/tags/'.length) ?? 'the tag';
     const { choice } = await ask({
+      arrived: true,
       title: 'The remote refused it',
       detail:
         `${message.trim()}\n\n` +
@@ -6587,7 +6600,7 @@
 
 </script>
 
-<svelte:window onkeydown={onKey} onfocus={() => void refreshOnFocus()} oncontextmenu={platformMenu} />
+<svelte:window onkeydowncapture={() => (keyedAt = performance.now())} onkeydown={onKey} onfocus={() => void refreshOnFocus()} oncontextmenu={platformMenu} />
 
 <Border active={!decorated} />
 
@@ -7457,6 +7470,7 @@
       placeholder={question.placeholder}
       initial={question.initial}
       choices={question.choices}
+      typedAt={question.typedAt ?? null}
       onAnswer={question.answer}
     />
   {/key}

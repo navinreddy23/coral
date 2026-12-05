@@ -2451,6 +2451,37 @@ describe('the shell', () => {
       expect(container.querySelector('.menu')).toBeNull();
     });
 
+    it('takes no space typed into the window as the refusal arrives', async () => {
+      // The question took the focus from wherever the typing was going, onto "Pull and
+      // rebase", and the next space pressed it: a pull nobody asked for.
+      const { container } = await shell({
+        ...refusedThenForced({ kind: 'unproven' }),
+        repo_action: () =>
+          new Promise((resolve) =>
+            setTimeout(() => resolve({ what: 'push', conflicted: true, stopped: false, message: BEHIND }), 60),
+          ),
+      });
+      const push = [...container.querySelectorAll('.actions button')].find(
+        (b) => b.textContent?.trim() === 'Push',
+      ) as HTMLButtonElement;
+      await fireEvent.click(push);
+      await new Promise((r) => setTimeout(r, 40));
+      await fireEvent.keyDown(document.body, { key: 'Shift' });
+
+      const dialog = await waitFor(() => {
+        const d = container.querySelector('[role="dialog"]');
+        if (!d?.textContent?.includes('The remote refused it')) throw new Error('no question');
+        return d as HTMLElement;
+      });
+      expect(document.activeElement, 'no button of its own takes the typing').toBe(dialog);
+      await fireEvent.keyDown(dialog, { key: ' ' });
+      await fireEvent.keyDown(dialog, { key: 'Enter' });
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(sent().some((a) => a.kind === 'pull')).toBe(false);
+      expect(container.querySelector('[role="dialog"]')?.textContent).toContain('The remote refused it');
+    });
+
     it('starts a question asked over another on its own Enter answer', async () => {
       // The first question's dialog stayed, focus and all: Enter on the second, which leads
       // with merging, rebased.

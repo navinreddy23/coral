@@ -6,7 +6,8 @@
  * the scrim, and a question with no default answer — on purpose, for one that destroys
  * something — left Enter to press the button behind it.
  *
- * The focus goes to the control marked `data-autofocus`, else the first; a dialog that has
+ * The focus goes to the control marked `data-autofocus`, or the dialog itself where it is the
+ * one marked, else the first control; a dialog that has
  * already put it somewhere of its own, a field to type in, is left alone. Only the dialog
  * opened last holds the keys, and a menu opened over it keeps its own.
  */
@@ -67,7 +68,8 @@ export function modal(dialog: HTMLElement): () => void {
   if (!dialog.contains(document.activeElement)) {
     // One with nothing to press, a sheet to read, takes the focus itself.
     if (!dialog.hasAttribute('tabindex')) dialog.tabIndex = -1;
-    (dialog.querySelector<HTMLElement>('[data-autofocus]') ?? controls(dialog)[0] ?? dialog).focus();
+    const marked = dialog.hasAttribute('data-autofocus') ? dialog : dialog.querySelector<HTMLElement>('[data-autofocus]');
+    (marked ?? controls(dialog)[0] ?? dialog).focus();
   }
   return () => {
     open.splice(open.indexOf(dialog), 1);

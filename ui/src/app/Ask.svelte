@@ -31,6 +31,7 @@
     lines = 1,
     code = false,
     choices,
+    typedAt = null,
     onAnswer,
   }: {
     title: string;
@@ -60,6 +61,11 @@
     placeholder?: string;
     initial?: string;
     choices: Choice[];
+    /**
+     * When a key was last pressed before a question that arrived on its own, as one does when
+     * a push ends; null for one asked by the key or click just made.
+     */
+    typedAt?: number | null;
     /** The chosen id and the typed text, or null when dismissed. */
     onAnswer: (choice: string | null, text: string) => void;
   } = $props();
@@ -92,6 +98,23 @@
     onAnswer(id, code ? text : text.trim());
   }
 
+  // Keys still coming as a question arrives on its own were meant for what had the focus: the
+  // space typed in the terminal pressed the button the question starts on, and an Enter
+  // answered it unseen. It starts on none of its buttons then, so no space presses one, and
+  // takes no Enter until the keyboard has rested once. Each key is timed as it is handled, on
+  // the clock the question's arrival is read on.
+  const REST_MS = 500;
+  // svelte-ignore state_referenced_locally
+  let typing = typedAt !== null && performance.now() - typedAt < REST_MS ? typedAt : null;
+  const held = typing !== null;
+
+  function stillTyping(): boolean {
+    if (typing === null) return false;
+    const now = performance.now();
+    typing = now - typing < REST_MS ? now : null;
+    return typing !== null;
+  }
+
   function key(event: KeyboardEvent) {
     // Not a key something ahead of it took, as a menu takes Escape and the palette the Enter
     // that ran a command asking this; nor one on a menu's row, or for a dialog over this one.
@@ -101,6 +124,10 @@
       return;
     }
     if (event.key === 'Escape') answer(null);
+    else if (stillTyping()) {
+      if (event.key === 'Enter' || event.key === ' ') event.preventDefault();
+      return;
+    }
     // In a box, Enter is a newline and Ctrl+Enter is the answer — the same pair the commit
     // panel uses, and the only arrangement in which a body can be typed at all.
     else if (event.key === 'Enter' && primary && (!boxed || event.ctrlKey || event.metaKey)) {
@@ -129,6 +156,7 @@
     class="panel"
     class:code
     role="dialog" {@attach modal}
+    data-autofocus={held || undefined}
     aria-modal="true"
     aria-label={title}
     onclick={(e) => e.stopPropagation()}
@@ -151,11 +179,11 @@
     <div class="choices">
       <!-- The focus starts on the answer Enter gives, so the two agree until it is moved; on
            Cancel where there is none, so a key pressed by habit takes nothing away. -->
-      <button class="cancel" data-autofocus={primary === null || undefined} onclick={() => answer(null)}>Cancel</button>
+      <button class="cancel" data-autofocus={(!held && primary === null) || undefined} onclick={() => answer(null)}>Cancel</button>
       {#each choices as choice (choice.id)}
         <button
           class:primary={choice.id === primary?.id}
-          data-autofocus={choice.id === primary?.id || undefined}
+          data-autofocus={(!held && choice.id === primary?.id) || undefined}
           class:danger={choice.danger === true}
           disabled={asksText && !optional && text.trim() === ''}
           onclick={() => answer(choice.id)}
