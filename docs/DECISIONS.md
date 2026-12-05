@@ -443,7 +443,9 @@ the app level's key and `commit.gpgsign = false` into a repository the include s
 "Follow every repository's settings" is asked for outright and clears every override,
 whatever was read, every credential helper the repository lists with it, an empty one ahead of
 the rest still turning the app level's away; so does applying a profile, which writes what it
-sets.
+sets. The helper field emptied in the repository's form drops the list the same way, and a
+helper changed there replaces the entry the form showed, not one a terminal added after it
+since.
 
 A pin is a key only word for word. `ssh -i <key>`, with or without `IdentitiesOnly`, lets
 `~/.ssh/config` offer another key first, and a path the shell reads more into (`$HOME`, a

@@ -1569,6 +1569,58 @@ fn a_save_of_the_repository_keeps_every_credential_helper_it_lists() {
     );
 }
 
+/// A helper added in a terminal since the form was read comes after the one it showed: the
+/// change went in place of the newer one, and the one the user replaced stayed.
+#[test]
+fn a_helper_changed_in_the_form_replaces_the_one_it_read_not_one_added_since() {
+    let repo = fixture();
+    repo.git(["config", "--local", "credential.helper", "store"]);
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = loc
+            .ssh_scopes(&runner, AppConfig::default())
+            .await
+            .unwrap()
+            .local;
+        repo.git(["config", "--local", "--add", "credential.helper", "cache"]);
+        let edited = SshOverrides {
+            credential_helper: Some("manager".to_owned()),
+            ..read.clone()
+        };
+        loc.edit_ssh_local(&runner, &read, &edited).await.unwrap();
+    });
+    assert_eq!(
+        helpers_in(&repo.path().join(".git/config")),
+        ["manager", "cache"]
+    );
+}
+
+/// Emptied in the repository's form, the helper follows the app level: every entry goes, the
+/// empty one ahead of the rest too, which still turned the app level's helper away.
+#[test]
+fn a_helper_emptied_in_the_repository_form_drops_every_entry() {
+    let repo = fixture();
+    repo.git(["config", "--local", "credential.helper", ""]);
+    repo.git(["config", "--local", "--add", "credential.helper", "store"]);
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = loc
+            .ssh_scopes(&runner, AppConfig::default())
+            .await
+            .unwrap()
+            .local;
+        let edited = SshOverrides {
+            credential_helper: None,
+            ..read.clone()
+        };
+        loc.edit_ssh_local(&runner, &read, &edited).await.unwrap();
+    });
+    assert_eq!(
+        helpers_in(&repo.path().join(".git/config")),
+        Vec::<String>::new()
+    );
+}
+
 /// The form shows the helper git asks last, and a new one there takes its place alone.
 #[test]
 fn a_helper_changed_in_the_form_replaces_only_the_one_it_showed() {
