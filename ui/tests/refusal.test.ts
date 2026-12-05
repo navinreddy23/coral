@@ -10,7 +10,7 @@ const X = 'a'.repeat(40);
 const TIP = 'b'.repeat(40);
 
 function plan(replaces: ForcePlan['replaces'], expect: string | null = X): ForcePlan {
-  return { lease: { remote: 'origin', branch: 'feature', expect, tip: TIP }, replaces };
+  return { lease: { remote: 'origin', branch: 'feature', expect, tip: TIP, urls: ['/srv/origin.git'] }, replaces };
 }
 const OWN = plan({ kind: 'ownOnly', commits: 2 });
 const UNPROVEN = plan({ kind: 'unproven' });

@@ -152,7 +152,7 @@ function masterFollowsOrigin() {
 
 /** What a force of master would stand on, which is also what says where its push went. */
 const MASTER_PLAN = {
-  lease: { remote: 'origin', branch: 'master', expect: 'a'.repeat(40), tip: 'b'.repeat(40) },
+  lease: { remote: 'origin', branch: 'master', expect: 'a'.repeat(40), tip: 'b'.repeat(40), urls: ['/srv/origin.git'] },
   replaces: { kind: 'unproven' },
 };
 
@@ -1729,7 +1729,7 @@ describe('the shell', () => {
 
   describe('a branch forced after the push was refused', () => {
     const BEHIND = 'refs/heads/feature -> refs/heads/feature [rejected] (non-fast-forward)';
-    const lease = { remote: 'origin', branch: 'feature', expect: 'a'.repeat(40), tip: 'b'.repeat(40) };
+    const lease = { remote: 'origin', branch: 'feature', expect: 'a'.repeat(40), tip: 'b'.repeat(40), urls: ['/srv/origin.git'] };
 
     /** `feature` checked out, following `follows` on origin. */
     function onFeature(follows = 'origin/feature') {
@@ -5203,7 +5203,7 @@ describe('a gone tab chosen again', () => {
 
 describe('a refused push among everything else going on', () => {
   const BEHIND = 'refs/heads/feature -> refs/heads/feature [rejected] (non-fast-forward)';
-  const lease = { remote: 'origin', branch: 'feature', expect: 'a'.repeat(40), tip: 'b'.repeat(40) };
+  const lease = { remote: 'origin', branch: 'feature', expect: 'a'.repeat(40), tip: 'b'.repeat(40), urls: ['/srv/origin.git'] };
 
   function onFeature() {
     const ref = (name: string, short: string, kind: Record<string, string>, row: number) => ({

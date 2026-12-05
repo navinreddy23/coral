@@ -380,7 +380,12 @@ expect: string | null,
 /**
  * What is pushed: the branch as it was read, not as it is when the push runs.
  */
-tip: string, };
+tip: string, 
+/**
+ * Where the remote fetched from and then where it pushed to, as git rewrites them, when
+ * the plan was read: the force goes nowhere else.
+ */
+urls: Array<string>, };
 
 /**
  * A file locked on the LFS server.

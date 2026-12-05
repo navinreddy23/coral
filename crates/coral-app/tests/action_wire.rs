@@ -111,11 +111,12 @@ fn a_push_that_does_not_ask_to_force_does_not() {
 #[test]
 fn a_force_push_carries_the_lease_it_was_shown() {
     let forced = accepts(
-        r#"{"kind":"forcePush","lease":{"remote":"origin","branch":"feature","expect":null,"tip":"abc"}}"#,
+        r#"{"kind":"forcePush","lease":{"remote":"origin","branch":"feature","expect":null,"tip":"abc","urls":["/srv/origin.git"]}}"#,
     );
     assert!(matches!(
         forced,
-        Action::ForcePush { lease } if lease.branch == "feature" && lease.expect.is_none()
+        Action::ForcePush { lease }
+            if lease.branch == "feature" && lease.expect.is_none() && lease.urls == ["/srv/origin.git"]
     ));
 }
 

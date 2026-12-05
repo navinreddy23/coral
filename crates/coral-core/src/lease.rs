@@ -37,6 +37,9 @@ pub struct Lease {
     pub expect: Option<String>,
     /// What is pushed: the branch as it was read, not as it is when the push runs.
     pub tip: String,
+    /// Where the remote fetched from and then where it pushed to, as git rewrites them, when
+    /// the plan was read: the force goes nowhere else.
+    pub urls: Vec<String>,
 }
 
 /// Whose commits a force would take off the remote.
@@ -94,9 +97,9 @@ impl RepoLocation {
         let Some((remote, branch)) = self.force_target(runner, remote, branch).await? else {
             return Ok(None);
         };
-        if !self.reads_where_it_lands(runner, &remote, &branch).await? {
+        let Some(urls) = self.where_it_lands(runner, &remote, &branch).await? else {
             return Ok(None);
-        }
+        };
         let Some(tip) = self
             .resolved(runner, &format!("refs/heads/{branch}"))
             .await?
@@ -115,6 +118,7 @@ impl RepoLocation {
                 branch,
                 expect,
                 tip,
+                urls,
             },
             replaces,
         }))
@@ -158,9 +162,12 @@ impl RepoLocation {
     }
 
     // The lease expects of the remote's branch what its tracking ref holds, which is the
-    // branch's only when the fetch files it there and files nothing else there: a clone
-    // fetching `alice/*` into `origin/*` holds `alice/feature` as `origin/feature`, and the
-    // force went to the shared `feature`, its lease read from another branch.
+    // branch's only when the fetch files it there and nothing else files anything there: a
+    // clone fetching `alice/*` into `origin/*` holds `alice/feature` as `origin/feature`, and
+    // the force went to the shared `feature`, its lease read from another branch. Another
+    // remote's fetch counts as much as the remote's own: a fork's filing into `origin/*`, under
+    // `push.default=upstream`, had `@{push}` read `origin/feature` for a branch following the
+    // fork, a push git's own refuses.
     async fn fetches_as_its_own(
         &self,
         runner: &GitRunner,
@@ -169,18 +176,25 @@ impl RepoLocation {
     ) -> Result<bool, CoralError> {
         let out = runner
             .output_allowing(
-                GitCommand::read("config", self.display_path())
-                    .args(["config", "-z", "--get-all"])
-                    .arg(format!("remote.{remote}.fetch")),
+                GitCommand::read("config", self.display_path()).args([
+                    "config",
+                    "-z",
+                    "--get-regexp",
+                    r"^remote\..*\.fetch$",
+                ]),
                 &[1],
             )
             .await?;
         let listed = String::from_utf8_lossy(&out.stdout);
+        let own = format!("remote.{remote}.fetch");
         let source = format!("refs/heads/{branch}");
         let mut files_it = false;
-        for spec in listed.split('\0').filter(|s| !s.is_empty()) {
+        for (key, spec) in listed
+            .split('\0')
+            .filter_map(|entry| entry.split_once('\n'))
+        {
             match fetched_from(spec, &tracking(remote, branch)) {
-                Some(from) if from == source => files_it = true,
+                Some(from) if key == own && from == source => files_it = true,
                 Some(_) => return Ok(false),
                 None => {}
             }
@@ -283,22 +297,32 @@ impl RepoLocation {
             .collect())
     }
 
-    // Whether the tracking ref is a reading of where the force lands. A push URL of its own, a
-    // fork's say, is a place the tracking ref says nothing of: its lease was read from the
-    // fetch URL, and so was what it would replace. git pushes to every push URL there is, so
-    // one among several is enough.
-    async fn reads_where_it_lands(
+    // Where the force lands, when the tracking ref is a reading of it: the fetch URL and then
+    // the push URLs, after git's rewrites. A push URL of its own, a fork's say, is a place the
+    // tracking ref says nothing of: its lease was read from the fetch URL, and so was what it
+    // would replace. git pushes to every push URL there is, so one among several is enough.
+    async fn where_it_lands(
         &self,
         runner: &GitRunner,
         remote: &str,
         branch: &str,
-    ) -> Result<bool, CoralError> {
-        let pulls_where_it_pushes = self
+    ) -> Result<Option<Vec<String>>, CoralError> {
+        let Some(found) = self
             .remotes(runner)
             .await?
-            .iter()
-            .any(|r| r.name == remote && r.pushes_where_it_fetches);
-        Ok(pulls_where_it_pushes && self.fetches_as_its_own(runner, remote, branch).await?)
+            .into_iter()
+            .find(|r| r.name == remote && r.pushes_where_it_fetches)
+        else {
+            return Ok(None);
+        };
+        if !self.fetches_as_its_own(runner, remote, branch).await? {
+            return Ok(None);
+        }
+        Ok(Some(
+            std::iter::once(found.fetch_url)
+                .chain(found.push_urls)
+                .collect(),
+        ))
     }
 
     async fn still_stands(&self, runner: &GitRunner, lease: &Lease) -> Result<(), CoralError> {
@@ -326,11 +350,13 @@ impl RepoLocation {
                 lease.remote
             ));
         }
-        // Read again: a push URL added in a terminal while the question was open took the
-        // force to a place the lease read nothing of.
-        if !self
-            .reads_where_it_lands(runner, &lease.remote, &lease.branch)
+        // Read again: a push URL added in a terminal while the question was open, or the
+        // remote pointed at a fork, took the force to a place the lease read nothing of.
+        if self
+            .where_it_lands(runner, &lease.remote, &lease.branch)
             .await?
+            .as_ref()
+            != Some(&lease.urls)
         {
             return refused(format!(
                 "where {} pushes, or what it fetches into {}, has changed since Coral read it, so \

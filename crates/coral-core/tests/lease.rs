@@ -889,3 +889,98 @@ async fn a_branch_fetched_under_its_own_name_beside_other_refspecs_is_planned() 
 
     assert_eq!(plan(&repo).await.lease.branch, "feature");
 }
+
+/// The remote pointed somewhere else while the question was open, in each of git's ways: the
+/// force went to that other repository, wherever the branch there stood as the plan read
+/// origin's, and origin, the one asked about, stayed as it was.
+#[tokio::test]
+async fn a_remote_pointed_elsewhere_since_the_plan_refuses_the_force() {
+    for how in ["set-url", "insteadOf", "pushInsteadOf", "again"] {
+        let (repo, home, origin) = pushed_feature();
+        let fork = home.path().join("fork.git");
+        repo.git([
+            "clone",
+            "--quiet",
+            "--bare",
+            origin.to_str().unwrap(),
+            fork.to_str().unwrap(),
+        ]);
+        let pushed = at(&origin, "refs/heads/feature");
+        amend(&repo, "b, as reviewed\n");
+        let plan = plan(&repo).await;
+        let (fork_url, origin_url) = (fork.to_str().unwrap(), origin.to_str().unwrap());
+        match how {
+            "set-url" => repo.git(["remote", "set-url", "origin", fork_url]),
+            "again" => {
+                repo.git(["remote", "remove", "origin"]);
+                repo.git(["remote", "add", "origin", fork_url]);
+                repo.git(["fetch", "--quiet", "origin"])
+            }
+            rule => repo.git(["config", &format!("url.{fork_url}.{rule}"), origin_url]),
+        };
+
+        let refused = force(&repo, &plan).await.unwrap_err();
+
+        assert!(
+            matches!(refused, CoralError::Refused { .. }),
+            "{how}: {refused:?}"
+        );
+        assert_eq!(at(&fork, "refs/heads/feature"), pushed, "{how}");
+        assert_eq!(at(&origin, "refs/heads/feature"), pushed, "{how}");
+    }
+}
+
+/// `push.default=upstream` pushes only to the remote the branch follows, and git's own push
+/// refuses any other: with `remote.pushDefault` naming origin and the branch following a fork
+/// whose fetch writes under `origin/`, `@{push}` still read `origin/feature`, and the plan
+/// forced a push git would not have sent.
+#[tokio::test]
+async fn a_branch_whose_push_git_refuses_under_push_default_upstream_is_not_planned() {
+    let (repo, home, origin) = pushed_feature();
+    let fork = home.path().join("fork.git");
+    repo.git([
+        "clone",
+        "--quiet",
+        "--bare",
+        origin.to_str().unwrap(),
+        fork.to_str().unwrap(),
+    ]);
+    repo.git(["remote", "add", "fork", fork.to_str().unwrap()]);
+    repo.git([
+        "config",
+        "remote.fork.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+    repo.git(["config", "branch.feature.remote", "fork"]);
+    repo.git(["config", "remote.pushDefault", "origin"]);
+    repo.git(["config", "push.default", "upstream"]);
+    amend(&repo, "b, as reviewed\n");
+    let (runner, loc) = open(&repo).await;
+
+    assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
+}
+
+/// Another remote's fetch filing into origin's tracking refs leaves the lease reading
+/// whichever fetch ran last, as a second refspec of origin's own does.
+#[tokio::test]
+async fn a_tracking_ref_another_remote_also_fills_is_not_planned() {
+    let (repo, home, origin) = pushed_feature();
+    let fork = home.path().join("fork.git");
+    repo.git([
+        "clone",
+        "--quiet",
+        "--bare",
+        origin.to_str().unwrap(),
+        fork.to_str().unwrap(),
+    ]);
+    repo.git(["remote", "add", "fork", fork.to_str().unwrap()]);
+    repo.git([
+        "config",
+        "remote.fork.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+    amend(&repo, "b2\n");
+    let (runner, loc) = open(&repo).await;
+
+    assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
+}

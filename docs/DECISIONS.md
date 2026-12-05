@@ -551,7 +551,9 @@ mapped back through the remote's fetch refspec, not the destination itself, so a
 is planned for a remote with any `remote.<name>.push`, whose mapping only a dry run can apply.
 Nothing is planned where git cannot resolve `@{push}`, which includes a branch never fetched
 from its remote. The tracking ref stands for the remote's branch only where the fetch files
-`refs/heads/<b>` there and no other refspec fills it: under `push.default=upstream` and a
+`refs/heads/<b>` there and no other refspec, the remote's own or another remote's, fills it:
+a fork filing into `origin/*`, with the branch following the fork under
+`push.default=upstream`, had a force planned for origin that git's own push refuses; under `push.default=upstream` and a
 namespace fetch (`refs/heads/alice/*:refs/remotes/origin/*`) `@{push}` read as the branch's own
 name while the ref held another branch, and a force planned on it replaced what the lease had
 never seen. Nor is anything planned for a remote with a push URL of its own, which has no
@@ -567,7 +569,10 @@ an escaped `\xff` equals a URL spelled that way, and one holding a newline, whic
 2.46 reads as clearing the list and earlier gits as a URL. The core says this once, as
 `Remote.pushesWhereItFetches`, for the lease, the CLI and the window alike, and the lease reads
 it again as the force runs: a push URL added in a terminal while the question was open took the
-force to a fork the plan never read. The CLI has
+force to a fork the plan never read. The plan keeps the URLs it read, the fetch URL and then
+where pushes go, after git's rewrites, and the force goes only while they are the same: a
+`remote set-url`, an `insteadOf`, or the remote removed and added again elsewhere took the
+force to another repository, wherever its branch stood as origin's had. The CLI has
 no refusal line either, and a remote and branch named on its command line went unchecked, so
 `coral push origin feature --force-with-lease` replaced a teammate's `feature` where git's
 push of it went to `alice/feature`. It asks git itself, with `git push --dry-run`, where the
