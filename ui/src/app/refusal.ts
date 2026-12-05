@@ -67,14 +67,16 @@ export interface RemoteBranch {
 /**
  * The pull that brings in what a refused push lacked, or null when no pull from here does.
  *
- * A pull goes into the branch checked out: from its upstream, or, naming a remote, from that
- * remote's branch of the same name. It answers only a refusal of that branch. A push of every
- * matching branch can be turned away for another one, and a branch can follow one name and be
- * pushed to another: the pull rebased it onto its upstream and called the refusal settled.
- * A toolbar plan is of git's own push, so when there is one it says where the push went; with
- * none, nothing here does, and a fork's branch following `upstream` and pushed to `origin` was
- * pulled from `upstream`, which brought nothing, and the refusal called settled. Nor does a
- * pull answer a remote that pushes to a URL of its own: it reads the other one.
+ * A pull goes into the branch checked out, from the named remote's branch of the same name. It
+ * answers only a refusal of that branch. A push of every matching branch can be turned away for
+ * another one, and a branch can follow one name and be pushed to another: the pull rebased it
+ * onto its upstream and called the refusal settled. A toolbar plan is of git's own push, so when
+ * there is one it says where the push went; with none, nothing here does, and a fork's branch
+ * following `upstream` and pushed to `origin` was pulled from `upstream`, which brought nothing,
+ * and the refusal called settled. The remote is named even when the branch follows that very
+ * branch: a bare pull reads the upstream when it runs, and one set in a terminal since the
+ * window read it was pulled instead. Nor does a pull answer a remote that pushes to a URL of
+ * its own: it reads the other one.
  */
 export function pullAnswering(
   message: string,
@@ -82,9 +84,8 @@ export function pullAnswering(
   from: PushedFrom,
   pushedTo: string | null,
   head: string | null,
-  upstream: RemoteBranch | null,
   pullsWherePushed: (remote: string) => boolean,
-): { remote: string | null } | null {
+): { remote: string } | null {
   if (from.kind === 'elsewhere' || head === null) return null;
   const behind = behindRefs(message);
   const turnedAway = (branch: string) => behind.includes(`refs/heads/${branch}`);
@@ -94,8 +95,7 @@ export function pullAnswering(
   if (plan !== null) {
     const { remote, branch } = plan.lease;
     if (branch !== head || !turnedAway(branch) || !pullsWherePushed(remote)) return null;
-    const follows = upstream?.remote === remote && upstream.branch === branch;
-    return { remote: follows ? null : remote };
+    return { remote };
   }
   return null;
 }

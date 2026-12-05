@@ -2056,7 +2056,6 @@
     // Read before the plan, whose answer may come with another branch checked out.
     const from = pushedFrom(action);
     const head = headName;
-    const upstream = upstreamOf(head);
     // A rebase replays a merge's incoming commits as new ones and asks its conflicts again, so
     // with a merge here the pull that keeps it leads. A failure reads as no merge, which is the
     // offer this made before it asked; a plan that cannot be read offers no force at all.
@@ -2074,7 +2073,7 @@
     // but that one.
     const pullsWherePushed = (name: string) =>
       !remotes.list.some((r) => r.name === name && !r.pushesWhereItFetches);
-    const pull = pullAnswering(message, plan, from, action.remote, head, upstream, pullsWherePushed);
+    const pull = pullAnswering(message, plan, from, action.remote, head, pullsWherePushed);
     const { detail, choices } = branchRefusal(message, plan, merged, from, pull !== null);
     if (choices.length === 0) return;
     const { choice } = await ask({
@@ -2117,21 +2116,6 @@
   function remoteBranchOf(name: string): RemoteBranch | null {
     const kind = refs.groups.remote.find((r) => r.short === name)?.kind;
     return kind?.kind === 'remote_branch' ? { remote: kind.remote, branch: name.slice(kind.remote.length + 1) } : null;
-  }
-
-  /** The remote branch `branch` follows, split at the remote's own name, which may hold a slash. */
-  function upstreamOf(branch: string | null): RemoteBranch | null {
-    const upstream = refs.groups.local.find((r) => r.short === branch)?.upstream ?? null;
-    if (upstream === null) return null;
-    const tracking = refs.groups.remote.find((r) => r.short === upstream)?.kind;
-    const remote =
-      tracking?.kind === 'remote_branch'
-        ? tracking.remote
-        : remotes.list
-            .map((r) => r.name)
-            .filter((name) => upstream.startsWith(`${name}/`))
-            .sort((a, b) => b.length - a.length)[0];
-    return remote === undefined ? null : { remote, branch: upstream.slice(remote.length + 1) };
   }
 
   /** Which branch a push sent, as far as the question about its refusal is concerned. */

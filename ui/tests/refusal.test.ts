@@ -144,51 +144,54 @@ describe('forceQuestion', () => {
 describe('pullAnswering', () => {
   const FEATURE = { remote: 'origin', branch: 'feature' };
 
-  it('pulls the upstream when the push went to it', () => {
-    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, 'feature', FEATURE, SAME)).toEqual({ remote: null });
+  it('names the remote the push went to even when the branch follows it', () => {
+    // A bare pull reads the upstream as it is when the pull runs: one set in the terminal since
+    // the window read it, `git branch -u upstream/feature`, rebased onto that and took the
+    // refusal down while the push was still turned away.
+    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, 'feature', SAME)).toEqual({ remote: 'origin' });
   });
 
   it('names the remote when the branch follows another name than the one it was pushed to', () => {
     // feature follows origin/main and goes to origin/feature: a bare pull rebased it onto main.
     const main = { remote: 'origin', branch: 'main' };
-    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, 'feature', main, SAME)).toEqual({ remote: 'origin' });
+    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, 'feature', SAME)).toEqual({ remote: 'origin' });
   });
 
   it('offers none when another branch the push sent was turned away', () => {
     // push.default=matching sent main and feature; main was refused, feature went through.
     const main = 'refs/heads/main -> refs/heads/main [rejected] (non-fast-forward)';
-    expect(pullAnswering(main, OWN, TOOLBAR, null, 'feature', FEATURE, SAME)).toBeNull();
-    expect(pullAnswering(main, null, TOOLBAR, null, 'feature', FEATURE, SAME)).toBeNull();
-    expect(pullAnswering(main, OWN, CHECKED_OUT, 'origin', 'feature', FEATURE, SAME)).toBeNull();
+    expect(pullAnswering(main, OWN, TOOLBAR, null, 'feature', SAME)).toBeNull();
+    expect(pullAnswering(main, null, TOOLBAR, null, 'feature', SAME)).toBeNull();
+    expect(pullAnswering(main, OWN, CHECKED_OUT, 'origin', 'feature', SAME)).toBeNull();
   });
 
   it('with no plan, offers none: nothing says where the push went', () => {
     // A fork's branch following upstream and pushed to origin was pulled from upstream.
-    expect(pullAnswering(BEHIND, null, TOOLBAR, null, 'feature', FEATURE, SAME)).toBeNull();
+    expect(pullAnswering(BEHIND, null, TOOLBAR, null, 'feature', SAME)).toBeNull();
   });
 
   it('offers none from a remote that pushes somewhere other than it pulls from', () => {
     // origin fetches upstream and pushes to a fork: the pull brought nothing the fork had.
     const split = (remote: string): boolean => remote !== 'origin';
-    expect(pullAnswering(BEHIND, null, CHECKED_OUT, 'origin', 'feature', FEATURE, split)).toBeNull();
-    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, 'feature', FEATURE, split)).toBeNull();
-    expect(pullAnswering(BEHIND, null, CHECKED_OUT, 'mine', 'feature', FEATURE, split)).toEqual({
+    expect(pullAnswering(BEHIND, null, CHECKED_OUT, 'origin', 'feature', split)).toBeNull();
+    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, 'feature', split)).toBeNull();
+    expect(pullAnswering(BEHIND, null, CHECKED_OUT, 'mine', 'feature', split)).toEqual({
       remote: 'mine',
     });
   });
 
   it('offers none for a branch a hook turned away', () => {
     const declined = 'refs/heads/feature -> refs/heads/feature [remote rejected] (pre-receive hook declined)';
-    expect(pullAnswering(declined, OWN, TOOLBAR, null, 'feature', FEATURE, SAME)).toBeNull();
+    expect(pullAnswering(declined, OWN, TOOLBAR, null, 'feature', SAME)).toBeNull();
   });
 
   it('pulls from the remote named for the branch checked out', () => {
-    expect(pullAnswering(BEHIND, OWN, CHECKED_OUT, 'origin', 'feature', null, SAME)).toEqual({ remote: 'origin' });
+    expect(pullAnswering(BEHIND, OWN, CHECKED_OUT, 'origin', 'feature', SAME)).toEqual({ remote: 'origin' });
   });
 
   it('offers none for a branch that is not checked out, or with none checked out', () => {
-    expect(pullAnswering(BEHIND, OWN, { kind: 'elsewhere', branch: 'feature' }, 'origin', 'main', null, SAME)).toBeNull();
-    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, null, null, SAME)).toBeNull();
+    expect(pullAnswering(BEHIND, OWN, { kind: 'elsewhere', branch: 'feature' }, 'origin', 'main', SAME)).toBeNull();
+    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, null, SAME)).toBeNull();
   });
 });
 

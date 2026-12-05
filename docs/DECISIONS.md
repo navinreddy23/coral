@@ -615,7 +615,11 @@ record, a pull from a URL or another remote's name, and was pushed on from here,
 four. That is the one case where Force leads over commits this clone did not write; it is
 still a lease on what was read, and still never the button Enter presses.
 
-Anything unproven falls back to the pull-first question, which is always safe. Enter answers
+Anything unproven falls back to the pull-first question, which is always safe. Its pull names
+the remote the push went to, even when the branch follows that very branch: a bare pull reads
+the upstream as it is when the pull runs, and one set in a terminal since the window read it,
+`git branch -u upstream/feature`, was pulled instead, with the refusal taken down while the push
+was still turned away. Enter answers
 nothing when Force leads, so a key pressed to dismiss the dialog replaces nothing.
 
 ## A branch the window pushes by name is named at both ends
