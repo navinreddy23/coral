@@ -2937,6 +2937,47 @@ async fn an_undo_of_a_new_branch_that_fails_after_switching_still_deletes_it() {
     assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]).trim(), "x");
 }
 
+/// The deletion of the branch HEAD left can fail itself, on `packed-refs.lock` held by another
+/// git: the step is taken and the branch stays where the step made it. The redo finds it
+/// already there, rather than moved, and goes back onto it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_branch_a_failed_undo_could_not_delete_is_taken_up_by_the_redo() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let repo = TestRepo::new()
+        .write("a.txt", "one\n")
+        .commit("one")
+        .write("a.txt", "two\n")
+        .commit("two");
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "create branch x",
+        &["checkout", "-q", "-b", "x", "HEAD~1"],
+    )
+    .await;
+    let made = repo.git(["rev-parse", "x"]);
+    let hook = repo.path().join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\n: > \"$(git rev-parse --git-common-dir)/packed-refs.lock\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    loc.undo_step(&runner, true).await.unwrap_err();
+    assert_eq!(repo.git(["rev-parse", "x"]), made);
+    std::fs::remove_file(&hook).unwrap();
+    std::fs::remove_file(repo.path().join(".git/packed-refs.lock")).unwrap();
+
+    loc.undo_step(&runner, false).await.unwrap();
+    assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]).trim(), "x");
+    assert_eq!(repo.git(["rev-parse", "x"]), made);
+}
+
 /// A merge on `main`, with `config.ini` edited here and marked `--assume-unchanged`, as a
 /// local setting kept out of commits is. `edited` leaves the file as committed instead.
 fn merged_beside_a_file_taken_on_trust(edited: bool) -> TestRepo {

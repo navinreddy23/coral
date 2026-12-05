@@ -114,6 +114,7 @@ impl RepoLocation {
         let mut left_out = self.symbolic_refs(runner).await?;
         left_out.push(STASH.to_owned());
         let (from, target) = (from.without(&left_out), target.without(&left_out));
+        let from = already_in_place(&now, &from, &target);
         if let Some(name) = moved_since(&now, &from, &target)
             .or_else(|| head_moved(&now, &from, &target))
             .or_else(|| landing_moved(&now, &from, &target))
@@ -195,6 +196,22 @@ fn under_way(state: OpState) -> Option<&'static str> {
         OpState::Revert => Some("revert"),
         OpState::Bisect => Some("bisect"),
     }
+}
+
+// A ref already where the step puts it is that much of the step done, rather than moved since:
+// the branch an undo left when deleting it failed on a lock after its checkout made the redo
+// refuse for good. HEAD's own branch moved by hand is still caught, by `head_moved`.
+fn already_in_place(now: &RefSnapshot, from: &RefSnapshot, target: &RefSnapshot) -> RefSnapshot {
+    let mut from = from.clone();
+    for (name, _, then) in from.diff(target) {
+        if now.refs.get(&name) == then.as_ref() {
+            match then {
+                Some(oid) => from.refs.insert(name, oid),
+                None => from.refs.remove(&name),
+            };
+        }
+    }
+    from
 }
 
 // The step without the remote-tracking refs a fetch has moved since it was taken.

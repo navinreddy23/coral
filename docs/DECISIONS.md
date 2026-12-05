@@ -777,7 +777,9 @@ is where git-lfs is not installed. Where HEAD stands afterwards says whether the
 a step whose checkout failed with HEAD already moved is done, and one that failed later, on a
 lock say, is recorded as taken and reported, so Redo puts it back rather than Undo stepping
 past it. The command line journals a step that failed as the window does: a checkout whose
-hook failed had switched branches, and `coral undo` said there was nothing to undo.
+hook failed had switched branches, and `coral undo` said there was nothing to undo. A ref
+already where a step puts it is that much of the step done, not moved since: the branch an
+undo could not delete on a lock after its checkout made every redo refuse.
 
 A step that puts a file where a submodule is checked out, at its path, a folder above it or
 inside it, is refused until the submodule is deinitialised; git takes the folder and
