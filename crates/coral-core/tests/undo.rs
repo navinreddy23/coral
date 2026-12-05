@@ -2296,6 +2296,24 @@ async fn journaled_commit(
         .unwrap();
 }
 
+/// A commit undone, its file then taken out of the index, kept out of commits and edited: the
+/// redo wrote the commit's copy over the edit, the only copy there was. Not ignored, it is
+/// refused, as `read-tree` turns away an untracked file.
+#[tokio::test]
+async fn redoing_a_commit_does_not_write_over_an_ignored_file() {
+    let repo = TestRepo::new().write("f", "1\n").commit("one");
+    let (runner, loc) = open(&repo).await;
+    journaled_commit(&repo, &loc, &runner, &[("notes.txt", "committed\n")]).await;
+    loc.undo_step(&runner, true).await.unwrap();
+    repo.git(["reset", "-q", "notes.txt"]);
+    std::fs::write(repo.path().join(".git/info/exclude"), "notes.txt\n").unwrap();
+    std::fs::write(repo.path().join("notes.txt"), "mine, newer\n").unwrap();
+
+    assert!(loc.undo_step(&runner, false).await.is_err());
+
+    assert_eq!(read(&repo, "notes.txt"), "mine, newer\n");
+}
+
 fn read(repo: &TestRepo, path: &str) -> String {
     std::fs::read_to_string(repo.path().join(path)).unwrap_or_default()
 }

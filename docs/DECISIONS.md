@@ -858,7 +858,10 @@ is tracked only when the index has it by that very name: a folder there, its fil
 skip-worktree and gone from the disk, made an ignored file of its name read as the step's own.
 `status` and `diff` take a file marked `--assume-unchanged` on trust and `reset
 --hard` writes over it all the same, so such files are compared on a copy of the index with
-the marks taken off, and an edited one is a change like any other.
+the marks taken off, and an edited one is a change like any other. A commit redone by carrying
+its files is looked over for ignored ones too: `read-tree` turns away an untracked file where
+the commit puts one and writes over an ignored one, and a file taken out of the commit, kept
+out of commits since and edited, was written over.
 
 A post-checkout hook's exit is checkout's, given after the switch (githooks(5)), as git-lfs's
 is where git-lfs is not installed. Where HEAD stands afterwards says whether the step happened:

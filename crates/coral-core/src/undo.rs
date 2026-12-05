@@ -474,6 +474,15 @@ fn covered_submodules(raw: &[u8]) -> Vec<&[u8]> {
         .collect()
 }
 
+fn file_in_the_way(label: &'static str) -> CoralError {
+    CoralError::Refused {
+        label,
+        detail: "a file git does not track is where this puts one back; move it or commit it \
+                 first"
+            .to_owned(),
+    }
+}
+
 // Whether `path` is somewhere under the folder `folder`.
 fn inside(path: &[u8], folder: &[u8]) -> bool {
     path.strip_prefix(folder)
@@ -1287,7 +1296,17 @@ impl RepoLocation {
     ) -> Result<Files, CoralError> {
         match self.carries(runner, target, from).await? {
             Some(from) => {
-                self.no_submodule_in_the_way(runner, target, label).await?;
+                // `read-tree` turns away an untracked file where the commit puts one, and
+                // writes over an ignored one: a file taken out of the commit and kept out of
+                // commits since was written over, edits and all.
+                if self
+                    .overwrites_ignored(runner, target.head_oid.as_deref())
+                    .await?
+                {
+                    return Err(file_in_the_way(label));
+                }
+                self.no_submodule_in_the_way(runner, target.head_oid.as_deref(), label)
+                    .await?;
                 Ok(Files::Carry { from })
             }
             None => Err(CoralError::Refused {
@@ -1505,26 +1524,24 @@ impl RepoLocation {
         if self
             .overwrites_untracked(runner, target, &untracked)
             .await?
-            || self.overwrites_ignored(runner, target).await?
+            || self
+                .overwrites_ignored(runner, target.head_oid.as_deref())
+                .await?
         {
-            return Err(CoralError::Refused {
-                label,
-                detail: "a file git does not track is where this puts one back; move it or \
-                         commit it first"
-                    .to_owned(),
-            });
+            return Err(file_in_the_way(label));
         }
-        self.no_submodule_in_the_way(runner, target, label).await?;
+        self.no_submodule_in_the_way(runner, target.head_oid.as_deref(), label)
+            .await?;
         Ok(files)
     }
 
     async fn no_submodule_in_the_way(
         &self,
         runner: &GitRunner,
-        target: &RefSnapshot,
+        tree: Option<&str>,
         label: &'static str,
     ) -> Result<(), CoralError> {
-        match self.submodule_in_the_way(runner, target).await? {
+        match self.submodule_in_the_way(runner, tree).await? {
             Some(detail) => Err(CoralError::Refused { label, detail }),
             None => Ok(()),
         }
@@ -1539,9 +1556,9 @@ impl RepoLocation {
     async fn submodule_in_the_way(
         &self,
         runner: &GitRunner,
-        target: &RefSnapshot,
+        tree: Option<&str>,
     ) -> Result<Option<String>, CoralError> {
-        let (Some(oid), Some(root)) = (target.head_oid.as_deref(), &self.workdir) else {
+        let (Some(oid), Some(root)) = (tree, &self.workdir) else {
             return Ok(None);
         };
         let out = runner
@@ -1799,9 +1816,9 @@ impl RepoLocation {
     async fn overwrites_ignored(
         &self,
         runner: &GitRunner,
-        target: &RefSnapshot,
+        tree: Option<&str>,
     ) -> Result<bool, CoralError> {
-        let (Some(oid), Some(root)) = (target.head_oid.as_deref(), &self.workdir) else {
+        let (Some(oid), Some(root)) = (tree, &self.workdir) else {
             return Ok(false);
         };
         let out = runner
