@@ -2562,7 +2562,18 @@
     if (branch === null || remote === undefined) return null;
     // As it is here, not by name: a refused push answered with a pull fetched the remote's
     // branch of that name, and the request opened from it without this one's commits.
-    return holdsBranch(refs.all, remote.name, branch) ? null : remote.name;
+    return filedAsPushed(remote.name, branch) ? null : remote.name;
+  }
+
+  /**
+   * Whether the remote's branch, as last read, says the host has this one. Not where the
+   * remote pushes anywhere but where it fetches: git pushes to every push URL and files the
+   * branch as pushed once any of them takes it, and with the host refusing it, the request
+   * opened from the host's own.
+   */
+  function filedAsPushed(remote: string, branch: string): boolean {
+    const there = remotes.list.find((r) => r.name === remote);
+    return (there?.pushesWhereItFetches ?? false) && holdsBranch(refs.all, remote, branch);
   }
 
   /**
@@ -6936,7 +6947,7 @@
           // clone files no remote branch for it, and the form said it was not pushed, every
           // time. One turned away is through only where the remote now has the branch as it is
           // here: a pull answering the refusal fetched the remote's own, which is not this one.
-          return inFront(at) && (landed || holdsBranch(refs.all, remote, branch));
+          return inFront(at) && (landed || filedAsPushed(remote, branch));
         }}
         onClose={() => (proposing = null)}
         onOpened={(made) => {

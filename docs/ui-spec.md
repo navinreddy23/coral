@@ -212,7 +212,9 @@ open under a question or another dialog that came meanwhile; it is opened again 
 was. A request opened from a branch the remote
 does not hold as it is here pushes it first, and opens once that push lands, whether or not
 the clone files a remote branch for it; a push turned away and answered opens it only once
-the remote holds the branch as it is here.
+the remote holds the branch as it is here. A remote that pushes anywhere but where it fetches
+is taken to hold nothing: git files the branch as pushed once any push URL takes it, and the
+request opened from the host's own branch, which had turned it away.
 
 Context menus — local branch: checkout, rename, delete, push, pull, set upstream, stop tracking
 it, merge into current, rebase current onto, compare with another ref, create PR/MR, hide, solo,
