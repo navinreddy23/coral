@@ -663,6 +663,98 @@ fn a_repository_naming_its_program_the_older_way_reads_as_naming_it() {
     });
 }
 
+/// git runs whichever of `gpg.program` and `gpg.openpgp.program` it reads last, and a
+/// repository naming its program the older way read as losing to the app level's newer name.
+#[test]
+fn the_openpgp_program_is_whichever_name_git_reads_last() {
+    let (repo, home) = hermetic();
+    let app_path = home.path().join("gitconfig");
+    std::fs::write(&app_path, "[gpg \"openpgp\"]\n\tprogram = /opt/a/gpg\n").unwrap();
+    repo.git(["config", "gpg.program", "/opt/b/gpg"]);
+    let app = AppConfig(Some(&app_path));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let runner = GitRunner::discover().await.unwrap();
+        let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+
+        let read = loc.signing_scopes(&runner, app).await.unwrap();
+
+        assert_eq!(read.global.program, "/opt/a/gpg");
+        assert_eq!(read.effective.program, "/opt/b/gpg");
+    });
+}
+
+/// A program kept under the older name is changed and cleared there: cleared from the form, it
+/// stayed, since only the newer name was cleared and that was never set.
+#[test]
+fn a_program_kept_under_the_older_name_is_changed_and_cleared_there() {
+    let (repo, home) = hermetic();
+    let app_path = home.path().join("gitconfig");
+    std::fs::write(&app_path, "[gpg]\n\tprogram = /opt/old/gpg2\n").unwrap();
+    let app = AppConfig(Some(&app_path));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let runner = GitRunner::discover().await.unwrap();
+        let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+        let read = loc.signing_scopes(&runner, app).await.unwrap().global;
+        let changed = SigningConfig {
+            program: "/opt/new/gpg2".to_owned(),
+            ..read.clone()
+        };
+        loc.edit_signing_global(&runner, app, &read, &changed)
+            .await
+            .unwrap();
+        let now = loc.signing_scopes(&runner, app).await.unwrap().global;
+        assert_eq!(now.program, "/opt/new/gpg2");
+        let text = std::fs::read_to_string(&app_path).unwrap();
+        assert!(!text.contains("openpgp"), "{text}");
+
+        let cleared = SigningConfig {
+            program: String::new(),
+            ..now.clone()
+        };
+        loc.edit_signing_global(&runner, app, &now, &cleared)
+            .await
+            .unwrap();
+
+        let after = loc.signing_scopes(&runner, app).await.unwrap().global;
+        assert_eq!(after.program, "");
+        let text = std::fs::read_to_string(&app_path).unwrap();
+        assert!(!text.contains("program"), "{text}");
+    });
+}
+
+/// Cleared with both names set, neither is left for git to run.
+#[test]
+fn a_program_kept_under_both_names_is_cleared_under_both() {
+    let (repo, home) = hermetic();
+    let app_path = home.path().join("gitconfig");
+    std::fs::write(
+        &app_path,
+        "[gpg]\n\tprogram = /opt/a/gpg\n[gpg \"openpgp\"]\n\tprogram = /opt/b/gpg\n",
+    )
+    .unwrap();
+    let app = AppConfig(Some(&app_path));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let runner = GitRunner::discover().await.unwrap();
+        let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+        let read = loc.signing_scopes(&runner, app).await.unwrap().global;
+        assert_eq!(read.program, "/opt/b/gpg");
+        let cleared = SigningConfig {
+            program: String::new(),
+            ..read.clone()
+        };
+
+        loc.edit_signing_global(&runner, app, &read, &cleared)
+            .await
+            .unwrap();
+
+        let text = std::fs::read_to_string(&app_path).unwrap();
+        assert!(!text.contains("program"), "{text}");
+    });
+}
+
 /// A program named in the settings that is not there is not git saying something Coral cannot
 /// read: the pane said "malformed git signing output" and left the reader to guess.
 #[test]

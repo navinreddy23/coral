@@ -352,6 +352,30 @@ impl RepoLocation {
         get_in(runner, self.display_path(), scope, key).await
     }
 
+    /// The last key at a level matching `pattern`, with its value: of two names git reads as
+    /// one setting, the one it reads later wins.
+    pub(crate) async fn config_last(
+        &self,
+        runner: &GitRunner,
+        scope: Scope<'_>,
+        pattern: &str,
+    ) -> Result<Option<(String, String)>, CoralError> {
+        let cmd = reader(self.display_path(), scope, true).args(["-z", "--get-regexp", pattern]);
+        match runner.output(cmd).await {
+            Ok(out) => Ok(out
+                .stdout
+                .split(|b| *b == 0)
+                .rfind(|entry| !entry.is_empty())
+                .map(|entry| {
+                    let entry = String::from_utf8_lossy(entry);
+                    let (key, value) = entry.split_once('\n').unwrap_or((&entry, ""));
+                    (key.to_owned(), value.trim().to_owned())
+                })),
+            Err(CoralError::GitExit { code: 1 | 128, .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Writes one key, or unsets it when the value is `None`.
     pub(crate) async fn config_put(
         &self,
