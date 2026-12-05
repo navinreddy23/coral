@@ -936,30 +936,38 @@ async fn a_remote_pointed_elsewhere_since_the_plan_refuses_the_force() {
 /// refuses any other: with `remote.pushDefault` naming origin and the branch following a fork
 /// whose fetch writes under `origin/`, `@{push}` still read `origin/feature`, and the plan
 /// forced a push git would not have sent.
+///
+/// git reads a destination that is no pattern under `refs/` whatever its spelling, and the
+/// fork filing as `remotes/origin/feature` was planned again.
 #[tokio::test]
 async fn a_branch_whose_push_git_refuses_under_push_default_upstream_is_not_planned() {
-    let (repo, home, origin) = pushed_feature();
-    let fork = home.path().join("fork.git");
-    repo.git([
-        "clone",
-        "--quiet",
-        "--bare",
-        origin.to_str().unwrap(),
-        fork.to_str().unwrap(),
-    ]);
-    repo.git(["remote", "add", "fork", fork.to_str().unwrap()]);
-    repo.git([
-        "config",
-        "remote.fork.fetch",
+    for spec in [
         "+refs/heads/*:refs/remotes/origin/*",
-    ]);
-    repo.git(["config", "branch.feature.remote", "fork"]);
-    repo.git(["config", "remote.pushDefault", "origin"]);
-    repo.git(["config", "push.default", "upstream"]);
-    amend(&repo, "b, as reviewed\n");
-    let (runner, loc) = open(&repo).await;
+        "+refs/heads/feature:remotes/origin/feature",
+    ] {
+        let (repo, home, origin) = pushed_feature();
+        let fork = home.path().join("fork.git");
+        repo.git([
+            "clone",
+            "--quiet",
+            "--bare",
+            origin.to_str().unwrap(),
+            fork.to_str().unwrap(),
+        ]);
+        repo.git(["remote", "add", "fork", fork.to_str().unwrap()]);
+        repo.git(["config", "remote.fork.fetch", spec]);
+        repo.git(["config", "branch.feature.remote", "fork"]);
+        repo.git(["config", "remote.pushDefault", "origin"]);
+        repo.git(["config", "push.default", "upstream"]);
+        amend(&repo, "b, as reviewed\n");
+        let (runner, loc) = open(&repo).await;
 
-    assert_eq!(loc.force_plan(&runner, None, None).await.unwrap(), None);
+        assert_eq!(
+            loc.force_plan(&runner, None, None).await.unwrap(),
+            None,
+            "{spec}"
+        );
+    }
 }
 
 /// Another remote's fetch filing into origin's tracking refs leaves the lease reading

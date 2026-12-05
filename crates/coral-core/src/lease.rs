@@ -661,11 +661,30 @@ fn fetched_from(spec: &str, local: &str) -> Option<String> {
         return None;
     }
     match to.split_once('*') {
-        None => (to == local).then(|| from.to_owned()),
+        None => (local_ref(to).as_deref() == Some(local)).then(|| from.to_owned()),
         Some((before, after)) => {
             let matched = local.strip_prefix(before)?.strip_suffix(after)?;
             Some(from.replacen('*', matched, 1))
         }
+    }
+}
+
+// The ref a destination that is no pattern files into, spelled as git reads it: under `refs/`
+// as it is, under it too where it starts `heads/`, `tags/` or `remotes/`, and otherwise a
+// branch. Compared as written, a fork filing as `remotes/origin/x` went unseen. See
+// `get_local_ref` in git's remote.c.
+fn local_ref(to: &str) -> Option<String> {
+    if to.is_empty() {
+        None
+    } else if to.starts_with("refs/") {
+        Some(to.to_owned())
+    } else if ["heads/", "tags/", "remotes/"]
+        .iter()
+        .any(|under| to.starts_with(under))
+    {
+        Some(format!("refs/{to}"))
+    } else {
+        Some(format!("refs/heads/{to}"))
     }
 }
 
