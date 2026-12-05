@@ -200,11 +200,15 @@ fn under_way(state: OpState) -> Option<&'static str> {
 
 // A ref already where the step puts it is that much of the step done, rather than moved since:
 // the branch an undo left when deleting it failed on a lock after its checkout made the redo
-// refuse for good. HEAD's own branch moved by hand is still caught, by `head_moved`.
+// refuse for good. HEAD's own branch moved by hand is still caught, by `head_moved`. A branch
+// brought back is in place with its settings: made again by hand without them, the undo said
+// it was done and what it followed stayed lost.
 fn already_in_place(now: &RefSnapshot, from: &RefSnapshot, target: &RefSnapshot) -> RefSnapshot {
     let mut from = from.clone();
     for (name, _, then) in from.diff(target) {
-        if now.refs.get(&name) == then.as_ref() {
+        let as_it_was =
+            then.is_none() || now.branch_settings.get(&name) == target.branch_settings.get(&name);
+        if as_it_was && now.refs.get(&name) == then.as_ref() {
             match then {
                 Some(oid) => from.refs.insert(name, oid),
                 None => from.refs.remove(&name),

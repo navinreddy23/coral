@@ -946,6 +946,31 @@ async fn an_undone_branch_deletion_brings_back_every_setting_of_the_branch() {
     );
 }
 
+/// A branch deleted here and made again by hand at the same commit is where the undo puts it,
+/// but not as it was: the undo said it was done, and what it followed stayed lost.
+#[tokio::test]
+async fn a_deleted_branch_made_again_by_hand_is_not_taken_for_one_brought_back() {
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    repo.git(["branch", "feature"]);
+    repo.git(["config", "branch.feature.remote", "origin"]);
+    repo.git(["config", "branch.feature.merge", "refs/heads/feature"]);
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    loc.branch_delete(&runner, "feature", true).await.unwrap();
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+    loc.journal_change("delete feature", before, after, Restore::Worktree)
+        .unwrap();
+    repo.git(["branch", "feature"]);
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    let settings = repo
+        .command(["config", "--get-regexp", "^branch\\.feature\\."])
+        .output()
+        .unwrap();
+    assert!(settings.stdout.is_empty(), "nothing was put back by halves");
+}
+
 /// Adding a working tree on a new branch is journalled as that branch appearing, so undoing it
 /// deleted the branch with `update-ref -d`, which, unlike `git branch -d`, does not ask whether
 /// a working tree has it checked out. The other tree was left on a branch that no longer was.

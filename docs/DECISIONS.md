@@ -807,7 +807,9 @@ lock say, is recorded as taken and reported, so Redo puts it back rather than Un
 past it. The command line journals a step that failed as the window does: a checkout whose
 hook failed had switched branches, and `coral undo` said there was nothing to undo. A ref
 already where a step puts it is that much of the step done, not moved since: the branch an
-undo could not delete on a lock after its checkout made every redo refuse.
+undo could not delete on a lock after its checkout made every redo refuse. A branch brought
+back is in place only with its settings; made again by hand without them, it is refused as
+moved.
 
 A step that puts a file where a submodule is checked out, at its path, a folder above it or
 inside it, is refused until the submodule is deinitialised; git takes the folder and
