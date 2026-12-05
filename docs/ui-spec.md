@@ -192,11 +192,16 @@ that is, and a tag turned away beside a branch that went through asks nothing. N
 branch git's push sent and had turned away, or one a hook declined. A pull answers only the
 branch it brings in: one following another name than it was pushed to pulls from where it was
 pushed, and none is offered where the window cannot tell where the push went, or from a remote
-that pushes to another URL than it pulls from. A pull chosen after another branch was checked
-out pulls nothing. The rejection stays up until what it names has landed, through a pull that
-stops on conflicts and a force or a tag's Replace git turns away, and a burst of later toasts
-drops those that go by themselves first, the newest included. A question asked while a menu or
-another question is up closes the menu and starts with a dialog of its own. A request opened from a branch the remote
+that pushes to any URL it does not pull from, as read when the push is refused. A pull chosen
+after another branch was checked out pulls nothing. The rejection stays up until what it names
+has landed, through a pull that stops on conflicts and a force or a tag's Replace git turns
+away, with this tab in front or another, and a burst of later toasts drops those that go by
+themselves first, the newest included. Past five that wait to be dismissed, the oldest of them
+goes; the stack is a corner of the window, not a log. A question asked while a menu or
+another question is up closes the window's menu and starts with a dialog of its own. A key a
+menu still open over it takes, Escape or Enter on its row, is the menu's, as is the Enter of
+the palette that ran the command asking it, and while a dialog stands over the question its
+keys are that dialog's. A request opened from a branch the remote
 does not hold as it is here pushes it first.
 
 Context menus — local branch: checkout, rename, delete, push, pull, set upstream, stop tracking

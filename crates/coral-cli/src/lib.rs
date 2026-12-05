@@ -248,7 +248,9 @@ pub enum Command {
         set_upstream: bool,
         /// Overwrite the remote branch, but only while it holds what was last fetched from it,
         /// and only where git's push of the branch goes to its own name. There is no bare
-        /// --force, nor a `+` refspec: they silently destroy work pushed by someone else.
+        /// --force, and a `+` refspec given here is refused: they silently destroy work pushed
+        /// by someone else. A `+` in remote.<name>.push is the repository's own standing
+        /// instruction, which git follows on every push, this one's or not.
         #[arg(long)]
         force_with_lease: bool,
         #[arg(long)]

@@ -425,8 +425,17 @@ So anything that is not exactly one of Coral's own shapes is the user's own comm
 names it and offers it as a choice of its own while it is there; a test runs it as written;
 and a save leaves `core.sshCommand` alone unless the choice was changed, comparing what the
 value there amounts to rather than its spelling. Coral never writes such a command, only
-keeps one: the form sends back the command it read, and one edited or unset in a terminal
-since is the newer word, so a save of something else leaves whatever is there.
+keeps one.
+
+A pane's save writes only what was changed in the pane. It sends back what it was filled
+from with what it holds, and a setting left alone is not written, whatever is there now: one
+edited or unset in a terminal since is the newer word, so a save of something else leaves it.
+Sent back as read and compared with what was there, a command written since unset itself on a
+save of the helper, and a key pinned since went back to the one read. The signing pane saves
+the same way: the app level alone reads `commit.gpgsign` from an `includeIf` as unset, and the
+`false` sent back for it, written after the include, turned signing off for every repository
+the include was for. "Follow every repository's settings" is asked for outright and clears
+every override, whatever was read; so does applying a profile, which writes what it sets.
 
 A pin is a key only word for word. `ssh -i <key>`, with or without `IdentitiesOnly`, lets
 `~/.ssh/config` offer another key first, and a path the shell reads more into (`$HOME`, a
@@ -457,6 +466,23 @@ every signed commit failed. A save that would change such a key is refused befor
 written, naming the file to change it in. `gpg.program` is read as the openpgp program at every
 level, as git reads it, not only at the app level.
 
+Where in its file a level's value goes decides what an include does to it, conditional or not,
+and a conditional include that is not this repository's is not seen from it at all. A key new
+to a level goes in the last section of its name, or a new one at the end; written after an
+`includeIf "gitdir:~/work/"` that sets it, it took over every repository the include was for,
+and those signed in with the personal key. A cleared key gives way to an include ahead of the
+level's own value, which comes back: the agent was chosen and every repository ran the
+included key. So a save that would land a key after an include that sets it, or clear one an
+include ahead of it sets, is refused, naming that file; a value replaced where it stands stays
+ahead of or after whatever it was. A section with nothing in it is not listed, so one ahead of
+an include reads as the end, and is refused. `credential.helper` is a list git asks in turn,
+so an include's helper is neither hidden nor brought back, and the rule leaves it out. A
+working tree's own `config.worktree` is read over the repository's file once
+`extensions.worktreeConfig` is on, so a key set there is refused at the repository level, not
+saved where it changes nothing. Applying a profile checks its ssh and signing parts against
+these rules before writing any part: refused half way, it left the repository committing
+under the profile's name with the old key.
+
 ## A forced push stands on what was read
 
 Until 2.0.1 the window forced a branch with a bare `--force-with-lease`, which compares the
@@ -476,10 +502,13 @@ named with forty hex digits. A fetch in between makes
 it "stale info", and the branch having moved here is refused before git is asked. Not
 `--force-if-includes`: with an explicit expectation git ignores it (git-push(1)). The cost is
 that an object id cannot carry `--set-upstream`, so a force leaves the upstream as it was.
-`push()` itself refuses to force anything but a named tag, and any refspec with a `+`, so
-neither the window nor `coral push --force-with-lease` can send a branch on a bare lease; the
-CLI's flag plans and forces as the window does, at once. A mirror is refused outright: git
-pushes one whole.
+`push()` itself refuses to force anything but a named tag, and any refspec it is given with a
+`+`, so neither the window nor `coral push --force-with-lease` can send a branch on a bare
+lease; the CLI's flag plans and forces as the window does, at once. A mirror is refused
+outright: git pushes one whole. A `+` in `remote.<name>.push` is another matter: it is the
+repository's own instruction to force that branch on every push, git follows it on a plain
+`git push`, and Coral's plain push is git's. Coral does not plan a force for such a remote
+(`maps_pushes`), and does not second-guess the instruction on a plain push.
 
 The same-name destination is only sure where git's own push would have gone there. After a
 refusal, git's rejected line `refs/heads/<b> -> refs/heads/<b>` says so. Force from the push
@@ -497,7 +526,10 @@ from its remote. The tracking ref stands for the remote's branch only where the 
 namespace fetch (`refs/heads/alice/*:refs/remotes/origin/*`) `@{push}` read as the branch's own
 name while the ref held another branch, and a force planned on it replaced what the lease had
 never seen. Nor is anything planned for a remote with a push URL of its own, which has no
-tracking ref for where it pushes; for the same reason no pull answers a refusal from one. The CLI has
+tracking ref for where it pushes; for the same reason no pull answers a refusal from one. git
+pushes to every push URL a remote has, so one of several is enough: only the last was read,
+and with the fetch URL last a force was planned, and a pull offered, for a push another URL
+had turned away. The CLI has
 no refusal line either, and a remote and branch named on its command line went unchecked, so
 `coral push origin feature --force-with-lease` replaced a teammate's `feature` where git's
 push of it went to `alice/feature`. It asks git itself, with `git push --dry-run`, where the
@@ -703,12 +735,24 @@ a rename into its own directory has to. When the second fails, on a `foo/x` made
 first is put back, rather than leaving neither name. When HEAD and the files cannot follow, on
 a lock or a branch another tree has checked out, the refs go back while HEAD is still where it
 was; a branch HEAD would go back to that another tree has is refused before anything moves.
+A branch HEAD leaves for another commit is deleted once HEAD has left it: gone first, the
+checkout began from a HEAD naming nothing, where git reads every file the index holds as a
+change, and a branch made at another commit and checked out could never be undone. A rename
+still deletes first, since its new name may stand where the old one's directory goes, and its
+files are the same either way. Another tree part way through a rebase or a bisect is read from
+its own git directory under `worktrees/`, not opened at the path git lists for it: a tree moved
+with `mv` still works and is still listed where it was, and opened there it read as free and
+had the branch it was rebasing deleted under it.
 The guard against writing over an untracked file lists every one by name, whatever
 `status.showUntrackedFiles` says, and a file made executable since is not the commit's copy.
 An ignored file is as much the only copy, and `status` lists none: the paths the commit has and
 the index does not, the only ones a hard reset can write, are looked for on disk instead of
 listing every ignored file a built tree holds, by their names as bytes, which on unix need not
-be UTF-8. `status` and `diff` take a file marked `--assume-unchanged` on trust and `reset
+be UTF-8. A tracked file standing where the commit puts a folder, or a tracked folder where it
+puts a file, is the step's own, which the hard reset swaps for the other; only something
+untracked or ignored in the way, or inside such a folder, stops it. Every merge or checkout
+turning `d/` into `d` was refused over a file git did not track, where there was none.
+`status` and `diff` take a file marked `--assume-unchanged` on trust and `reset
 --hard` writes over it all the same, so such files are compared on a copy of the index with
 the marks taken off, and an edited one is a change like any other.
 
@@ -716,7 +760,8 @@ A post-checkout hook's exit is checkout's, given after the switch (githooks(5)),
 is where git-lfs is not installed. Where HEAD stands afterwards says whether the step happened:
 a step whose checkout failed with HEAD already moved is done, and one that failed later, on a
 lock say, is recorded as taken and reported, so Redo puts it back rather than Undo stepping
-past it.
+past it. The command line journals a step that failed as the window does: a checkout whose
+hook failed had switched branches, and `coral undo` said there was nothing to undo.
 
 ## A push is not something undo offers
 
