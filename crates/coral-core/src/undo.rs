@@ -1690,6 +1690,13 @@ impl RepoLocation {
         if runner.output_allowing(there, &[1, 128]).await?.code != 0 {
             return Ok(Files::Soft);
         }
+        // As for any undo that puts files back: `read-tree` writes over an ignored file, and
+        // takes a checked-out submodule's folder, without a word.
+        if self.overwrites_ignored(runner, Some(staged)).await? {
+            return Err(file_in_the_way(label));
+        }
+        self.no_submodule_in_the_way(runner, Some(staged), label)
+            .await?;
         match self.carry(runner, was, staged, true).await {
             Ok(()) => Ok(Files::Carry {
                 from: was.to_owned(),

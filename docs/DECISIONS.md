@@ -900,7 +900,9 @@ two-way `read-tree` from the step's commit onto it, which keeps what was staged 
 refuses, writing nothing, over a file changed since. Onto the empty tree, as it first was, it
 took off the disk every file staged there that the commit holds too, all of them after
 `git checkout --orphan`, which keeps the files staged. A journal written before the record, or
-a tree `gc` has taken since, keeps every file as it is.
+a tree `gc` has taken since, keeps every file as it is. It is guarded as any undo that puts
+files back is, against the staged tree: `read-tree` writes over an ignored file, and takes a
+checked-out submodule's folder with everything in it, without a word.
 
 A step that puts a file where a submodule is checked out, at its path, a folder above it or
 inside it, is refused until the submodule is deinitialised; git takes the folder and

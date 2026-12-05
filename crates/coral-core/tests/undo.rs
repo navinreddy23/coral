@@ -1984,6 +1984,84 @@ async fn a_soft_reset_from_a_branch_with_no_commit_undone_keeps_what_was_staged(
     }
 }
 
+/// Back to a branch with no commit, the undo writes what was staged there, and an ignored file
+/// standing where one of those goes is the only copy of what it holds: it was written over.
+#[tokio::test]
+async fn an_undo_onto_a_branch_with_no_commit_does_not_write_over_an_ignored_file() {
+    let repo = TestRepo::new().write("base.txt", "base\n").commit("base");
+    repo.git(["checkout", "-q", "--orphan", "fresh"]);
+    repo.git(["rm", "-rq", "--cached", "."]);
+    std::fs::remove_file(repo.path().join("base.txt")).unwrap();
+    std::fs::write(repo.path().join("notes.txt"), "mine\n").unwrap();
+    repo.git(["add", "notes.txt"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "reset fresh to main",
+        &["reset", "-q", "--hard", "main"],
+    )
+    .await;
+    std::fs::write(repo.path().join(".git/info/exclude"), "notes.txt\n").unwrap();
+    std::fs::write(repo.path().join("notes.txt"), "precious\n").unwrap();
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    assert_eq!(read(&repo, "notes.txt"), "precious\n");
+    assert_eq!(
+        repo.git(["rev-parse", "HEAD"]),
+        repo.git(["rev-parse", "main"])
+    );
+}
+
+/// Nor where a submodule is checked out: the file it puts there took the folder, and every
+/// edit in it, as an undo onto a commit is refused for.
+#[tokio::test]
+async fn an_undo_onto_a_branch_with_no_commit_does_not_take_a_submodule_s_folder() {
+    let module = TestRepo::new().write("s.txt", "s\n").commit("module");
+    let repo = TestRepo::new().write("base.txt", "base\n").commit("base");
+    repo.git([
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        module.path().to_str().unwrap(),
+        "sub",
+    ]);
+    let repo = repo.commit("adds sub");
+    repo.git(["checkout", "-q", "--orphan", "fresh"]);
+    repo.git(["rm", "-rq", "--cached", "."]);
+    std::fs::remove_dir_all(repo.path().join("sub")).unwrap();
+    std::fs::remove_file(repo.path().join(".gitmodules")).unwrap();
+    std::fs::remove_file(repo.path().join("base.txt")).unwrap();
+    std::fs::write(repo.path().join("sub"), "a plain file\n").unwrap();
+    repo.git(["add", "sub"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "reset fresh to main",
+        &["reset", "-q", "--hard", "main"],
+    )
+    .await;
+    repo.git([
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "update",
+        "-q",
+        "--init",
+    ]);
+    std::fs::write(repo.path().join("sub/s.txt"), "s, edited\n").unwrap();
+
+    assert!(loc.undo_step(&runner, true).await.is_err());
+
+    assert_eq!(read(&repo, "sub/s.txt"), "s, edited\n");
+}
+
 /// Taking those files away loses an edit made to one since, so the undo is refused then,
 /// with nothing moved.
 #[tokio::test]
