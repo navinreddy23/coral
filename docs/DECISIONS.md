@@ -1043,6 +1043,10 @@ therefore leave `refs/stash` out, as they leave out symbolic refs, and a step re
 older journal is read without it. A stash on its own records nothing: it is taken back by
 popping it, and Undo after one names the step before it.
 
+A conflict left deleted is removed by `git rm` without `-f`. git checks no conflicted path for
+edits except a submodule checked out with work of its own in it (rm.c, `check_local_mod`), and
+that one it refuses, where `-f` took the folder and the work in it.
+
 ## A network operation is stopped by dropping it, not by asking it to stop
 
 git's protocol has no polite way out, and there is nothing to poll while a connection hangs —

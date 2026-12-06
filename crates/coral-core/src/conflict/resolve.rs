@@ -274,10 +274,13 @@ impl RepoLocation {
             .await?;
         match resolution {
             Resolution::Delete => {
+                // Without `-f`: git checks no conflicted path for edits but a submodule checked
+                // out with work of its own in it (rm.c, check_local_mod), and refuses that one,
+                // whose folder `-f` took with the work in it.
                 runner
                     .output(
                         GitCommand::write("rm", self.display_path())
-                            .args(["rm", "--quiet", "-f"])
+                            .args(["rm", "--quiet"])
                             .literal_paths([path]),
                     )
                     .await?;

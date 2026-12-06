@@ -206,6 +206,77 @@ async fn taking_an_absent_side_is_refused() {
     assert!(err.to_string().contains("delete it instead"));
 }
 
+// A submodule moved on main and dropped on `side`, the merge of `side` stopped on it, and the
+// submodule checked out.
+fn submodule_dropped_on_one_side() -> TestRepo {
+    let file = ["-c", "protocol.file.allow=always"];
+    let src = TestRepo::new().write("s", "1\n").commit("s1");
+    let first = src.git(["rev-parse", "HEAD"]).trim().to_owned();
+    let src = src.write("s", "2\n").commit("s2");
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("base");
+    repo.git(
+        [
+            &file[..],
+            &[
+                "submodule",
+                "add",
+                "--quiet",
+                src.path().to_str().unwrap(),
+                "sub",
+            ],
+        ]
+        .concat(),
+    );
+    repo.git(["-C", "sub", "checkout", "--quiet", &first]);
+    repo.git(["add", "sub"]);
+    repo.git(["commit", "--quiet", "-m", "add sub"]);
+    repo.git(["checkout", "--quiet", "-b", "side"]);
+    repo.git(["rm", "--quiet", "sub"]);
+    repo.git(["commit", "--quiet", "-m", "side drops sub"]);
+    repo.git(["checkout", "--quiet", "main"]);
+    repo.git([&file[..], &["submodule", "update", "--quiet", "--init"]].concat());
+    repo.git(["-C", "sub", "checkout", "--quiet", "main"]);
+    repo.git(["add", "sub"]);
+    repo.git(["commit", "--quiet", "-m", "main moves sub"]);
+    let merged = repo.command(["merge", "side"]).output().unwrap();
+    assert!(!merged.status.success(), "the merge stops on sub");
+    drop(src);
+    repo
+}
+
+/// Left deleted, a submodule with an edit and a file of its own in it went with them: `git rm
+/// -f` took its folder, and they were nowhere else. git refuses that loss without `-f`.
+#[tokio::test]
+async fn a_submodule_with_work_in_it_is_not_left_deleted() {
+    let repo = submodule_dropped_on_one_side();
+    std::fs::write(repo.path().join("sub/s"), "2\nwip, not committed\n").unwrap();
+    std::fs::write(repo.path().join("sub/notes.txt"), "only copy\n").unwrap();
+    let (runner, loc) = open(&repo).await;
+
+    let left = loc.resolve(&runner, "sub", &Resolution::Delete).await;
+
+    assert!(left.is_err(), "{left:?}");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("sub/s")).unwrap(),
+        "2\nwip, not committed\n"
+    );
+    assert!(repo.path().join("sub/notes.txt").exists());
+}
+
+/// One with nothing of its own in it is left deleted as any file is.
+#[tokio::test]
+async fn a_submodule_with_nothing_of_its_own_in_it_is_left_deleted() {
+    let repo = submodule_dropped_on_one_side();
+    let (runner, loc) = open(&repo).await;
+
+    loc.resolve(&runner, "sub", &Resolution::Delete)
+        .await
+        .unwrap();
+
+    assert_eq!(repo.git(["diff", "--name-only", "--diff-filter=U"]), "");
+    assert_eq!(repo.git(["ls-files", "--", "sub"]), "");
+}
+
 /// A path with no conflict is refused whatever the resolution: deleted, a mistyped name took a
 /// file nobody asked about with its edits, and written over or staged, so did what it held.
 #[tokio::test]
