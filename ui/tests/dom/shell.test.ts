@@ -8355,3 +8355,151 @@ describe('a ref dropped onto a branch, beside another of its short name', () => 
     expect(sentActions()).toEqual([]);
   });
 });
+
+describe('a submodule panel read answering late', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('shows nothing of it in the panel of another submodule opened since', async () => {
+    let answerLib: () => void = () => undefined;
+    const { container } = await shell({
+      repo_submodules: [
+        { name: 'lib', path: 'lib', url: 'git@h.example.invalid:t/lib.git', pinned: 'd'.repeat(40), initialised: true },
+        { name: 'tool', path: 'tool', url: 'git@h.example.invalid:t/tool.git', pinned: 'e'.repeat(40), initialised: true },
+      ],
+      submodule_revision: null,
+      submodule_ssh: (args: { path: string; submodule: string }) => {
+        const at = args.submodule;
+        if (at === 'lib') {
+          return new Promise((r) => {
+            answerLib = () => r({ key: '/k/id_a', inherited: { kind: 'appLevel' } });
+          });
+        }
+        return { key: null, inherited: { kind: 'appLevel' } };
+      },
+      ssh_keys: [
+        { path: '/k/id_a', publicPath: '/k/id_a.pub', comment: 'a@example.invalid', kind: 'ssh-ed25519', tooOpen: false },
+        { path: '/k/id_b', publicPath: '/k/id_b.pub', comment: 'b@example.invalid', kind: 'ssh-ed25519', tooOpen: false },
+      ],
+      ssh_read_app: { useAgent: true, privateKey: '', publicKey: '', command: null, credentialHelper: '' },
+    });
+    const dotsOf = async (i: number) =>
+      waitFor(() => {
+        const found = container.querySelectorAll<HTMLElement>('[title="What can be done with this submodule"]');
+        if (found.length < 2) throw new Error('no submodule rows');
+        return found[i] as HTMLElement;
+      });
+    const pick = async (label: string) => {
+      const item = await waitFor(() => {
+        const found = [...document.querySelectorAll('.menu .label')].find((e) => e.textContent?.trim() === label);
+        if (!found) throw new Error('no menu item ' + label);
+        return found.closest('button') as HTMLButtonElement;
+      });
+      await fireEvent.click(item);
+    };
+    const sheet = async () =>
+      waitFor(() => {
+        const s = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Edit submodule"]');
+        if (!s) throw new Error('no sheet');
+        return s;
+      });
+
+    // lib's panel: its key read is slow.
+    await fireEvent.click(await dotsOf(0));
+    await pick('Edit this submodule…');
+    const first = await sheet();
+    // Closed, and tool's panel opened; tool's read answers at once.
+    await fireEvent.click(first.querySelector('button[aria-label^="Close"]') as HTMLButtonElement);
+    await waitFor(() => {
+      if (container.querySelector('[role="dialog"][aria-label="Edit submodule"]')) throw new Error('still up');
+    });
+    await fireEvent.click(await dotsOf(1));
+    await pick('Edit this submodule…');
+    const second = await sheet();
+    const path = () => (second.querySelector('input[readonly]') as HTMLInputElement).value;
+    const picker = () => second.querySelector('.sshkey select') as HTMLSelectElement;
+    await waitFor(() => {
+      if (picker().disabled) throw new Error('tool read not in');
+    });
+    const before = picker().value;
+    // lib's read answers now, while tool's panel is up.
+    answerLib();
+    await new Promise((r) => setTimeout(r, 50));
+    const panelOf = path();
+    const shown = picker().value;
+    expect(panelOf).toBe('tool');
+    expect(shown).toBe(before);
+  });
+
+  it('shows none of its commit in the panel of another submodule opened since', async () => {
+    let answerLib: () => void = () => undefined;
+    const { container } = await shell({
+      repo_submodules: [
+        { name: 'lib', path: 'lib', url: 'git@h.example.invalid:t/lib.git', pinned: 'd'.repeat(40), initialised: true },
+        { name: 'tool', path: 'tool', url: 'git@h.example.invalid:t/tool.git', pinned: 'e'.repeat(40), initialised: true },
+      ],
+      submodule_revision: (args: { submodule: string }) => {
+        if (args.submodule === 'lib') {
+          return new Promise((r) => {
+            answerLib = () => r({ oid: 'd'.repeat(40), summary: 'a commit of lib', time: 0, inSync: true });
+          });
+        }
+        return { oid: 'e'.repeat(40), summary: 'a commit of tool', time: 0, inSync: true };
+      },
+      submodule_ssh: { key: null, inherited: { kind: 'appLevel' } },
+      ssh_keys: [
+        { path: '/k/id_a', publicPath: '/k/id_a.pub', comment: 'a@example.invalid', kind: 'ssh-ed25519', tooOpen: false },
+        { path: '/k/id_b', publicPath: '/k/id_b.pub', comment: 'b@example.invalid', kind: 'ssh-ed25519', tooOpen: false },
+      ],
+      ssh_read_app: { useAgent: true, privateKey: '', publicKey: '', command: null, credentialHelper: '' },
+    });
+    const dotsOf = async (i: number) =>
+      waitFor(() => {
+        const found = container.querySelectorAll<HTMLElement>('[title="What can be done with this submodule"]');
+        if (found.length < 2) throw new Error('no submodule rows');
+        return found[i] as HTMLElement;
+      });
+    const pick = async (label: string) => {
+      const item = await waitFor(() => {
+        const found = [...document.querySelectorAll('.menu .label')].find((e) => e.textContent?.trim() === label);
+        if (!found) throw new Error('no menu item ' + label);
+        return found.closest('button') as HTMLButtonElement;
+      });
+      await fireEvent.click(item);
+    };
+    const sheet = async () =>
+      waitFor(() => {
+        const s = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Edit submodule"]');
+        if (!s) throw new Error('no sheet');
+        return s;
+      });
+
+    // lib's panel: its key read is slow.
+    await fireEvent.click(await dotsOf(0));
+    await pick('Edit this submodule…');
+    const first = await sheet();
+    // Closed, and tool's panel opened; tool's read answers at once.
+    await fireEvent.click(first.querySelector('button[aria-label^="Close"]') as HTMLButtonElement);
+    await waitFor(() => {
+      if (container.querySelector('[role="dialog"][aria-label="Edit submodule"]')) throw new Error('still up');
+    });
+    await fireEvent.click(await dotsOf(1));
+    await pick('Edit this submodule…');
+    const second = await sheet();
+    const path = () => (second.querySelector('input[readonly]') as HTMLInputElement).value;
+    const picker = () => second.querySelector('.sshkey select') as HTMLSelectElement;
+    await waitFor(() => {
+      if (picker().disabled) throw new Error('tool read not in');
+    });
+    await waitFor(() => {
+      if (!second.textContent?.includes('a commit of tool')) throw new Error('tool revision not in');
+    });
+    // lib's read answers now, while tool's panel is up.
+    answerLib();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(path()).toBe('tool');
+    expect(second.textContent).not.toContain('a commit of lib');
+  });
+});

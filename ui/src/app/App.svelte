@@ -6656,12 +6656,18 @@
 
   async function refreshSubmodule() {
     const at = showSubmodule?.path;
-    if (!info || at === undefined) return;
+    const repo = info?.path;
+    if (repo === undefined || at === undefined) return;
     // The panel is holding the submodule as it was read before the action ran, and
     // `initialised` is what decides whether it offers to fetch a working copy or to open one.
     showSubmodule = refs.submodules.find((s) => s.path === at) ?? showSubmodule;
-    submoduleAt = await submoduleRevision(info.path, at).catch(() => null);
-    submoduleKey = await submoduleSsh(info.path, at).catch(() => null);
+    // Answered once another submodule's panel was open, its key showed there as that one's.
+    const panel = submodulePanel;
+    const revision = await submoduleRevision(repo, at).catch(() => null);
+    if (panel !== submodulePanel) return;
+    submoduleAt = revision;
+    const key = await submoduleSsh(repo, at).catch(() => null);
+    if (panel === submodulePanel) submoduleKey = key;
   }
 
   async function setSubmoduleUrl(url: string) {
