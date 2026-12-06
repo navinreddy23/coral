@@ -7378,6 +7378,60 @@ describe('answers that arrive after the last tab closed and the same repository 
   });
 });
 
+describe('a branch dropped onto another, HEAD moved while the question is up', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  const transfer = { setData: () => undefined, getData: () => '', dropEffect: 'move', effectAllowed: 'all' };
+  const pill = (container: HTMLElement, short: string) =>
+    waitFor(() => {
+      const found = [...container.querySelectorAll('button.pill')].find((b) => b.getAttribute('title')?.startsWith(`${short}\n`));
+      if (!found) throw new Error(`no ${short} pill`);
+      return found as HTMLElement;
+    });
+
+  for (const answer of ['Merge', 'Rebase']) {
+    it(`${answer} names the branch dropped on, which the app refuses while another is checked out`, async () => {
+      let head = 'b';
+      const { container } = await shell({
+        open_repo: () => ({ path: REPO, gitDir: `${REPO}/.git`, gitVersion: '2.43.0', head: { kind: 'branch', name: head }, state: 'clean', commitGraph: true }),
+        repo_refs: [
+          bref('refs/heads/a', 'a', { kind: 'local_branch' }, 0),
+          bref('refs/heads/b', 'b', { kind: 'local_branch' }, 1),
+          bref('refs/heads/main', 'main', { kind: 'local_branch' }, 2),
+        ],
+        repo_action: (args: { action: { kind: string } }) => ({ what: args.action.kind, conflicted: false, stopped: false, message: '' }),
+      });
+      await fireEvent.dragStart(await pill(container, 'a'), { dataTransfer: transfer });
+      const target = await pill(container, 'b');
+      await fireEvent.dragOver(target, { dataTransfer: transfer });
+      await fireEvent.drop(target, { dataTransfer: transfer });
+      const dialog = await waitFor(() => {
+        const d = [...container.querySelectorAll('[role="dialog"]')].find((x) => x.textContent?.includes('Bring a into b?'));
+        if (!d) throw new Error('no question');
+        return d as HTMLElement;
+      });
+      // main checked out in the terminal while the question is up; the window reads it.
+      head = 'main';
+      listeners.get('repo://changed')?.({ payload: { refs: true, index: false, worktree: false, ops: false, graph: false } });
+      await waitFor(() => expect(invoke.mock.calls.filter(([cmd]) => cmd === 'open_repo').length).toBeGreaterThan(1));
+      await waitFor(() => {
+        const marked = [...container.querySelectorAll('button.pill.head')].map((b) => b.getAttribute('title')?.split('\n')[0]);
+        if (!marked.includes('main')) throw new Error(`head not read yet: ${marked.join()}`);
+      });
+      await new Promise((r) => setTimeout(r, 50));
+      const button = [...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === answer) as HTMLButtonElement;
+      await fireEvent.click(button);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(sentActions()).toEqual([
+        answer === 'Merge' ? { kind: 'merge', rev: 'a', mode: 'auto', into: 'b' } : { kind: 'rebase', onto: 'a', into: 'b' },
+      ]);
+    });
+  }
+});
+
 describe('a refusal and a pull that answer after a profile switch onto the same repository', () => {
   beforeEach(() => {
     invoke.mockReset();

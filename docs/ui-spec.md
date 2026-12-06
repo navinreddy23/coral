@@ -293,7 +293,8 @@ same three numbers reach the stylesheet and the canvas metrics, which cannot rea
   -deleted` and a diff-stat sparkline. Selecting it opens the staging panel.
 - Drag and drop: local pill onto local pill opens merge / rebase / create PR; local onto its
   own tracking branch pushes that branch to that remote; remote onto local pulls. Drop targets
-  highlight.
+  highlight. The merge, rebase or pull goes into the branch dropped on and no other: one
+  checked out in a terminal while the question was open is refused, not merged into.
 - Right-click a commit: checkout, create branch here, create tag here, cherry-pick, revert,
   reset current branch to here (soft/mixed/hard), rebase current onto, merge into current,
   compare with working tree, copy SHA, copy its link or open it on the host, view details,

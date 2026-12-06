@@ -436,8 +436,8 @@ export type Action =
   /** Several branches as one undoable step: `merged` with `-d`, `unmerged` with `-D`. */
   | { kind: 'branchDeleteMany'; merged: string[]; unmerged: string[] }
   | { kind: 'branchRename'; from: string; to: string }
-  | { kind: 'merge'; rev: string; mode: 'auto' | 'noFf' | 'ffOnly' | 'squash' }
-  | { kind: 'rebase'; onto: string; from?: string | null }
+  | { kind: 'merge'; rev: string; mode: 'auto' | 'noFf' | 'ffOnly' | 'squash'; into?: string }
+  | { kind: 'rebase'; onto: string; from?: string | null; into?: string }
   | { kind: 'cherryPick'; revs: string[]; commit: boolean; mainline?: number }
   | { kind: 'revert'; revs: string[]; mainline?: number }
   | {

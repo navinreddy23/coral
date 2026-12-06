@@ -88,12 +88,18 @@ pub enum Action {
         /// means and what makes it different from a merge.
         #[serde(default)]
         mode: MergeMode,
+        /// The branch the merge is for, refused with another checked out when it runs.
+        #[serde(default)]
+        into: Option<String>,
     },
     Rebase {
         onto: String,
         /// Only the commits after this one are replayed: `git rebase --onto <onto> <from>`.
         #[serde(default)]
         from: Option<String>,
+        /// The branch the rebase is for, refused with another checked out when it runs.
+        #[serde(default)]
+        into: Option<String>,
     },
     CherryPick {
         revs: Vec<String>,
@@ -445,14 +451,17 @@ impl Action {
                 format!("delete {} branches", merged.len() + unmerged.len())
             }
             Self::BranchRename { from, to } => format!("rename {from} to {to}"),
-            Self::Merge { rev, mode } => match mode {
+            Self::Merge { rev, mode, .. } => match mode {
                 MergeMode::FfOnly => format!("fast-forward to {}", named(rev)),
                 _ => format!("merge {}", named(rev)),
             },
-            Self::Rebase { onto, from: None } => format!("rebase onto {}", named(onto)),
+            Self::Rebase {
+                onto, from: None, ..
+            } => format!("rebase onto {}", named(onto)),
             Self::Rebase {
                 onto,
                 from: Some(from),
+                ..
             } => format!(
                 "move the commits after {} onto {}",
                 named(from),
@@ -884,6 +893,7 @@ async fn checked_out(
     loc: &RepoLocation,
     runner: &GitRunner,
     branch: &str,
+    label: &'static str,
 ) -> Result<(), coral_core::CoralError> {
     let detail = match loc.head(runner).await? {
         Head::Branch { name } if name == branch => return Ok(()),
@@ -892,16 +902,13 @@ async fn checked_out(
             format!("{branch} has no commit now; it was deleted while checked out")
         }
         Head::Branch { name } | Head::Unborn { name } => {
-            format!("{name} is checked out now, not {branch}; check {branch} out to pull into it")
+            format!("{name} is checked out now, not {branch}; check {branch} out first")
         }
-        Head::Detached { .. } => format!(
-            "a detached HEAD is checked out now, not {branch}; check {branch} out to pull into it"
-        ),
+        Head::Detached { .. } => {
+            format!("a detached HEAD is checked out now, not {branch}; check {branch} out first")
+        }
     };
-    Err(coral_core::CoralError::Refused {
-        label: "pull",
-        detail,
-    })
+    Err(coral_core::CoralError::Refused { label, detail })
 }
 
 /// The actions that reach the network.
@@ -931,7 +938,7 @@ async fn run_remote(
             into,
         } => {
             if let Some(branch) = into {
-                checked_out(loc, runner, &branch).await?;
+                checked_out(loc, runner, &branch, "pull").await?;
             }
             let out = loc
                 .pull(runner, remote.as_deref(), mode.into(), autostash, |p| {
@@ -1004,11 +1011,17 @@ async fn run_refs(
             }
         }
         Action::BranchRename { from, to } => loc.branch_rename(runner, &from, &to).await?,
-        Action::Merge { rev, mode } => {
+        Action::Merge { rev, mode, into } => {
+            if let Some(branch) = into {
+                checked_out(loc, runner, &branch, "merge").await?;
+            }
             let out = loc.merge(runner, &rev, mode, None).await?;
             return Ok(Done::from(&out));
         }
-        Action::Rebase { onto, from } => {
+        Action::Rebase { onto, from, into } => {
+            if let Some(branch) = into {
+                checked_out(loc, runner, &branch, "rebase").await?;
+            }
             // No --update-refs: it also moved a branch on the same commit, which is usually the
             // copy kept to compare against. Stacks move here when `rebase.updateRefs` asks.
             let out = match from {

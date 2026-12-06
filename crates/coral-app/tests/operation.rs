@@ -140,6 +140,7 @@ async fn a_merge_that_stopped_is_not_logged_as_finished() {
         app::actions::Action::Merge {
             rev: "side".to_owned(),
             mode: coral_core::ops::MergeMode::NoFf,
+            into: None,
         },
     )
     .await

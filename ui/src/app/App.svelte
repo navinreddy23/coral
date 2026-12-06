@@ -5237,8 +5237,10 @@
     // Only onto the branch the checkout confirmed: merged into whatever HEAD was left on when
     // it failed is the very thing checking it out first is for.
     if (target !== head && !(await act({ kind: 'checkout', rev: target }, at))) return;
-    if (choice === 'rebase') await act({ kind: 'rebase', onto: source }, at);
-    else await act({ kind: 'merge', rev: source, mode: 'auto' }, at);
+    // Named: one checked out in the terminal meanwhile is refused by the app, where it took the
+    // merge or rebase the question asked of `target`.
+    if (choice === 'rebase') await act({ kind: 'rebase', onto: source, into: target }, at);
+    else await act({ kind: 'merge', rev: source, mode: 'auto', into: target }, at);
   }
 
   /** The toolbar's seven buttons, each the commonest form of its action. */

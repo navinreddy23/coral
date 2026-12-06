@@ -40,6 +40,7 @@ async fn rebase(repo: &TestRepo, onto: &str, from: Option<String>) -> app::actio
         app::actions::Action::Rebase {
             onto: onto.to_owned(),
             from,
+            into: None,
         },
     )
     .await
