@@ -821,8 +821,9 @@ async fn dispatch(command: Command, repo: &std::path::Path) -> output::Rendered 
                 parent: typed_path::on_disk(repo, into.as_deref().unwrap_or(Path::new("."))),
                 // Named after the source as typed, as git names it: after the folder `.` is, it
                 // was cloned inside itself where git refuses.
+                // Only an empty one is none: git makes a folder named by spaces as asked.
                 name: name
-                    .filter(|n| !n.trim().is_empty())
+                    .filter(|n| !n.is_empty())
                     .or_else(|| Some(typed_path::clone_name(repo, &url))),
                 ssh_key: ssh_key
                     .filter(|k| !k.trim().is_empty())

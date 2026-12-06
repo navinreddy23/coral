@@ -254,3 +254,27 @@ async fn init_or_clone_from_a_git_folder_lands_beside_it() {
     assert!(project.path().join("lib/b.txt").exists());
     assert!(!dot_git.join("fresh").exists() && !dot_git.join("lib").exists());
 }
+
+/// git makes a folder named by spaces when asked to, a no-break space among them: dropped as no
+/// name, the clone went to the folder named after its source.
+#[tokio::test]
+async fn clone_named_by_spaces_lands_in_the_folder_named() {
+    let source = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let dir = tempfile::tempdir().unwrap();
+    for name in [" ", "\u{a0}"] {
+        let out = coral_cli::run(argv(&[
+            "--json",
+            "--repo",
+            dir.path().to_str().unwrap(),
+            "clone",
+            source.path().to_str().unwrap(),
+            "--name",
+            name,
+            "--quiet",
+        ]))
+        .await;
+
+        assert_eq!(out.json["ok"], true, "{name:?}: {}", out.json);
+        assert!(dir.path().join(name).join("a.txt").exists(), "{name:?}");
+    }
+}

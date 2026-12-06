@@ -1342,7 +1342,9 @@ rule (dir.c, `git_url_basename`): `x/.git` is `x`, where it was named nothing an
 the folder it was typed in, a run of spaces or control characters is one space, and a bundle
 file loses `.bundle` rather than `.git`; a source it names nothing by, `.git` alone or a name
 ending in `:`, is refused as git refuses it. Only git's own spaces come off the end, ASCII
-without `\v` or `\f` (ctype.c): a no-break space after `.git` is part of the name to git. The
+without `\v` or `\f` (ctype.c): a no-break space after `.git` is part of the name to git, and a
+name of no-break spaces alone, or one given with `--name` as spaces, names a folder as git makes
+it, where it was refused or dropped for the source's. The
 folder cloned into, and one made by `init`, is read whole from the folder `--repo` names, a
 `.git` there being the repository holding it: git runs the clone in that folder, and handed it
 relative, cloned a second time further down, and a repository made from `--repo x/.git` went
