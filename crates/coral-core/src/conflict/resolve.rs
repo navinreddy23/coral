@@ -502,19 +502,4 @@ impl RepoLocation {
         std::fs::write(full, content)?;
         Ok(())
     }
-
-    /// Stages a file the user has already edited, without changing its content.
-    ///
-    /// # Errors
-    /// Propagates git failures.
-    pub async fn mark_resolved(&self, runner: &GitRunner, path: &str) -> Result<(), CoralError> {
-        runner
-            .output(
-                GitCommand::write("add", self.display_path())
-                    .arg("add")
-                    .literal_paths([path]),
-            )
-            .await
-            .map(|_| ())
-    }
 }

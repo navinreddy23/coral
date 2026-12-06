@@ -314,6 +314,70 @@ fn a_conflict_resolved_in_a_subfolder_is_that_folder_s() {
     assert_eq!(read(&repo, "README.md"), "top\n");
 }
 
+/// `--how edited` stages a file as it stands: given a path with no conflict, a mistyped one, it
+/// staged that file's working copy over the version staged before, which was nowhere else.
+#[test]
+fn a_path_with_no_conflict_is_not_marked_resolved() {
+    let repo = TestRepo::new()
+        .write("c.txt", "base\n")
+        .write("notes.txt", "base\n")
+        .commit("base");
+    repo.git(["checkout", "--quiet", "-b", "side"]);
+    let repo = repo.write("c.txt", "side\n").commit("side");
+    repo.git(["checkout", "--quiet", "main"]);
+    let repo = repo.write("c.txt", "main\n").commit("main");
+    let merged = repo.command(["merge", "--quiet", "side"]).output().unwrap();
+    assert!(!merged.status.success(), "the merge stops on the conflict");
+    let repo = repo.write("notes.txt", "staged\n");
+    repo.git(["add", "notes.txt"]);
+    let repo = repo.write("notes.txt", "worktree\n");
+
+    let marked = coral_in(
+        repo.path(),
+        &["conflict-resolve", "notes.txt", "--how", "edited"],
+    );
+
+    assert!(!marked.status.success(), "{marked:?}");
+    assert_eq!(repo.git(["show", ":notes.txt"]), "staged");
+}
+
+/// A conflicted submodule named `sub/`, as a shell completes it, is that submodule: it was refused
+/// as having no conflict.
+#[test]
+fn a_conflicted_submodule_named_with_a_trailing_slash_is_that_submodule() {
+    let file = ["-c", "protocol.file.allow=always"];
+    let src = TestRepo::new().write("s", "1\n").commit("s1");
+    let first = src.git(["rev-parse", "HEAD"]).trim().to_owned();
+    let src = src.write("s", "2\n").commit("s2");
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("base");
+    let add = [
+        "submodule",
+        "add",
+        "--quiet",
+        src.path().to_str().unwrap(),
+        "sub",
+    ];
+    repo.git([&file[..], &add[..]].concat());
+    repo.git(["-C", "sub", "checkout", "--quiet", &first]);
+    repo.git(["commit", "--quiet", "-am", "add sub"]);
+    repo.git(["checkout", "--quiet", "-b", "side"]);
+    repo.git(["rm", "--quiet", "sub"]);
+    repo.git(["commit", "--quiet", "-m", "side drops sub"]);
+    repo.git(["checkout", "--quiet", "main"]);
+    repo.git([&file[..], &["submodule", "update", "--quiet", "--init"]].concat());
+    repo.git(["-C", "sub", "checkout", "--quiet", "main"]);
+    repo.git(["commit", "--quiet", "-am", "main moves sub"]);
+    let merged = repo.command(["merge", "side"]).output().unwrap();
+    assert!(!merged.status.success(), "the merge stops on sub");
+
+    succeeded(&coral_in(
+        repo.path(),
+        &["conflict-resolve", "sub/", "--how", "delete"],
+    ));
+
+    assert_eq!(repo.git(["ls-files", "--", "sub"]), "");
+}
+
 /// git refuses an empty path; read as `.`, or as a pathspec of nothing, it matched every file and
 /// a shell variable left unset threw every edit away.
 #[test]

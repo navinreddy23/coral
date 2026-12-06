@@ -1295,7 +1295,9 @@ typed, so `.` is refused as git refuses it rather than cloned inside itself. A s
 relative to the remote, `../lib`, is refused outside the top, as git refuses it, and a
 submodule named with a trailing `/`, as a shell completes it, is that submodule. A conflict is
 resolved only on a path with one: by delete, a mistyped name took a file nobody asked about
-with its edits. Kept may name a folder, as `git add` does. `take` with several paths writes
-none when one is not there, as git does: one at a time, the first was written over its edit.
+with its edits, and marked as edited, its working copy was staged over what was staged. Kept
+may name a folder, as `git add` does, and a conflicted submodule named with a trailing `/` is
+that submodule. `take` with several paths writes none when one is not there, as git does: one
+at a time, the first was written over its edit.
 `submodule-add` with no path, run in a subfolder, is refused rather than guessed at: git adds
 it under that folder by a name it takes from the URL.
