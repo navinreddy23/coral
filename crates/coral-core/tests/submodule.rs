@@ -694,6 +694,57 @@ fn a_choice_made_in_the_submodules_own_settings_stays_when_nothing_is_handed() {
     }
 }
 
+/// A key handed down, then a file the clone includes after it setting a command of the user's
+/// own, and the superproject drops the key: compared through the include, the key looked like
+/// the user's choice and stayed in the clone's own file, its note gone, to sign in again once the
+/// include went.
+#[test]
+fn a_key_handed_down_behind_an_include_is_cleared_when_the_superproject_drops_it() {
+    let (repo, _inner) = with_submodule();
+    let at = "external/dev-scripts";
+    let own = "ssh -o ServerAliveInterval=30";
+    repo.git(["config", "core.sshCommand", &command_for("/keys/work")]);
+    let update = || {
+        run(async {
+            let (runner, loc) = located(&repo).await;
+            loc.submodule_init(&runner, &[at.to_owned()], false, false)
+                .await
+                .unwrap();
+        });
+    };
+    update();
+    let include = repo.path().join("own.inc");
+    std::fs::write(&include, format!("[core]\n\tsshCommand = {own}\n")).unwrap();
+    repo.git([
+        "-C",
+        at,
+        "config",
+        "include.path",
+        include.to_str().unwrap(),
+    ]);
+    repo.git(["config", "--unset", "core.sshCommand"]);
+
+    update();
+
+    let in_own_file = repo
+        .command([
+            "-C",
+            at,
+            "config",
+            "--local",
+            "--no-includes",
+            "--get",
+            "core.sshCommand",
+        ])
+        .output()
+        .expect("spawn git");
+    assert!(!in_own_file.status.success(), "{in_own_file:?}");
+    assert_eq!(
+        repo.git(["-C", at, "config", "--get", "core.sshCommand"]),
+        own
+    );
+}
+
 /// A key handed down and then dropped in the superproject still goes from the submodule.
 #[test]
 fn a_key_handed_down_is_cleared_when_the_superproject_drops_it() {

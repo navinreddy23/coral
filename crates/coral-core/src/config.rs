@@ -487,6 +487,21 @@ impl RepoLocation {
         get_in(runner, self.display_path(), scope, key).await
     }
 
+    /// `key` as the level's own file sets it, not a file it includes.
+    pub(crate) async fn config_get_own(
+        &self,
+        runner: &GitRunner,
+        scope: Scope<'_>,
+        key: &str,
+    ) -> Result<Option<String>, CoralError> {
+        let cmd = reader(self.display_path(), scope, false).args(["--get", key]);
+        match runner.output(cmd).await {
+            Ok(out) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())),
+            Err(CoralError::GitExit { code: 1 | 128, .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Whether the level's own files set `key` under that name, not only a file one includes:
     /// for a repository, the working tree's own `config.worktree` too.
     pub(crate) async fn config_sets(

@@ -797,16 +797,18 @@ get checked. `just ssh-test` stands a server up and asserts all three: that the 
 command does not reach the submodule, that the wrong key reports a missing repository, and that
 the key in the environment arrives.
 
-The key is then written into each submodule's own clone. A fetch from inside one — which is
-what the window does once a submodule is open in a tab — is a git that reads only that
-configuration, so without it the key would reach the first clone and nothing after. It is
-cleared there as well as written, because a submodule left holding a key the superproject has
-moved off authenticates as the wrong account, which is the whole failure again. Cleared is what
-was handed there and nothing else: a command written by hand in the submodule's own clone, and
-a key or the agent chosen in its own settings, which write Coral's own shapes, were unset on
-every update while the superproject handed nothing. So each clone notes what it was handed, in
-`coral.handedSshCommand`, and only a command equal to that note goes. A clone handed one before
-the note existed keeps it until the superproject hands something again.
+The key is then written into each submodule's own clone. A fetch from inside one — which is what
+the window does once a submodule is open in a tab — is a git that reads only that configuration,
+so without it the key would reach the first clone and nothing after. It is cleared there as well
+as written, because a submodule left holding a key the superproject has moved off authenticates
+as the wrong account, which is the whole failure again. Cleared is what was handed there and
+nothing else: a command written by hand in the submodule's own clone, and a key or the agent
+chosen in its own settings, which write Coral's own shapes, were unset on every update while the
+superproject handed nothing. So each clone notes what it was handed, in
+`coral.handedSshCommand`, and only a command equal to that note goes, read from the clone's own
+file: read through a file it includes after it, a handed key passed for the user's choice and
+stayed behind the include, its note gone, to sign in again once the include went. A clone handed
+one before the note existed keeps it until the superproject hands something again.
 
 A repository that chose the agent over a key every other one is pinned to hands its submodules
 that choice too: a local `core.sshCommand` of plain `ssh`, which names no key. Handed nothing,

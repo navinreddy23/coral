@@ -867,7 +867,9 @@ impl RepoLocation {
     // Nothing handed clears only what was handed, noted beside it: a command written in the
     // submodule's own clone went on every update, though nobody had chosen anything, and so did
     // a key or the agent chosen in the submodule's own settings, which write Coral's shapes. A
-    // clone handed one before the note was kept keeps it until something is handed again.
+    // clone handed one before the note was kept keeps it until something is handed again. What
+    // was handed is in the clone's own file, and read through a file included after it, it
+    // passed for the user's choice and stayed there behind the include, its note gone.
     async fn put_handed_command(
         &self,
         runner: &GitRunner,
@@ -876,7 +878,7 @@ impl RepoLocation {
         const HANDED: &str = "coral.handedSshCommand";
         let keep = if command.is_none() {
             let now = self
-                .config_get(runner, Scope::Repository, "core.sshCommand")
+                .config_get_own(runner, Scope::Repository, "core.sshCommand")
                 .await?;
             let handed = self.config_get(runner, Scope::Repository, HANDED).await?;
             handed.is_none() || now != handed
