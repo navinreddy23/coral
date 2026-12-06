@@ -2176,3 +2176,225 @@ describe('a request opened in one repository answering while another has its own
     expect({ formUp: still !== null, typed: still?.value ?? null }).toEqual({ formUp: true, typed: 'Typed in OTHER, half done' });
   });
 });
+
+const pick = (container: HTMLElement, i: number) => [...container.querySelectorAll('nav.bar .tab .pick')][i] as HTMLElement;
+
+async function typeAndCommit(container: HTMLElement, text: string) {
+  await waitFor(() => {
+    if (!container.querySelector('button.row.wip')) throw new Error('no working copy row yet');
+  });
+  await fireEvent.click(container.querySelector('button.row.wip') as HTMLButtonElement);
+  const summary = await waitFor(() => {
+    const s = container.querySelector<HTMLInputElement>('input.summary');
+    if (!s) throw new Error('no staging panel yet');
+    return s;
+  });
+  summary.value = text;
+  await fireEvent.input(summary);
+  await waitFor(() => {
+    const b = container.querySelector<HTMLButtonElement>('button.commit');
+    if (!b || b.disabled) throw new Error('commit not ready');
+  });
+  await fireEvent.click(container.querySelector('button.commit') as HTMLButtonElement);
+}
+
+describe('a commit refused for want of a name, another tab chosen while the name is saved', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  for (const away of [true, false]) {
+    it(away ? 'acts in neither once another tab is chosen during the save' : 'retries in the same repository left in front', async () => {
+      let releaseSave: () => void = () => undefined;
+      const saving = new Promise<void>((r) => { releaseSave = r; });
+      const commits: string[] = [];
+      const applied: string[] = [];
+      const staged = (p: string) => ({ entries: [{ path: `${p.slice(1)}.txt`, staged: 'modified', worktree: null, conflict: null }], conflicted: [] });
+      const { view } = tabsOf([{ id: 1, path: REPO }, { id: 2, path: OTHER }], 1, (p) => p, {
+        profile_list: registryOf('work'),
+        profile_set_settings: async () => {
+          await saving;
+          return registryOf('work');
+        },
+        profile_apply_here: (a: { path: string }) => {
+          applied.push(a.path);
+          return null;
+        },
+        repo_status: (a: { path: string }) => staged(a.path),
+        commit_template: null,
+        commit_staged: (a: { path: string; message: string }) => {
+          commits.push(`${a.path}: ${a.message}`);
+          if (commits.length === 1) throw WHO;
+          return { entries: [], conflicted: [] };
+        },
+      });
+      const { container } = view;
+      await rowsUp(container);
+      await typeAndCommit(container, 'Message written for REPO');
+      await waitFor(() => expect(commits.length).toBe(1));
+      expect(await answerIdentityNoWait()).toBe(true);
+      if (away) {
+        await fireEvent.click(pick(container, 1));
+        await waitFor(() => {
+          if (opensOf(OTHER) < 1) throw new Error('other not open');
+        });
+        await rowsUp(container);
+        await waitFor(() => {
+          if (!invoke.mock.calls.some(([c, a]) => c === 'repo_status' && (a as { path: string }).path === OTHER)) throw new Error('no status of OTHER');
+        });
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      releaseSave();
+      await new Promise((r) => setTimeout(r, 300));
+      expect({ applied, commits }).toEqual(
+        away
+          ? { applied: [], commits: [`${REPO}: Message written for REPO`] }
+          : { applied: [REPO], commits: [`${REPO}: Message written for REPO`, `${REPO}: Message written for REPO`] },
+      );
+    });
+  }
+});
+
+/** As `answerIdentity`, without waiting after the second OK. */
+async function answerIdentityNoWait(): Promise<boolean> {
+  const asked = await waitFor(() => {
+    const d = [...document.querySelectorAll('[role="dialog"]')].find((x) => x.textContent?.includes('Git does not know who you are'));
+    if (!d) throw new Error('not asked');
+    return d as HTMLElement;
+  }).catch(() => null);
+  if (!asked) return false;
+  await fireEvent.input(asked.querySelector('input') as HTMLInputElement, { target: { value: 'Ada' } });
+  await fireEvent.click([...asked.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'OK') as HTMLElement);
+  const second = await waitFor(() => {
+    const d = [...document.querySelectorAll('[role="dialog"]')].find((x) => x.textContent?.includes('And an address'));
+    if (!d) throw new Error('no address question');
+    return d as HTMLElement;
+  });
+  await fireEvent.input(second.querySelector('input') as HTMLInputElement, { target: { value: 'ada@example.invalid' } });
+  await fireEvent.click([...second.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'OK') as HTMLElement);
+  return true;
+}
+
+describe('a merge step refused for want of a name, another tab mid-merge chosen while the name is saved', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  for (const away of [true, false]) {
+    it(away ? 'acts in neither once another tab is chosen during the save' : 'retries in the same repository left in front', async () => {
+      let releaseSave: () => void = () => undefined;
+      const saving = new Promise<void>((r) => { releaseSave = r; });
+      const steps: string[] = [];
+      const applied: string[] = [];
+      const { view } = tabsOf([{ id: 1, path: REPO }, { id: 2, path: OTHER }], 1, (p) => p, {
+        profile_list: registryOf('work'),
+        profile_set_settings: async () => {
+          await saving;
+          return registryOf('work');
+        },
+        profile_apply_here: (a: { path: string }) => {
+          applied.push(a.path);
+          return null;
+        },
+        repo_operation: MERGING,
+        repo_conflicts: [],
+        operation_step: (a: { path: string; step: string }) => {
+          steps.push(`${a.step} ${a.path}`);
+          if (steps.length === 1) throw WHO;
+          return { completed: true, state: 'clean', conflicts: [], message: '' };
+        },
+      });
+      const { container } = view;
+      await rowsUp(container);
+      await clickContinue(container);
+      await waitFor(() => expect(steps.length).toBe(1));
+      expect(await answerIdentityNoWait()).toBe(true);
+      if (away) {
+        await fireEvent.click(pick(container, 1));
+        await waitFor(() => {
+          if (opensOf(OTHER) < 1) throw new Error('other not open');
+        });
+        await rowsUp(container);
+        await waitFor(() => {
+          if (!invoke.mock.calls.some(([c, a]) => c === 'repo_operation' && (a as { path: string }).path === OTHER)) throw new Error('no op of OTHER');
+        });
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      releaseSave();
+      await new Promise((r) => setTimeout(r, 300));
+      expect({ applied, steps }).toEqual(
+        away
+          ? { applied: [], steps: [`continue ${REPO}`] }
+          : { applied: [REPO], steps: [`continue ${REPO}`, `continue ${REPO}`] },
+      );
+    });
+  }
+});
+
+describe('a commit refused for want of a name, the tab left while the name is written into the repository', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  for (const how of ['switch', 'switch+amend', 'close'] as const) {
+    it(`asks nothing more, and commits nowhere else: ${how}`, async () => {
+      let releaseApply: () => void = () => undefined;
+      const applying = new Promise<void>((r) => { releaseApply = r; });
+      const commits: string[] = [];
+      const applied: string[] = [];
+      const staged = (p: string) => (p === OTHER && how === 'switch+amend' ? { entries: [], conflicted: [] } : { entries: [{ path: `${p.slice(1)}.txt`, staged: 'modified', worktree: null, conflict: null }], conflicted: [] });
+      const { view } = tabsOf([{ id: 1, path: REPO }, { id: 2, path: OTHER }], 1, (p) => p, {
+        profile_list: registryOf('work'),
+        profile_set_settings: registryOf('work'),
+        profile_apply_here: async (a: { path: string }) => {
+          applied.push(a.path);
+          await applying;
+          return null;
+        },
+        repo_status: (a: { path: string }) => staged(a.path),
+        commit_template: null,
+        commit_detail: (a: { path: string }) => ({ commit: { oid: frameOids[0], parents: [], summary: `head of ${a.path}`, body: '', author: 'A', email: 'a@example.invalid', time: 1, committer: 'A', committerEmail: 'a@example.invalid', committerTime: 1, refs: [] }, files: [] }),
+        commit_staged: (a: { path: string; message: string; amend: boolean }) => {
+          commits.push(`${a.path}: ${a.amend ? 'amend ' : ''}${a.message}`);
+          if (commits.length === 1) throw WHO;
+          return { entries: [], conflicted: [] };
+        },
+      });
+      const { container } = view;
+      await rowsUp(container);
+      if (how === 'switch+amend') {
+        await waitFor(() => {
+          if (!container.querySelector('button.row.wip')) throw new Error('no wip');
+        });
+        await fireEvent.click(container.querySelector('button.row.wip') as HTMLButtonElement);
+        const box = await waitFor(() => {
+          const b = [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((x) => x.closest('label')?.textContent?.toLowerCase().includes('amend'));
+          if (!b) throw new Error('no amend box');
+          return b;
+        });
+        await fireEvent.click(box);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      await typeAndCommit(container, 'Message written for REPO');
+      await waitFor(() => expect(commits.length).toBe(1));
+      expect(await answerIdentityNoWait()).toBe(true);
+      await waitFor(() => expect(applied.length).toBe(1));
+      if (how === 'close') await closeActive('repo');
+      else await fireEvent.click(pick(container, 1));
+      await waitFor(() => {
+        if (opensOf(OTHER) < 1) throw new Error('other not open');
+      });
+      await rowsUp(container);
+      await waitFor(() => {
+        if (!invoke.mock.calls.some(([c, a]) => c === 'repo_status' && (a as { path: string }).path === OTHER)) throw new Error('no status of OTHER');
+      });
+      await new Promise((r) => setTimeout(r, 100));
+      releaseApply();
+      await new Promise((r) => setTimeout(r, 300));
+      expect({ applied, commits }).toEqual({ applied: [REPO], commits: [`${REPO}: ${how === 'switch+amend' ? 'amend ' : ''}Message written for REPO`] });
+    });
+  }
+});

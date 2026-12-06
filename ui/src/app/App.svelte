@@ -1365,12 +1365,17 @@
   }
 
   /**
-   * Asks for a name and an address and keeps them, answering whether it did.
+   * Asks for a name and an address and keeps them, answering whether it did with the
+   * repository it was asked for still in front, where what it stopped is worth trying again.
    *
    * Apart from the commit it is retrying, because continuing a merge or a rebase records
    * commits too and stopped on the same refusal with git's raw text and no way to answer it.
    */
   async function sayWhoYouAre(): Promise<boolean> {
+    // Read while asking: answered once another tab was chosen, the name went into that
+    // repository, and the commit was retried there with this one's message.
+    const at = info?.path;
+    const visit = visitOf(at);
     const was = profiles.current.settings;
     const name = await askText(
       'Git does not know who you are',
@@ -1396,9 +1401,10 @@
       toasts.push('error', 'Could not save that', profiles.error);
       return false;
     }
+    if (at === undefined || !inFront(at, visit)) return false;
     // Into this repository's own config as well, so the commit about to be retried carries it.
-    if (info) await profiles.applyHere(info.path);
-    return true;
+    await profiles.applyHere(at);
+    return inFront(at, visit);
   }
 
   /** Shows the working copy and puts the caret in the summary field. */

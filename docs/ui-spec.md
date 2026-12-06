@@ -493,7 +493,9 @@ test's host question, and a merge step's refusal, are not asked in another tab, 
 repository put away and opened again. A commit refused once another tab is in front says so in
 a toast and keeps its message. Stage all and commit, with another tab brought to the front while
 it staged, stops there, staged, and says so in the tab it was asked in, and a fixup refused by
-its hook says so there too. A request opened in one repository closes only its own form. A
+its hook says so there too. A request opened in one repository closes only its own form. Asked
+who the user is after a refused commit or merge step, the answer is written into, and the step
+tried again in, only the repository it was asked for, while it is still in front. A
 repository opened through a link, or by its `.git`, is put away by the same rule as by its own
 path. The palette
 offers only what acts on the window there, and Recover is not among it. That page has no
