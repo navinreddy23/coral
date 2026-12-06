@@ -5190,7 +5190,9 @@
     // From the remote dragged, which the branch need not follow.
     if (sameBranch && from !== null && onto === null) {
       if (target !== head && !(await act({ kind: 'checkout', rev: target }, at))) return;
-      await act({ kind: 'pull', remote: from.remote, mode: 'ffOnly' }, at);
+      // Named: a checkout in the terminal the window has not read yet left `head` stale, and
+      // the pull fast-forwarded whatever was checked out instead.
+      await act({ kind: 'pull', remote: from.remote, mode: 'ffOnly', into: target }, at);
       return;
     }
 

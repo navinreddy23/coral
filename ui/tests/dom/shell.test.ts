@@ -3117,7 +3117,11 @@ describe('the shell', () => {
       );
       await drag(container, 'origin/feature', 'feature');
 
-      await waitFor(() => expect(sent().at(-1)).toEqual({ kind: 'pull', remote: 'origin', mode: 'ffOnly' }));
+      // Named, so a branch checked out in the terminal before the window saw it is not the
+      // one pulled into: the app refuses a pull whose branch is not checked out.
+      await waitFor(() =>
+        expect(sent().at(-1)).toEqual({ kind: 'pull', remote: 'origin', mode: 'ffOnly', into: 'feature' }),
+      );
     });
 
     it('pushes nothing when a branch is dropped onto a remote branch of its last part', async () => {
