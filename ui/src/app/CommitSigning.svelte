@@ -3,7 +3,7 @@
   import Icon from './Icon.svelte';
   import { openInBrowser, pickProgram } from '../ipc/commands';
   import type { SigningConfig, SigningFormat } from '../ipc/types';
-  import { defaultProgram, type SigningState } from '../state/signing.svelte';
+  import { defaultProgram, repoForm, type SigningState } from '../state/signing.svelte';
 
   const { signing }: { signing: SigningState } = $props();
 
@@ -32,16 +32,7 @@
     const scopes = signing.scopes;
     const level = signing.level;
     if (!scopes) return;
-    filled =
-      level === 'app'
-        ? { ...scopes.global }
-        : {
-            format: scopes.local.format ?? scopes.effective.format,
-            program: scopes.local.program ?? scopes.effective.program,
-            key: scopes.local.key ?? scopes.effective.key,
-            signCommits: scopes.local.signCommits ?? scopes.effective.signCommits,
-            signTags: scopes.local.signTags ?? scopes.effective.signTags,
-          };
+    filled = level === 'app' ? { ...scopes.global } : repoForm(scopes);
     draft = { ...filled };
   });
 
@@ -70,9 +61,9 @@
    * made a key with it, and was left to the old format on Save. One typed is the one asked for.
    */
   function switchFormat(format: SigningFormat) {
-    if (!draft) return;
-    if (draft.program === signing.programFor(draft.format)) {
-      draft.program = signing.programFor(format);
+    if (!draft || !filled) return;
+    if (draft.program === signing.programShown(draft.format, filled)) {
+      draft.program = signing.programShown(format, filled);
     }
     draft.format = format;
     void signing.refreshKeys(draft);

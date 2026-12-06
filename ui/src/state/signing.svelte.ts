@@ -36,6 +36,23 @@ export function repoOverrides(
   };
 }
 
+/**
+ * What a repository's form is filled with: what the repository sets itself, and what applies
+ * there for the rest. The program is the one for the format shown: where something read after
+ * the repository's own file sets another format, the one in force was that format's.
+ */
+export function repoForm(scopes: SigningScopes): SigningConfig {
+  const { local, effective } = scopes;
+  const format = local.format ?? effective.format;
+  return {
+    format,
+    program: local.program ?? scopes.effectivePrograms[format],
+    key: local.key ?? effective.key,
+    signCommits: local.signCommits ?? effective.signCommits,
+    signTags: local.signTags ?? effective.signTags,
+  };
+}
+
 /** A repository's override as the form's field reads: empty is none. */
 function named(value: string): string | null {
   return value === '' ? null : value;
@@ -132,6 +149,16 @@ export class SigningState {
     const programs =
       this.level === 'app' ? this.scopes?.globalPrograms : this.scopes?.effectivePrograms;
     return programs?.[format] ?? '';
+  }
+
+  /**
+   * The program the form filled as `filled` shows for `format`: what it was filled with for that
+   * format, and that format's own for another. Compared with the one in force, the repository's
+   * own program, shown where something read after its file sets another, was taken for one
+   * typed, and a switch alone saved it as the next format's.
+   */
+  programShown(format: SigningFormat, filled: SigningConfig): string {
+    return format === filled.format ? filled.program : this.programFor(format);
   }
 
   /** Which form is up, so an answer meant for one lands in no other. */

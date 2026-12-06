@@ -1028,6 +1028,87 @@ describe('the program of the format the form is switched to', () => {
     expect(sent).toEqual([{ ...local, program: '/opt/included/gpg' }]);
   });
 
+  describe('where the repository’s own program is not the one git runs', () => {
+    // .git/config names gpg-own, and config.worktree, read after it, gpg-wt: the form shows the
+    // repository's own, and the program shown for OpenPGP is the one git runs.
+    const local = { format: null, program: 'gpg-own', key: null, signCommits: null, signTags: null };
+    const read: SigningScopes = {
+      ...scopes({
+        local,
+        effective: { format: 'openpgp', program: 'gpg-wt', key: '', signCommits: false, signTags: false },
+      }),
+      effectivePrograms: { openpgp: 'gpg-wt', x509: '', ssh: '' },
+    };
+    const saved = async (steps: (container: HTMLElement) => Promise<void>) => {
+      const sent: unknown[] = [];
+      invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+        if (cmd === 'signing_read') return read;
+        if (cmd === 'signing_set_repo') {
+          sent.push({ overrides: args['overrides'], read: args['read'] });
+          return read;
+        }
+        if (cmd === 'signing_keys') return [];
+        throw new Error(`unstubbed ${cmd}`);
+      });
+      const signing = new SigningState();
+      await signing.load('/work/repo');
+      const { container } = render(CommitSigning, { props: { signing } });
+      await settle();
+      await steps(container);
+      await fireEvent.click(button(container, 'Save'));
+      await settle();
+      return sent;
+    };
+
+    it('takes a switch alone for no change of program', async () => {
+      // Taken for a program typed, the repository's own OpenPGP program was saved as its SSH
+      // one, and every signed commit failed.
+      const sent = await saved(async (container) => {
+        await pick(container, 'ssh');
+        await settle();
+        expect(container.querySelector<HTMLInputElement>('#prog')?.value).toBe('');
+      });
+
+      expect(sent).toEqual([{ overrides: { ...local, format: 'ssh' }, read: local }]);
+    });
+
+    it('shows the repository’s own again when switched back, and changes nothing', async () => {
+      const sent = await saved(async (container) => {
+        await pick(container, 'ssh');
+        await settle();
+        await pick(container, 'openpgp');
+        await settle();
+        expect(container.querySelector<HTMLInputElement>('#prog')?.value).toBe('gpg-own');
+      });
+
+      expect(sent).toEqual([{ overrides: local, read: local }]);
+    });
+  });
+
+  it('fills a form whose format is overridden from above with that format’s program', async () => {
+    // .git/config says OpenPGP and config.worktree SSH: the form shows the repository's own
+    // format, and showed the SSH program under it.
+    const read: SigningScopes = {
+      ...scopes({
+        local: { format: 'openpgp', program: null, key: null, signCommits: null, signTags: null },
+        effective: { format: 'ssh', program: '/opt/ssh-keygen', key: '', signCommits: false, signTags: false },
+      }),
+      effectivePrograms: { openpgp: '/opt/gpg', x509: '', ssh: '/opt/ssh-keygen' },
+    };
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'signing_read') return read;
+      if (cmd === 'signing_keys') return [];
+      throw new Error(`unstubbed ${cmd}`);
+    });
+    const signing = new SigningState();
+    await signing.load('/work/repo');
+    const { container } = render(CommitSigning, { props: { signing } });
+    await settle();
+
+    expect(container.querySelector<HTMLSelectElement>('#fmt')?.value).toBe('openpgp');
+    expect(container.querySelector<HTMLInputElement>('#prog')?.value).toBe('/opt/gpg');
+  });
+
   it('lists the saved format’s keys when another is picked while the save answers', async () => {
     // The form went back to the format saved, and kept offering the one picked meanwhile.
     const ssh = { format: 'ssh' as const, program: '', key: '', signCommits: false, signTags: false };

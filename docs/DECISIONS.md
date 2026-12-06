@@ -439,7 +439,10 @@ save of the helper, and a key pinned since went back to the one read. The signin
 the same way: the app level alone reads `commit.gpgsign` from an `includeIf` as unset, and the
 `false` sent back for it, written after the include, turned signing off for every repository
 the include was for. A repository's signing form shows what applies there, its own values and
-otherwise the effective ones, and sends its own value for each field left alone: filled from
+otherwise the effective ones, the program the one for the format shown, and sends its own value
+for each field left alone. A switch of format compares the program with the one the form was
+filled with for its format: compared with the one in force, a program of the repository's own
+that `config.worktree` overrides was taken for one typed, and saved as the next format's. Filled from
 the app level, which cannot see an include for this repository, a save of the tags box wrote
 the app level's key and `commit.gpgsign = false` into a repository the include signed.
 "Follow every repository's settings" is asked for outright and clears every override,
