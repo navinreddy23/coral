@@ -117,18 +117,14 @@ pub async fn operation_step(
     // conflicts and then nothing: whether it was finished, aborted or left open was the one
     // thing the record of the session did not say.
     let logged = crate::activity::started(&path, &label);
-    let outcome = match loc.op(&runner, action).await {
-        Ok(outcome) => outcome,
-        Err(e) => {
-            logged.failed(&e.to_string());
-            return Err(e.into());
-        }
-    };
-    if outcome.completed {
-        logged.finished();
-    } else {
-        logged.stopped();
+    let stepped = loc.op(&runner, action).await;
+    match &stepped {
+        Ok(outcome) if outcome.completed => logged.finished(),
+        Ok(_) => logged.stopped(),
+        Err(e) => logged.failed(&e.to_string()),
     }
+    // Journaled when it failed too: a cherry-pick's continue commits the resolved pick, then
+    // stops on a merge picked with no mainline, and Undo stepped past the commit it made.
     let after = loc.snapshot_refs(&runner).await?;
     // Continuing, skipping or aborting moves no remote's branches; a fetch on the timer that
     // landed meanwhile did, and is not this step's to take back.
@@ -138,7 +134,7 @@ pub async fn operation_step(
         after.without_remote_tracking(),
         coral_core::undo::Restore::Worktree,
     )?;
-    Ok(outcome)
+    Ok(stepped?)
 }
 
 /// What the journal, and so the undo tooltip, should call this step.

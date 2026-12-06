@@ -323,3 +323,45 @@ async fn undo_after_a_stash_keeps_the_stash() {
     let list = repo.git(["stash", "list"]);
     assert_eq!(list.lines().count(), 1, "{list}");
 }
+
+/// A continue can commit and then fail: a cherry-pick's commits the resolved pick, then stops on
+/// a merge picked with no mainline. The branch had moved, and the window journaled nothing, so
+/// Undo stepped past the commit to an older entry and was refused as moved since.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_continue_that_commits_and_then_fails_is_recorded() {
+    let r = TestRepo::new().write("f.txt", "base\n").commit("base");
+    r.git(["checkout", "-q", "-b", "side"]);
+    let r = r.write("f.txt", "side\n").commit("B");
+    r.git(["checkout", "-q", "-b", "m", "main"]);
+    let r = r.write("m.txt", "m\n").commit("m");
+    r.git(["checkout", "-q", "side"]);
+    r.git(["merge", "-q", "--no-ff", "m", "-m", "M"]);
+    r.git(["checkout", "-q", "main"]);
+    let r = r.write("f.txt", "main\n").commit("mainf");
+    r.command(["cherry-pick", "side~1", "side"])
+        .output()
+        .expect("spawn git");
+    let r = r.write("f.txt", "resolved\n");
+    r.git(["add", "f.txt"]);
+    let before = r.git(["rev-parse", "main"]);
+    let path = r.path().display().to_string();
+
+    let stepped = app::conflicts::operation_step(path, "continue".to_owned(), None).await;
+
+    assert!(stepped.is_err(), "it stops on the merge");
+    assert_ne!(
+        r.git(["rev-parse", "main"]),
+        before,
+        "the pick was committed"
+    );
+    let runner = GitRunner::discover().await.unwrap();
+    let loc = RepoLocation::discover(&runner, r.path()).await.unwrap();
+    let journal = Journal::load(&loc);
+    let last = journal.entries.last().expect("an entry for the step");
+    assert_eq!(
+        last.before.refs.get("refs/heads/main"),
+        Some(&before),
+        "{}",
+        last.label
+    );
+}
