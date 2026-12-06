@@ -102,7 +102,7 @@ pub async fn edited(
         std::io::Read::read_to_end(&mut std::io::stdin(), &mut buf)?;
         buf
     } else {
-        std::fs::read(edited)?
+        std::fs::read(crate::typed_path::on_disk(path, edited))?
     };
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;

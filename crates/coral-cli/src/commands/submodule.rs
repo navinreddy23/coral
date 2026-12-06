@@ -77,6 +77,14 @@ pub async fn add(path: &Path, new: &NewSubmodule) -> Result<Added, CoralError> {
     let loc = RepoLocation::discover(&runner, path).await?;
     let at = match new.path.as_deref() {
         Some(typed) => Some(crate::typed_path::file_from_top(&loc, path, typed)?),
+        // git adds it under the folder it was run in, by a name it takes from the URL; added at
+        // the top here, it landed beside the folder instead.
+        None if crate::typed_path::file_from_top(&loc, path, ".")? != "." => {
+            return Err(CoralError::Refused {
+                label: "add the submodule",
+                detail: "name the path to add it at when running in a subfolder".to_owned(),
+            });
+        }
         None => None,
     };
     let submodule = loc

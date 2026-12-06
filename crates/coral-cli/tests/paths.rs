@@ -311,3 +311,194 @@ fn a_conflict_resolved_in_a_subfolder_is_that_folder_s() {
     assert_eq!(read(&repo, "docs/README.md"), "side\n");
     assert_eq!(read(&repo, "README.md"), "top\n");
 }
+
+/// git refuses an empty path; read as `.`, or as a pathspec of nothing, it matched every file and
+/// a shell variable left unset threw every edit away.
+#[test]
+fn an_empty_path_is_refused_and_changes_nothing() {
+    let repo = one_name_in_two_folders();
+
+    for dir in [repo.path().to_path_buf(), repo.path().join("docs")] {
+        let discard = coral_in(&dir, &["discard", ""]);
+        let take = coral_in(&dir, &["take", "HEAD~2", "--path", ""]);
+
+        assert!(
+            !discard.status.success() && !take.status.success(),
+            "{dir:?}"
+        );
+    }
+    assert_eq!(read(&repo, "README.md"), "top edit\n");
+    assert_eq!(read(&repo, "docs/README.md"), "docs edit\n");
+}
+
+/// `pages/[id]`, `pages/d` and `pages/i`, each holding a `page.tsx` that says "needle".
+fn a_folder_named_like_a_pattern() -> TestRepo {
+    TestRepo::new()
+        .write("pages/[id]/page.tsx", "needle\n")
+        .write("pages/d/page.tsx", "needle\n")
+        .write("pages/i/page.tsx", "needle\n")
+        .write("README.md", "needle\n")
+        .commit("pages")
+}
+
+/// git keeps the folder's own name literal in a pathspec: joined in as text, `[id]` matched the
+/// folders `d` and `i` too.
+#[test]
+fn a_search_in_a_folder_matches_that_folder_alone() {
+    let repo = a_folder_named_like_a_pattern();
+    let here = repo.path().join("pages/[id]");
+
+    let named = succeeded(&coral_in(&here, &["grep", "needle", "--", "page.tsx"]));
+    let unnamed = succeeded(&coral_in(&here, &["grep", "needle"]));
+
+    for found in [named, unnamed] {
+        assert!(found.contains("pages/[id]/page.tsx"), "{found}");
+        assert!(
+            !found.contains("pages/d/") && !found.contains("pages/i/"),
+            "{found}"
+        );
+        assert!(!found.contains("README.md"), "{found}");
+    }
+}
+
+/// Magic is git's to read: `:/` is the top from any folder.
+#[test]
+fn a_search_from_the_top_typed_in_a_folder_reaches_the_top() {
+    let repo = a_folder_named_like_a_pattern();
+
+    let found = succeeded(&coral_in(
+        &repo.path().join("pages/d"),
+        &["grep", "needle", "--", ":/README.md"],
+    ));
+
+    assert!(found.contains("README.md"), "{found}");
+    assert!(!found.contains("page.tsx"), "{found}");
+}
+
+/// In cone mode git reads the folder from where it is typed: `api` in `docs` is `docs/api`, and
+/// read from the top, `docs` itself went from the working tree.
+#[test]
+fn a_sparse_folder_named_in_a_subfolder_is_that_folder_s() {
+    let repo = TestRepo::new()
+        .write("api/a", "top api\n")
+        .write("docs/api/a", "docs api\n")
+        .write("docs/b", "docs\n")
+        .commit("folders");
+
+    succeeded(&coral_in(
+        &repo.path().join("docs"),
+        &["sparse", "--set", "api"],
+    ));
+
+    assert_eq!(repo.git(["sparse-checkout", "list"]), "docs/api");
+}
+
+/// git adds it under the folder it is run in; added at the top, it landed beside that folder.
+#[test]
+fn a_submodule_added_from_a_subfolder_without_a_path_is_refused() {
+    let repo = one_name_in_two_folders();
+    let source = TestRepo::new().write("a", "1\n").commit("source");
+
+    let out = coral_in(
+        &repo.path().join("docs"),
+        &["submodule-add", source.path().to_str().unwrap()],
+    );
+
+    // Refused for where it would go: git's own refusal of a local clone into a submodule, with
+    // `protocol.file.allow` unset here, says nothing about the folder.
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.status.success());
+    assert!(said.contains("name the path to add it at"), "{said}");
+    assert!(!repo.path().join(".gitmodules").exists());
+}
+
+/// `--repo .git` typed where there is none is the folder it was typed in, not the top.
+#[test]
+fn the_git_folder_named_where_there_is_none_reads_paths_from_there() {
+    let repo = one_name_in_two_folders();
+
+    succeeded(&coral_in(
+        &repo.path().join("docs"),
+        &["--repo", ".git", "discard", "README.md"],
+    ));
+
+    assert_eq!(read(&repo, "docs/README.md"), "docs two\n");
+    assert_eq!(read(&repo, "README.md"), "top edit\n");
+}
+
+/// The hunk's text is a file like any other typed with `--repo`: read from that folder.
+#[test]
+fn an_edited_hunk_is_read_from_the_folder_named() {
+    let repo = one_name_in_two_folders();
+    std::fs::write(repo.path().join("new.txt"), "from the top\n").unwrap();
+    std::fs::write(repo.path().join("docs/new.txt"), "from docs\n").unwrap();
+
+    succeeded(&coral_in(
+        repo.path(),
+        &[
+            "--repo",
+            "docs",
+            "stage",
+            "--file",
+            "README.md",
+            "--hunk",
+            "0",
+            "--edited",
+            "new.txt",
+        ],
+    ));
+
+    assert_eq!(repo.git(["show", ":docs/README.md"]), "from docs");
+}
+
+/// ssh runs in the clone, so a key named from here was looked for there.
+#[test]
+fn a_key_named_from_a_folder_is_recorded_from_that_folder() {
+    let source = TestRepo::new().write("a", "1\n").commit("source");
+    let dir = tempfile::tempdir().unwrap();
+    let source = format!("{}/.git", source.path().display());
+
+    succeeded(&coral_in(
+        dir.path(),
+        &[
+            "clone",
+            &source,
+            "--name",
+            "keyed",
+            "--ssh-key",
+            "keys/id_work",
+            "--quiet",
+        ],
+    ));
+
+    let written = std::fs::read_to_string(dir.path().join("keyed/.git/config")).unwrap();
+    let key = dir.path().canonicalize().unwrap().join("keys/id_work");
+    assert!(
+        written.contains(&coral_core::ssh::command_for(key.to_str().unwrap())),
+        "{written}"
+    );
+}
+
+/// git follows links to find the top in an absolute path (setup.c, `abspath_part_inside_repo`);
+/// through a link to the repository, the path was refused as outside it.
+#[cfg(unix)]
+#[test]
+fn an_absolute_path_through_a_link_to_the_repository_is_inside_it() {
+    let repo = one_name_in_two_folders();
+    let links = tempfile::tempdir().unwrap();
+    let link = links.path().join("linked");
+    std::os::unix::fs::symlink(repo.path(), &link).unwrap();
+    let typed = link.join("docs/README.md");
+
+    succeeded(&coral_in(
+        &link.join("docs"),
+        &["discard", typed.to_str().unwrap()],
+    ));
+
+    assert_eq!(read(&repo, "docs/README.md"), "docs two\n");
+    assert_eq!(read(&repo, "README.md"), "top edit\n");
+}

@@ -671,6 +671,13 @@ for c in d.get("ssh") or [c for t in d.get("tested", []) for c in t["connections
         got=$(said < "$DIR/tested.json")
         [ "$got" = "$keys" ] || fail "ssh-test --key $who logged '$got'"
     done
+    # A key typed in a subfolder is read from there, as a path is: ssh runs at the top, where
+    # `../../keys/bob` named nothing.
+    mkdir -p "$DIR/logged/sub"
+    (cd "$DIR/logged/sub" && PATH="$DIR/bin:$PATH" "$CORAL" --json ssh-test origin --key ../../keys/bob) \
+        >"$DIR/tested.json" 2>"$DIR/tested.err" || { cat "$DIR/tested.json" "$DIR/tested.err" >&2; fail "ssh-test of a key typed in a subfolder"; }
+    [ "$(said < "$DIR/tested.json")" = "$BOB | $BOB" ] || fail "ssh-test --key ../../keys/bob logged '$(said < "$DIR/tested.json")'"
+    rmdir "$DIR/logged/sub"
     if PATH="$DIR/bin:$PATH" "$CORAL" --repo "$DIR/logged" ssh-test no-such --agent >"$DIR/tested.out" 2>&1; then
         fail "ssh-test of a remote that is not there passed"
     fi
@@ -686,7 +693,7 @@ for c in d.get("ssh") or [c for t in d.get("tested", []) for c in t["connections
         < "$DIR/tested.json" || fail "ssh-test did not run the repository's own command"
     git -C "$DIR/logged" config core.sshCommand "$before"
     [ "$(git -C "$DIR/logged" config core.sshCommand)" = "$before" ] || fail "the test changed the setting"
-    say "ok   ssh-test: bob reads, alice cannot, dave is refused, the repository's command offers dave then bob"
+    say "ok   ssh-test: bob reads, alice cannot, dave is refused, a key typed in a subfolder is that folder's, the repository's command offers dave then bob"
 
     # 25. Behind the relay git sees what it saw without it: the same exit, output and errors,
     # for a key taken, a wrong account, a refusal, no answer, -q and LogLevel=ERROR.

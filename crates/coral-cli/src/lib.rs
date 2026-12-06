@@ -815,7 +815,9 @@ async fn dispatch(command: Command, repo: &std::path::Path) -> output::Rendered 
                 url,
                 parent: into.map_or_else(|| repo.to_path_buf(), |dir| repo.join(dir)),
                 name: name.filter(|n| !n.trim().is_empty()),
-                ssh_key: ssh_key.filter(|k| !k.trim().is_empty()),
+                ssh_key: ssh_key
+                    .filter(|k| !k.trim().is_empty())
+                    .map(|k| typed_path::key_file(repo, &k)),
                 depth,
                 blobless,
                 sparse,
@@ -1130,7 +1132,9 @@ async fn dispatch_remote(command: Command, repo: &std::path::Path) -> output::Re
         Command::SshTest { remote, key, agent } => {
             use coral_core::ssh::KeyToTry;
             let key = match (key, agent) {
-                (Some(path), _) => KeyToTry::Key { path },
+                (Some(path), _) => KeyToTry::Key {
+                    path: typed_path::key_file(repo, &path),
+                },
                 (None, true) => KeyToTry::Agent,
                 (None, false) => KeyToTry::AsConfigured,
             };
@@ -1257,7 +1261,7 @@ async fn dispatch_tree(command: Command, repo: &std::path::Path) -> output::Rend
                 url,
                 path,
                 branch,
-                ssh_key,
+                ssh_key: ssh_key.map(|k| typed_path::key_file(repo, &k)),
             };
             output::render(&commands::submodule::add(repo, &new).await)
         }

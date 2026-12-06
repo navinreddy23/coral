@@ -15,7 +15,7 @@ pub async fn run(path: &Path, rev: &str, query: &GrepQuery) -> Result<GrepResult
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
     let query = GrepQuery {
-        paths: crate::typed_path::from_top(&loc, path, &query.paths)?,
+        paths: crate::typed_path::pathspecs(&loc, path, &query.paths)?,
         ..query.clone()
     };
     loc.grep(&runner, rev, &query).await

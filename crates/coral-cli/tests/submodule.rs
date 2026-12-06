@@ -155,6 +155,26 @@ fn a_key_of_its_own_is_kept_for_it_and_written_into_its_clone() {
     );
 }
 
+/// A key named relative to the folder it was typed in: ssh reads `-i` from the folder it runs in,
+/// which for a fetch inside the submodule is the submodule's clone.
+#[test]
+fn a_key_named_from_a_folder_is_kept_as_that_folders() {
+    let lib = Published::new();
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+
+    let out = coral(
+        repo.path(),
+        &["submodule-add", lib.url(), "--ssh-key", "keys/id_work"],
+    );
+    assert_eq!(out["ok"], true, "{out}");
+
+    let key = repo.path().join("keys/id_work");
+    assert_eq!(
+        repo.git(["config", "coral.submodule.lib.sshKey"]),
+        key.to_str().unwrap()
+    );
+}
+
 #[tokio::test]
 async fn a_url_that_cannot_be_reached_is_reported_as_gits_error() {
     let repo = TestRepo::new().write("a.txt", "a").commit("first");

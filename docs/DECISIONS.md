@@ -1239,5 +1239,15 @@ which nothing brings back, and `take`, `stage`, `blame` and the rest read or wro
 file the same way. A path in the work tree is taken from the folder the command ran in, or the
 one `--repo` names, to a path from the top, `.` and `..` by their names as git takes them out of
 a pathspec; one that climbs above the top is refused. A file on disk, a patch or a new working
-tree's folder, is read from that folder too. A `--repo` naming the `.git` folder is the
-repository holding it, as everywhere else, and a working tree added from one went inside `.git`.
+tree's folder, is read from that folder too, and so is an ssh key, which ssh reads from the
+folder it runs in; one starting with `~` is left for ssh to expand. A `--repo` naming the `.git`
+folder is the repository holding it, as everywhere else, and a working tree added from one went
+inside `.git`; `.git` named where there is none is the folder it was typed in. An empty path is
+refused, as git refuses it: as `.`, or as a pathspec of nothing, it matched every file, and an
+unset shell variable threw every edit away. An absolute path is found as git finds it, at the
+first leading folder that is the top once links are followed, so one through a link to the
+repository is inside it. A search reads the folder's own names literally, as git does: joined
+in as text, a folder named `[id]` matched `d` and `i` too. A pathspec with magic, `:/` or `:!`,
+is left as typed, and no path at all searches the folder, as `git grep` does there.
+`submodule-add` with no path, run in a subfolder, is refused rather than guessed at: git adds
+it under that folder by a name it takes from the URL.
