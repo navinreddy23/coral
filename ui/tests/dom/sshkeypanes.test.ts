@@ -335,6 +335,55 @@ describe('another repository opened while something is under way', () => {
     expect(calls.find((c) => c.cmd === 'ssh_set_repo')?.args).toMatchObject({ path: '/work/repo' });
   });
 
+  it('chooses no key made or picked for another repository into this one’s form', async () => {
+    // Generate, or a file chosen with Browse…, answered once the next repository's pane was up:
+    // its form, on the agent, turned to the key, and its next Save wrote the key there.
+    const NEW: SshKey = { ...FAR, path: '/home/dev/.ssh/id_coral', publicPath: '/home/dev/.ssh/id_coral.pub' };
+    for (const how of ['generate', 'browse']) {
+      wire();
+      let answer: (v: unknown) => void = () => undefined;
+      let made = false;
+      const base = invoke.getMockImplementation();
+      invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'ssh_generate') {
+          return new Promise((resolve) => {
+            answer = (v) => {
+              made = true;
+              resolve(v);
+            };
+          });
+        }
+        if (cmd === 'ssh_keys') return made ? [NEW] : [];
+        if (cmd === 'ssh_key_at' && args?.path === NEW.path) return NEW;
+        return base?.(cmd, args);
+      });
+      dialog.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            answer = () => resolve(NEW.path);
+          }) as ReturnType<typeof open>,
+      );
+      const { view, ssh } = await sshPane();
+      if (how === 'generate') {
+        await fireEvent.click(view.getByText('Generate a new key pair'));
+        await fireEvent.click(view.getByText('Generate'));
+      } else {
+        await fireEvent.click(view.getByLabelText('The key below'));
+        await fireEvent.click(view.getByText('Browse…'));
+      }
+      scopes = { ...SCOPES, local: { ...SCOPES.local, signsIn: { kind: 'agent' } } };
+      await ssh.load('/work/other');
+      await tick();
+
+      answer(NEW);
+      await new Promise((r) => setTimeout(r, 20));
+
+      const chosen = view.container.querySelector<HTMLInputElement>('input[name="ssh-choice"]:checked');
+      expect(chosen?.value, how).toBe('agent');
+      cleanup();
+    }
+  });
+
   it('does not show a save of the other repository here, nor save it into this one', async () => {
     // Shown here, the other repository's key reseeded this form, and the next Save wrote it.
     const theirs = { ...SCOPES, local: { ...SCOPES.local, signsIn: { kind: 'key', path: '/keys/theirs' } } };

@@ -99,9 +99,18 @@
     return `Other users can read ${baseName(path)}, so ssh will refuse it. Run chmod 600 on it first.`;
   }
 
+  /**
+   * Which form is up, the level and the repository: a key made or chosen for one, answering once
+   * another repository's or level's was up, went into that one, and its next Save wrote it.
+   */
+  function formOf(): string {
+    return `${ssh.level}\n${ssh.path}`;
+  }
+
   async function browse() {
+    const of = formOf();
     const got = await ssh.chooseFile();
-    if (got === null) return;
+    if (got === null || formOf() !== of) return;
     if ('error' in got) {
       problem = got.error;
       return;
@@ -160,9 +169,10 @@
   let generating = $state(false);
 
   async function generate() {
+    const of = formOf();
     const key = await ssh.generate(newName.trim(), newComment.trim(), newPassphrase);
     if (key) {
-      choose(key.path);
+      if (formOf() === of) choose(key.path);
       generating = false;
       newPassphrase = '';
     }
