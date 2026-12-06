@@ -117,7 +117,7 @@ impl RepoLocation {
         let cmd = cmd
             .arg("-e")
             .arg(&query.pattern)
-            .arg("--end-of-options")
+            .args(runner.options_end_before("search", &[rev])?)
             .arg(rev)
             .arg("--")
             .args(&query.paths);

@@ -688,7 +688,11 @@ can only be a branch. `--` itself is refused as a name to check out, reset to or
 reads it as the end of the revisions even past `--end-of-options`. Two cannot take it where the
 name goes, and a name starting with `-` is refused there: past `--end-of-options`, `blame` reads
 the `--` that keeps its path a path as one more revision, and `pull` hands the remote on to
-`fetch` without it, where `--upload-pack=…` still ran.
+`fetch` without it, where `--upload-pack=…` still ran. git before 2.43.1 does not take the
+marker where a command keeps `--` for itself (RelNotes 2.43.1): `checkout`, `reset` and `grep`
+read it as one more revision and died, and Ubuntu 24.04 ships 2.43.0. There those three go
+without it, and a name starting with `-` is refused, since git would read it as an option; an
+undo back onto a branch named like one is refused whole, what it moved besides HEAD put back.
 
 Whether Force leads the refusal is a separate question, asked so that a branch rebased after
 it was pushed is not answered with a pull, which brings the old commits back beside their

@@ -14,6 +14,16 @@ pub const MIN_GIT: GitVersion = GitVersion {
     patch: 0,
 };
 
+// The first git whose checkout, reset and grep take `--end-of-options`. Those keep `--` among
+// their arguments, and before 2.43.1 the marker was kept with it and read as a revision: every
+// checkout, reset and search died on Ubuntu 24.04's 2.43.0. RelNotes/2.43.1.adoc, "git $cmd
+// --end-of-options --rev -- --path for some $cmd failed to interpret "--rev" as a rev".
+const END_OF_OPTIONS_BESIDE_DASHDASH: GitVersion = GitVersion {
+    major: 2,
+    minor: 43,
+    patch: 1,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GitVersion {
     pub major: u16,
@@ -584,6 +594,30 @@ impl GitRunner {
     #[must_use]
     pub const fn version(&self) -> GitVersion {
         self.version
+    }
+
+    // What goes ahead of `names` in a checkout, reset or grep so none is read as an option:
+    // `--end-of-options` where this git takes it there, and otherwise nothing, refusing a name
+    // that starts with a dash, which git would take for one.
+    pub(crate) fn options_end_before(
+        &self,
+        label: &'static str,
+        names: &[&str],
+    ) -> Result<Option<&'static str>, CoralError> {
+        if self.version >= END_OF_OPTIONS_BESIDE_DASHDASH {
+            return Ok(Some("--end-of-options"));
+        }
+        match names.iter().find(|name| name.starts_with('-')) {
+            Some(name) => Err(CoralError::Refused {
+                label,
+                detail: format!(
+                    "git {} reads {name} as an option here; git 2.43.1 and later can take it \
+                     as a name",
+                    self.version
+                ),
+            }),
+            None => Ok(None),
+        }
     }
 
     /// This runner, with every ssh its commands start logged to `trail`. Every class of

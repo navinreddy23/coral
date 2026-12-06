@@ -1397,14 +1397,9 @@ impl RepoLocation {
             .output(
                 GitCommand::write("checkout", self.display_path())
                     .args(ONLY_HERE)
-                    .args([
-                        "checkout",
-                        "--quiet",
-                        "--no-guess",
-                        "--end-of-options",
-                        rev,
-                        "--",
-                    ]),
+                    .args(["checkout", "--quiet", "--no-guess"])
+                    .args(runner.options_end_before("check out", &[rev])?)
+                    .args([rev, "--"]),
             )
             .await
             .map(|_| ())
