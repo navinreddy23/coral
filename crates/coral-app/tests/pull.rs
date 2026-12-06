@@ -53,3 +53,19 @@ async fn a_pull_for_the_branch_checked_out_runs() {
 
     assert_eq!(repo.git(["rev-parse", "main"]).trim(), ahead);
 }
+
+/// A branch deleted while it is checked out leaves HEAD naming it with nothing behind the name;
+/// the refusal said `main is checked out now, not main`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_for_a_branch_deleted_while_checked_out_says_it_has_gone() {
+    let (repo, _home, _behind, _ahead) = behind_with_a_branch_beside();
+    let path = repo.path().display().to_string();
+    repo.git(["update-ref", "-d", "refs/heads/main"]);
+
+    let refused = app::actions::run_action(&path, pull_into("main"))
+        .await
+        .expect_err("main has no commit to pull into");
+
+    assert!(!refused.message.contains("not main"), "{}", refused.message);
+    assert!(refused.message.contains("main"), "{}", refused.message);
+}

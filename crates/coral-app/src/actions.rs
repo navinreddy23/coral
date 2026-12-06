@@ -885,16 +885,22 @@ async fn checked_out(
     runner: &GitRunner,
     branch: &str,
 ) -> Result<(), coral_core::CoralError> {
-    let now = match loc.head(runner).await? {
+    let detail = match loc.head(runner).await? {
         Head::Branch { name } if name == branch => return Ok(()),
-        Head::Branch { name } | Head::Unborn { name } => name,
-        Head::Detached { .. } => "a detached HEAD".to_owned(),
+        // Deleted while checked out: HEAD still names it, with no commit behind the name.
+        Head::Unborn { name } if name == branch => {
+            format!("{branch} has no commit now; it was deleted while checked out")
+        }
+        Head::Branch { name } | Head::Unborn { name } => {
+            format!("{name} is checked out now, not {branch}; check {branch} out to pull into it")
+        }
+        Head::Detached { .. } => format!(
+            "a detached HEAD is checked out now, not {branch}; check {branch} out to pull into it"
+        ),
     };
     Err(coral_core::CoralError::Refused {
         label: "pull",
-        detail: format!(
-            "{now} is checked out now, not {branch}; check {branch} out to pull into it"
-        ),
+        detail,
     })
 }
 
