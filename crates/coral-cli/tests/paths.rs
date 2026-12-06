@@ -565,10 +565,13 @@ fn a_file_typed_as_a_folder_is_not_thrown_away() {
     let repo = TestRepo::new().write("sub/foo", "base\n").commit("base");
     std::fs::write(repo.path().join("sub/foo"), "edit\n").unwrap();
 
-    let out = coral_in(&repo.path().join("sub"), &["discard", "foo/"]);
+    // Climbing back out of a name is a folder's too: git reads `foo/x/..` as `foo/`.
+    for typed in ["foo/", "foo/x/.."] {
+        let out = coral_in(&repo.path().join("sub"), &["discard", typed]);
 
-    assert!(!out.status.success());
-    assert_eq!(read(&repo, "sub/foo"), "edit\n");
+        assert!(!out.status.success(), "{typed}");
+        assert_eq!(read(&repo, "sub/foo"), "edit\n", "{typed}");
+    }
 }
 
 /// git reads a URL like `../lib` against the superproject's remote, and refuses it outside the

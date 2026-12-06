@@ -172,7 +172,10 @@ fn inside(top: &Path, prefix: &Path, typed: &str) -> Result<Placed, CoralError> 
         };
         names.push(name.to_owned());
     }
-    let folder_only = typed.ends_with(std::path::is_separator) || typed.ends_with("/.");
+    // A `..` last is a folder's too, climbing back out of a name: git reads `foo/x/..` as `foo/`.
+    let folder_only = typed.ends_with(std::path::is_separator)
+        || typed.ends_with("/.")
+        || path.components().next_back() == Some(Component::ParentDir);
     Ok(Placed { names, folder_only })
 }
 
