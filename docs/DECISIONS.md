@@ -694,7 +694,11 @@ and a file named for the commit an undo resets to made the reset read the name a
 three end in `--`. A detached HEAD is gone back to as `<oid>^{commit}`, and a full commit id
 given to checkout goes as one, since git checks out a branch named for the commit first, at that
 branch's commit; full for the repository's own hash, since a 64-digit name in a SHA-1 repository
-can only be a branch. `--` itself is refused as a name to check out, reset to or go back to: git
+can only be a branch. A full name another ref also answers to is refused for checkout, and as
+the start of a branch made and checked out: git reads a name as a branch first even spelled as
+a full ref, and checked out a branch called `refs/tags/v1` in place of the tag, and a branch
+made from `refs/remotes/origin/x` beside a tag of that name had the tag's tree written into the
+index before git died over which was meant. `--` itself is refused as a name to check out, reset to or go back to: git
 reads it as the end of the revisions even past `--end-of-options`. Two cannot take it where the
 name goes, and a name starting with `-` is refused there: past `--end-of-options`, `blame` reads
 the `--` that keeps its path a path as one more revision, and `pull` hands the remote on to

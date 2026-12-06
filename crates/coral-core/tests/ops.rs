@@ -1770,6 +1770,66 @@ async fn a_full_commit_id_checks_out_that_commit() {
     );
 }
 
+/// `git checkout` reads a name as a branch first, even one spelled as a full ref: a branch called
+/// `refs/tags/v1` was checked out in place of the tag, and a branch made from
+/// `refs/remotes/origin/x` with a tag of that name had the tag's tree written into the index
+/// before git died over which was meant.
+#[tokio::test]
+async fn a_full_name_another_ref_answers_to_is_refused_before_anything_moves() {
+    let repo = TestRepo::new().write("f.txt", "one\n").commit("one");
+    repo.git(["tag", "v1"]);
+    repo.git(["update-ref", "refs/remotes/origin/x", "HEAD"]);
+    let repo = repo.write("f.txt", "two\n").commit("two");
+    repo.git(["branch", "refs/tags/v1"]);
+    repo.git(["tag", "refs/remotes/origin/x"]);
+    let repo = repo.write("mine.txt", "mine\n");
+    repo.git(["add", "mine.txt"]);
+    let head = repo.git(["rev-parse", "HEAD"]);
+    let (runner, loc) = open(&repo).await;
+
+    let checkout = loc.checkout(&runner, "refs/tags/v1").await.unwrap_err();
+    let created = loc
+        .branch_create(&runner, "x", Some("refs/remotes/origin/x"), true)
+        .await
+        .unwrap_err();
+
+    assert_eq!(checkout.code(), "refused", "{checkout}");
+    assert_eq!(created.code(), "refused", "{created}");
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), head);
+    assert_eq!(repo.git(["status", "--porcelain"]), "A  mine.txt");
+}
+
+/// The full names nothing else answers to: a tag checks out detached, and a branch made from a
+/// remote's follows it. A branch named under the tag's name is not the tag.
+#[tokio::test]
+async fn a_full_name_alone_checks_out_as_before() {
+    let repo = TestRepo::new().write("f.txt", "one\n").commit("one");
+    repo.git(["tag", "v1"]);
+    repo.git(["branch", "refs/tags/v1/old"]);
+    repo.git(["update-ref", "refs/remotes/origin/x", "HEAD"]);
+    repo.git(["config", "remote.origin.url", "/nowhere"]);
+    repo.git([
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+    let repo = repo.write("f.txt", "two\n").commit("two");
+    let one = repo.git(["rev-parse", "v1"]);
+    let (runner, loc) = open(&repo).await;
+
+    loc.checkout(&runner, "refs/tags/v1").await.unwrap();
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), one);
+    loc.checkout(&runner, "main").await.unwrap();
+    loc.branch_create(&runner, "x", Some("refs/remotes/origin/x"), true)
+        .await
+        .unwrap();
+
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]), "refs/heads/x");
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), one);
+    assert_eq!(repo.git(["config", "branch.x.merge"]), "refs/heads/x");
+}
+
 /// A cherry-pick of several commits that stopped on a merge given without a mainline leaves
 /// only `sequencer/todo`. git still reads that as under way, as undo does, and the abort
 /// refused with nothing in progress, so nothing in Coral could end it.

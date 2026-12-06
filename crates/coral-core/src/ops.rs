@@ -169,6 +169,9 @@ impl RepoLocation {
         // `--end-of-options` ahead of every name the command line was given: one spelled like an
         // option was read as one, and `-f` moved the branch named as where the new one goes.
         let mut cmd = if checkout {
+            if let Some(start) = at {
+                self.refuse_a_shadowed_name(runner, start).await?;
+            }
             let names: Vec<&str> = at.into_iter().collect();
             GitCommand::write("checkout", self.display_path())
                 .args(["checkout", "-b", name])
@@ -303,6 +306,7 @@ impl RepoLocation {
                 detail: "git reads -- as the end of the revisions, not as a name".to_owned(),
             });
         }
+        self.refuse_a_shadowed_name(runner, rev).await?;
         // `--` after it: with no branch of the name, git read a folder of that name as paths to
         // restore from the index, and the edits under it went. A branch only a remote has is
         // still made into a local one with it.
@@ -317,6 +321,40 @@ impl RepoLocation {
             )
             .await
             .map(|_| ())
+    }
+
+    // `git checkout` reads a name as a branch first, even one spelled as a full ref
+    // (`parse_branchname_arg` in checkout.c): a branch called `refs/tags/v1` was checked out in
+    // place of the tag. A branch made from a full name another ref also answers to had one of
+    // their trees written into the index, and then git died over which was meant.
+    async fn refuse_a_shadowed_name(
+        &self,
+        runner: &GitRunner,
+        name: &str,
+    ) -> Result<(), CoralError> {
+        if !name.starts_with("refs/") {
+            return Ok(());
+        }
+        let others =
+            ["refs/heads/", "refs/", "refs/tags/", "refs/remotes/"].map(|p| format!("{p}{name}"));
+        let out = runner
+            .output(
+                GitCommand::read("for-each-ref", self.display_path())
+                    .args(["for-each-ref", "--format=%(refname)"])
+                    .args(&others),
+            )
+            .await?;
+        let listed = String::from_utf8_lossy(&out.stdout);
+        match listed.lines().find(|r| others.iter().any(|o| o == r)) {
+            None => Ok(()),
+            Some(other) => Err(CoralError::Refused {
+                label: "check out",
+                detail: format!(
+                    "{other} also answers to {name}, and git would take it instead; rename or \
+                     delete it first"
+                ),
+            }),
+        }
     }
 
     // A full commit id as the commit itself: `git checkout` takes a branch named like one first,
