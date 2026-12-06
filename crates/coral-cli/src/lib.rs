@@ -519,7 +519,7 @@ pub enum Command {
         #[arg(long)]
         key: Option<String>,
         /// One of: openpgp, x509, ssh.
-        #[arg(long)]
+        #[arg(long, value_parser = ["openpgp", "x509", "ssh"])]
         format: Option<String>,
         /// Whether commits are signed here.
         #[arg(long)]

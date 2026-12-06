@@ -51,3 +51,18 @@ async fn a_key_is_set_for_the_format_git_signs_with_where_the_working_tree_sets_
         "the repository's file keeps its own"
     );
 }
+
+/// A format misspelt was read as openpgp, and replaced the ssh one the repository had.
+#[tokio::test]
+async fn a_format_git_does_not_have_is_refused_and_changes_nothing() {
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    repo.git(["config", "gpg.format", "ssh"]);
+
+    let out = coral_cli::run(argv(&repo, &["--json", "signing-set", "--format", "sssh"])).await;
+
+    assert_eq!(out.json["ok"], false, "{}", out.json);
+    assert_eq!(
+        repo.git(["config", "--local", "--get", "gpg.format"]),
+        "ssh"
+    );
+}
