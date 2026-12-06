@@ -714,6 +714,33 @@ async fn take_writes_a_folder_from_both_parts_of_its_stash() {
     assert_eq!(read("e/u.txt"), "new\n");
 }
 
+/// The top of the work tree, `.`, is a folder like any other: it was refused as a path the stash
+/// never had, where taken from a commit it is every file.
+#[tokio::test]
+async fn take_writes_the_whole_tree_from_a_stash_named_by_its_top() {
+    let fixture = TestRepo::new()
+        .write("t.txt", "first\n")
+        .write("d/a.txt", "first\n")
+        .commit("first");
+    let fixture = fixture
+        .write("t.txt", "stashed\n")
+        .write("d/a.txt", "stashed\n")
+        .write("new.txt", "new\n");
+    fixture.git(["stash", "push", "--quiet", "--include-untracked"]);
+    let path = fixture.path().to_str().unwrap().to_owned();
+
+    let out = coral_cli::run(argv(&[
+        "--json", "--repo", &path, "take", "--stash", "0", "--path", ".",
+    ]))
+    .await;
+
+    assert_eq!(out.json["ok"], true, "{}", out.json);
+    let read = |file: &str| std::fs::read_to_string(fixture.path().join(file)).unwrap();
+    assert_eq!(read("t.txt"), "stashed\n");
+    assert_eq!(read("d/a.txt"), "stashed\n");
+    assert_eq!(read("new.txt"), "new\n");
+}
+
 #[tokio::test]
 async fn a_stash_becomes_a_branch_from_the_command_line() {
     let fixture = TestRepo::new().write("a.txt", "base\n").commit("base");

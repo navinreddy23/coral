@@ -1206,6 +1206,8 @@ impl RepoLocation {
         rev: &str,
         path: &str,
     ) -> Result<bool, CoralError> {
+        // `rev:` alone is the whole tree; `rev:.` names nothing.
+        let path = if path == "." { "" } else { path };
         let has = GitCommand::read("cat-file", self.display_path())
             .args(["cat-file", "-e"])
             .arg(format!("{rev}:{path}"));

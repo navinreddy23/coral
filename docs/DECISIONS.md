@@ -1048,7 +1048,10 @@ what was tracked, from the untracked part `git stash -u` keeps in a commit of it
 new, and a folder from both. The untracked part is laid over what is there, since it holds only
 what was new: restored as a whole folder, every tracked file beside those went. A file the stash
 deleted is removed, as one a commit deleted is; one it never had is refused before anything is
-written, where restored from the entry, a file committed since went with its edits.
+written, where restored from the entry, a file committed since went with its edits. A folder,
+the top included, is taken as git restores one, from a commit as from a stash: a file in it the
+source did not have goes, one committed since too, as asked of the folder; named on its own, it
+is the mistyped path refused above.
 
 A conflict left deleted is removed by `git rm` without `-f`. git checks no conflicted path for
 edits except a submodule checked out with work of its own in it (rm.c, `check_local_mod`), and
