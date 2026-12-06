@@ -877,6 +877,14 @@ impl RepoLocation {
         at: &Path,
         command: Option<&str>,
     ) -> Result<(), CoralError> {
+        // A path `.gitmodules` names that the index holds no submodule at is not one to git:
+        // the repository there is the user's own, and its command went for the superproject's.
+        if !self.gitlink_at(runner, path).await? {
+            return Err(CoralError::Refused {
+                label: "hand the key down",
+                detail: format!("{path} is not a submodule in the index"),
+            });
+        }
         match RepoLocation::discover(runner, at).await {
             Ok(loc) if is_clone_at(&loc, at) => loc.put_handed_command(runner, command).await,
             // A `.git` git does not take for a repository: discovery went up to this one, and
@@ -887,6 +895,17 @@ impl RepoLocation {
             }),
             Err(e) => Err(e),
         }
+    }
+
+    async fn gitlink_at(&self, runner: &GitRunner, path: &str) -> Result<bool, CoralError> {
+        let out = runner
+            .output(
+                GitCommand::read("submodule-pins", self.display_path())
+                    .args(["ls-files", "-z", "--stage"])
+                    .literal_paths([path]),
+            )
+            .await?;
+        Ok(parse_gitlinks(&out.stdout).contains_key(path))
     }
 
     // Nothing handed clears only what was handed, noted beside it: a command written in the

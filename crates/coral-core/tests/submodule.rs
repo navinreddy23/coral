@@ -845,6 +845,56 @@ fn a_key_for_a_submodule_reached_through_a_link_goes_nowhere() {
     }
 }
 
+/// A path `.gitmodules` names that the index holds no submodule at is not a submodule to git:
+/// a repository of the user's own there had its command replaced by the superproject's.
+#[test]
+fn a_key_goes_to_no_repository_the_index_holds_no_submodule_at() {
+    let (repo, inner) = with_submodule();
+    repo.git([
+        "config",
+        "-f",
+        ".gitmodules",
+        "submodule.tool.path",
+        "vendor/tool",
+    ]);
+    repo.git([
+        "config",
+        "-f",
+        ".gitmodules",
+        "submodule.tool.url",
+        inner.path().to_str().unwrap(),
+    ]);
+    let repo = repo.commit("declare a tool");
+    let mine = repo.path().join("vendor/tool");
+    std::fs::create_dir_all(&mine).unwrap();
+    let own = "ssh -o ProxyJump=bastion.invalid";
+    let config = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&mine)
+            .args(args)
+            .output()
+            .expect("spawn git")
+    };
+    config(&["init", "--quiet"]);
+    config(&["config", "core.sshCommand", own]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.set_submodule_ssh(&runner, "vendor/tool", Some("/keys/work"))
+            .await
+            .unwrap();
+    });
+
+    let kept = config(&["config", "--get", "core.sshCommand"]);
+    assert_eq!(String::from_utf8_lossy(&kept.stdout).trim(), own);
+    assert!(
+        !config(&["config", "--get", "coral.handedSshCommand"])
+            .status
+            .success()
+    );
+}
+
 /// A key handed down and then dropped in the superproject still goes from the submodule.
 #[test]
 fn a_key_handed_down_is_cleared_when_the_superproject_drops_it() {
