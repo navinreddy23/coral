@@ -233,6 +233,13 @@
       return `${file.path} is kept outside the repository by Git LFS. What is stored here is a short pointer to it, not the file, so take one side whole.`;
     }
     if (file.whole === 'submodule') {
+      const gone = sidesOf(file);
+      if (!gone.ours) {
+        return `${file.path} is a submodule. ${labels.ours} deleted it, and ${labels.theirs} moved it to another commit.`;
+      }
+      if (!gone.theirs) {
+        return `${file.path} is a submodule. ${labels.theirs} deleted it, and ${labels.ours} moved it to another commit.`;
+      }
       return `${file.path} is a submodule. ${labels.ours} and ${labels.theirs} moved it to different commits, and one of the two is the answer.`;
     }
     if (file.whole === 'symlink') {

@@ -385,6 +385,26 @@ describe("the merge tool", () => {
     ]);
   });
 
+  it("says which side deleted a submodule the other moved, rather than that both moved it", async () => {
+    // A submodule one side dropped and the other moved read "main and side moved it to
+    // different commits", over a choice between keeping it and leaving it deleted.
+    for (const [kind, gone, kept] of [
+      ["deleted_by_us", "main", "side"],
+      ["deleted_by_them", "side", "main"],
+    ] as const) {
+      const merge = state([
+        conflicted({ path: "sub", kind, whole: "submodule", deleteModify: true }),
+      ]);
+      const { container, unmount } = render(MergeTool, { props: { merge, onDone: noop } });
+      await fireEvent.click(container.querySelector("button.file") as HTMLButtonElement);
+      const said = container.querySelector(".whole")?.textContent ?? "";
+      expect(said).not.toContain("different commits");
+      expect(said).toContain(`${gone} deleted it`);
+      expect(said).toContain(`${kept} moved it`);
+      unmount();
+    }
+  });
+
   it("offers a delete for a file removed on one side", () => {
     const merge = state([conflicted({ deleteModify: true })]);
     const { container } = render(MergeTool, { props: { merge, onDone: noop } });
