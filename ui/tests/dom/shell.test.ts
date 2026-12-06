@@ -8308,6 +8308,30 @@ describe('a ref dropped onto a branch, beside another of its short name', () => 
     }
   });
 
+  it('offers the push of a remote branch only where a branch of its name is here to drop', async () => {
+    // Offered with no branch `foo` here, it told the user to drag a branch they did not have.
+    for (const [local, offered] of [[false, false], [true, true]] as const) {
+      invoke.mockReset();
+      const { container, unmount } = await shell({
+        ...onMain(),
+        repo_refs: [
+          bref('refs/heads/feature', 'feature', { kind: 'local_branch' }, 0),
+          bref('refs/remotes/origin/foo', 'origin/foo', { kind: 'remote_branch', remote: 'origin' }, 1),
+          tagged('refs/tags/foo', 'foo', 2),
+          ...(local ? [bref('refs/heads/foo', 'foo', { kind: 'local_branch' }, 3)] : []),
+          bref('refs/heads/main', 'main', { kind: 'local_branch' }, 4),
+        ],
+      });
+      await fireEvent.dragStart(await pill(container, 'refs/heads/feature'), { dataTransfer: transfer });
+      await fireEvent.drop(await pill(container, 'refs/remotes/origin/foo'), { dataTransfer: transfer });
+
+      await waitFor(() => expect(container.textContent).toContain('Nothing brought into origin/foo'), { timeout: 2000 });
+      expect(container.textContent?.includes('drop foo onto origin/foo'), String(local)).toBe(offered);
+      expect(sentActions()).toEqual([]);
+      unmount();
+    }
+  });
+
   it('asks nothing and does nothing for a branch dropped on a tag, and marks only the branch as checked out', async () => {
     const { container } = await shell({
       ...onMain(),

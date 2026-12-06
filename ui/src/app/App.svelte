@@ -5275,10 +5275,13 @@
     // into, it was checked out detached and the merge refused, which left HEAD off its branch
     // with nothing merged; and a local branch called like it, checked out, took the merge.
     if (onto !== null) {
+      // The push is offered only where its branch is here to drag.
+      const own = refs.all.some((r) => r.name === `refs/heads/${onto.branch}`);
+      const push = own ? `, or drop ${onto.branch} onto ${target} to push it` : '';
       toasts.push(
         'info',
         `Nothing brought into ${target}`,
-        `${target} is a branch on ${onto.remote}, which only a push moves. Drop ${source} onto a branch here, or drop ${onto.branch} onto ${target} to push it.`,
+        `${target} is a branch on ${onto.remote}, which only a push moves. Drop ${source} onto a branch here${push}.`,
         at,
       );
       return;
