@@ -1053,7 +1053,8 @@ pressed; each key pressed meanwhile starts the half second again, whatever takes
 wherever it was typed: a list behind the question keeps its arrows to itself, so they were
 never counted, and an Enter on the file row a staging had put the focus on as it landed
 answered Pull and rebase. Such an Enter is no answer, and a staging that lands under a dialog
-moves the focus nowhere. A Tab the
+moves the focus nowhere; nor does a submodule's ssh key read landing under one, which put it
+on the key picker behind the question, where an arrow changed the submodule's key. A Tab the
 dialog's trap went round on was never counted, and Shift+Tab then a space a moment later
 forced the branch from the refusal's last button. Escape still puts it away,
 since cancelling loses nothing. Counted from the last key before it came instead, the hold

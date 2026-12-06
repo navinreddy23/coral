@@ -6126,6 +6126,58 @@ describe('where the keys go after a question, and what opens over work that wait
     await new Promise((r) => setTimeout(r, 30));
   }
 
+  it('keep the keys in the question when a submodule key read lands beneath it', async () => {
+    // The submodule's sheet focused its key picker once the read answered, behind the
+    // question, and an arrow there changed the key the submodule signs in with.
+    let refuse = () => {};
+    let answer = () => {};
+    const { container } = await shell(
+      refusing({
+        repo_submodules: [{ name: 'lib', path: 'lib', url: '/srv/lib.git', pinned: 'd'.repeat(40), initialised: true }],
+        submodule_revision: null,
+        submodule_ssh: () =>
+          new Promise((r) => {
+            answer = () => r({ key: null, inherited: { kind: 'appLevel' } });
+          }),
+        ssh_keys: [{ path: '/k/id_a', comment: 'a@example.invalid', kind: 'ed25519', fingerprint: 'SHA256:x' }],
+        ssh_read_app: { useAgent: true, privateKey: '', publicKey: '', command: null, credentialHelper: '' },
+        repo_action: () =>
+          new Promise((r) => {
+            refuse = () => r({ what: 'push', conflicted: true, stopped: false, message: BEHIND });
+          }),
+      }),
+    );
+    const dots = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[title="What can be done with this submodule"]');
+      if (!found) throw new Error('no submodule row');
+      return found;
+    });
+    await push(container);
+    await fireEvent.click(dots);
+    const item = await waitFor(() => {
+      const found = [...container.querySelectorAll('.menu .label')].find((e) => e.textContent?.trim() === 'Choose an ssh key…');
+      if (!found) throw new Error('no menu item');
+      return found.closest('button') as HTMLButtonElement;
+    });
+    await fireEvent.click(item);
+    await waitFor(() => {
+      if (!container.querySelector('[role="dialog"][aria-label="Edit submodule"]')) throw new Error('no sheet');
+    });
+    refuse();
+    const question = await waitFor(() => {
+      const found = [...container.querySelectorAll<HTMLElement>('[role="dialog"]')].find((d) =>
+        d.textContent?.includes('The remote refused it'),
+      );
+      if (!found) throw new Error('no refusal');
+      return found;
+    });
+    answer();
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(question.isConnected, 'the question is still up').toBe(true);
+    expect(question.contains(document.activeElement), document.activeElement?.tagName).toBe(true);
+  });
+
   function sentKinds(): string[] {
     return invoke.mock.calls
       .filter(([cmd]) => cmd === 'repo_action')
