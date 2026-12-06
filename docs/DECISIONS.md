@@ -1274,9 +1274,16 @@ repository is inside it. A search runs git in the folder itself, which reads wha
 there as `git grep` does: the folder's own names literally, where joined in as text a folder
 named `[id]` matched `d` and `i` too, and magic from there, where `:!foo` left as typed ran from
 the top; `:/` is the top, and no path at all is the folder. A trailing `/` is kept, as git
-matches it to a folder alone: dropped, `discard foo/` threw away the file `foo`'s edit. `--file`
-takes `--hunk`: alone it staged the whole tree. A clone's local source is read from the folder
-it was typed in rather than the one cloned into, and a submodule URL relative to the remote,
-`../lib`, is refused outside the top, as git refuses it.
+matches it to a folder alone: dropped, `discard foo/` threw away the file `foo`'s edit. So is
+a `..` last, which climbs back out of a name: `foo/x/..` is `foo/`. `--file` takes `--hunk`:
+alone it staged the whole tree. A clone's local source is read from the folder it was typed in
+rather than the one cloned into, and so is a repository there whose name reads as `host:path`,
+which git takes first: `x:y` went to an ssh host `x`. The clone is named after the source as
+typed, so `.` is refused as git refuses it rather than cloned inside itself. A submodule URL
+relative to the remote, `../lib`, is refused outside the top, as git refuses it, and a
+submodule named with a trailing `/`, as a shell completes it, is that submodule. A conflict is
+resolved only on a path with one: by delete, a mistyped name took a file nobody asked about
+with its edits. Kept may name a folder, as `git add` does. `take` with several paths writes
+none when one is not there, as git does: one at a time, the first was written over its edit.
 `submodule-add` with no path, run in a subfolder, is refused rather than guessed at: git adds
 it under that folder by a name it takes from the URL.

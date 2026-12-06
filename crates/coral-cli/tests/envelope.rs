@@ -612,6 +612,48 @@ async fn take_writes_a_file_as_a_commit_or_a_stash_has_it_and_stages_nothing() {
     );
 }
 
+/// git checks every path before it writes one: taken one at a time, the first was written over
+/// the edit kept in it before the next was refused.
+#[tokio::test]
+async fn take_writes_none_of_its_paths_when_one_is_not_there() {
+    let fixture = TestRepo::new()
+        .write("a.txt", "first\n")
+        .write("b.txt", "first\n")
+        .commit("first");
+    let fixture = fixture
+        .write("a.txt", "second\n")
+        .write("b.txt", "second\n")
+        .commit("second");
+    let fixture = fixture
+        .write("a.txt", "kept\n")
+        .write("u.txt", "untracked\n");
+    fixture.git(["stash", "push", "--quiet", "--include-untracked"]);
+    let fixture = fixture.write("a.txt", "edit\n").write("u.txt", "edit\n");
+    let path = fixture.path().to_str().unwrap().to_owned();
+    let repo = path.as_str();
+
+    let cases: [&[&str]; 2] = [
+        &["take", "HEAD~1", "--path", "a.txt", "--path", "missing"],
+        &[
+            "take", "--stash", "0", "--path", "u.txt", "--path", "missing",
+        ],
+    ];
+    for args in cases {
+        let mut argv_ = vec!["--json", "--repo", repo];
+        argv_.extend_from_slice(args);
+        let out = coral_cli::run(argv(&argv_)).await;
+
+        assert_ne!(out.json["ok"], true, "{}", out.json);
+        for file in ["a.txt", "u.txt"] {
+            assert_eq!(
+                std::fs::read_to_string(fixture.path().join(file)).unwrap(),
+                "edit\n",
+                "{args:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_stash_becomes_a_branch_from_the_command_line() {
     let fixture = TestRepo::new().write("a.txt", "base\n").commit("base");
