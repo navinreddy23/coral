@@ -45,6 +45,7 @@
 <script lang="ts">
   import { handBackFocus } from './handback.svelte';
   import { menuOpen } from './menus';
+  import { openDialogs, openedSince } from './modal';
   import { tick } from 'svelte';
   import Icon from './Icon.svelte';
   import { fitPanel, fitSubmenu } from './placement';
@@ -66,6 +67,10 @@
    */
   // svelte-ignore state_referenced_locally
   let keyboard = $state(keyed);
+
+  // A menu is no dialog, and a sheet that answers while it is open comes up beneath it: an item
+  // chosen then opened its own view beneath the sheet, with the keys and Escape.
+  const before = openDialogs();
 
   let panel = $state<HTMLDivElement | null>(null);
   /**
@@ -135,7 +140,7 @@
   function choose(item: Extract<MenuItem, { kind: 'item' }>) {
     if (item.disabled) return;
     onClose();
-    item.run();
+    if (!openedSince(before)) item.run();
   }
 
   /**

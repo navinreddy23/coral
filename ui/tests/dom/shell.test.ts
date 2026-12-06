@@ -6928,6 +6928,53 @@ describe('a menu item chosen after a sheet has come up beneath it', () => {
     expect(document.querySelector('[aria-label="Preferences"]')).toBeNull();
     expect(document.querySelector('[aria-labelledby="cleanup-title"]')).not.toBeNull();
   });
+
+  it('opens no chooser under the sheet from a branch menu', async () => {
+    // "Compare … with…" opened its chooser beneath the clean-up sheet, with the focus, and
+    // Escape closed the chooser nobody could see rather than the sheet.
+    let answer: (v: string[]) => void = () => undefined;
+    const { container } = await shell({
+      repo_refs: masterFollowsOrigin(),
+      branches_merged: () =>
+        new Promise((r) => {
+          answer = r;
+        }),
+    });
+    (document.activeElement as HTMLElement | null)?.blur();
+    await fireEvent.keyDown(document.body, { key: 'p', code: 'KeyP', ctrlKey: true });
+    const field = await waitFor(() => {
+      const found = document.querySelector<HTMLInputElement>('input[aria-label="Command palette"]');
+      if (!found) throw new Error('no palette');
+      return found;
+    });
+    await fireEvent.input(field, { target: { value: 'Clean up branches' } });
+    await fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'branches_merged')).toBe(true));
+    const pill = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>('button.pill');
+      if (!found) throw new Error('no pill');
+      return found;
+    });
+    await fireEvent.contextMenu(pill);
+    const compare = await waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>('.menu button.row')].find((b) =>
+        /^Compare .* with…$/u.test(b.textContent?.trim() ?? ''),
+      );
+      if (!found) throw new Error('no Compare item');
+      return found;
+    });
+    answer(['feature-x']);
+    await waitFor(() => {
+      if (!document.querySelector('[aria-labelledby="cleanup-title"]')) throw new Error('no sheet yet');
+    });
+
+    await fireEvent.click(compare);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(document.querySelector('input[aria-label="Command palette"]')).toBeNull();
+    expect(document.querySelector('.menu')).toBeNull();
+    expect(document.querySelector('[aria-labelledby="cleanup-title"]')).not.toBeNull();
+  });
 });
 
 const sentActions = () =>
