@@ -197,7 +197,7 @@ impl RepoLocation {
             .split('\0')
             .filter_map(|entry| entry.split_once('\n'))
         {
-            if files_outside_refs(spec) {
+            if files_unlike_upstream_reads(spec) {
                 return Ok(false);
             }
             match fetched_from(spec, &tracking(remote, branch)) {
@@ -655,8 +655,9 @@ impl RepoLocation {
     }
 }
 
-// What a fetch refspec files as `local`, read backwards: `+refs/heads/*:refs/remotes/o/*`
-// fills `refs/remotes/o/x` from `refs/heads/x`. A negative refspec fills nothing.
+// What a fetch refspec filing under `refs/` files as `local`, read backwards:
+// `+refs/heads/*:refs/remotes/o/*` fills `refs/remotes/o/x` from `refs/heads/x`. A negative
+// refspec fills nothing.
 fn fetched_from(spec: &str, local: &str) -> Option<String> {
     let spec = spec.strip_prefix('+').unwrap_or(spec);
     let (from, to) = spec.split_once(':')?;
@@ -664,7 +665,7 @@ fn fetched_from(spec: &str, local: &str) -> Option<String> {
         return None;
     }
     match to.split_once('*') {
-        None => (local_ref(to).as_deref() == Some(local)).then(|| from.to_owned()),
+        None => (to == local).then(|| from.to_owned()),
         Some((before, after)) => {
             let matched = local.strip_prefix(before)?.strip_suffix(after)?;
             Some(from.replacen('*', matched, 1))
@@ -672,34 +673,17 @@ fn fetched_from(spec: &str, local: &str) -> Option<String> {
     }
 }
 
-// A pattern filing outside `refs/`, which git's fetch drops as a funny refname while
+// A destination outside `refs/`, which git's fetch files under one name and `@{upstream}`
+// reads as another. A pattern's is dropped by the fetch as a funny refname, while
 // `@{upstream}` reads what it gives as a ref of that name: `revi*w` filed as `origin/featur*`
 // had `@{push}` read `origin/feature` for a branch following `review`, and the force went to
-// `feature`. See `get_fetch_map` in git's remote.c.
-fn files_outside_refs(spec: &str) -> bool {
+// `feature`. One that is no pattern is filed as a branch, while `@{upstream}` gives it as
+// written: `origin/feature` read as `refs/remotes/origin/feature`, the same force. See
+// `get_fetch_map` and `get_local_ref` in git's remote.c.
+fn files_unlike_upstream_reads(spec: &str) -> bool {
     let spec = spec.strip_prefix('+').unwrap_or(spec);
-    spec.split_once(':').is_some_and(|(from, to)| {
-        !from.starts_with('^') && to.contains('*') && !to.starts_with("refs/")
-    })
-}
-
-// The ref a destination that is no pattern files into, spelled as git reads it: under `refs/`
-// as it is, under it too where it starts `heads/`, `tags/` or `remotes/`, and otherwise a
-// branch. Compared as written, a fork filing as `remotes/origin/x` went unseen. See
-// `get_local_ref` in git's remote.c.
-fn local_ref(to: &str) -> Option<String> {
-    if to.is_empty() {
-        None
-    } else if to.starts_with("refs/") {
-        Some(to.to_owned())
-    } else if ["heads/", "tags/", "remotes/"]
-        .iter()
-        .any(|under| to.starts_with(under))
-    {
-        Some(format!("refs/{to}"))
-    } else {
-        Some(format!("refs/heads/{to}"))
-    }
+    spec.split_once(':')
+        .is_some_and(|(_, to)| !to.starts_with("refs/"))
 }
 
 fn tracking(remote: &str, branch: &str) -> String {
