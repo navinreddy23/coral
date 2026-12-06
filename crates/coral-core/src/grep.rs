@@ -1,6 +1,7 @@
 //! Searching the files of one revision, through `git grep`.
 
 use bstr::{BString, ByteSlice};
+use std::path::Path;
 
 use crate::error::CoralError;
 use crate::process::{GitCommand, GitRunner, Sink};
@@ -71,12 +72,41 @@ impl RepoLocation {
         rev: &str,
         query: &GrepQuery,
     ) -> Result<GrepResult, CoralError> {
+        self.grep_from(runner, Path::new(""), rev, query).await
+    }
+
+    /// As [`RepoLocation::grep`], with the query's paths read from `folder`, a folder of the
+    /// work tree given from its top, as git reads them run there: relative to it, magic and
+    /// patterns included, and nothing at all meaning the folder. Paths found are from the top.
+    ///
+    /// # Errors
+    /// Propagates git failures, which include a pattern or path git cannot read.
+    pub async fn grep_from(
+        &self,
+        runner: &GitRunner,
+        folder: &Path,
+        rev: &str,
+        query: &GrepQuery,
+    ) -> Result<GrepResult, CoralError> {
         let mut out = GrepResult::default();
         if query.pattern.is_empty() {
             return Ok(out);
         }
-        let mut cmd = GitCommand::read("grep", self.display_path())
-            .args(["grep", "-n", "-z", "--column", "-I", "--no-color"])
+        let at = if folder.as_os_str().is_empty() {
+            self.display_path().to_path_buf()
+        } else {
+            self.display_path().join(folder)
+        };
+        let mut cmd = GitCommand::read("grep", at)
+            .args([
+                "grep",
+                "-n",
+                "-z",
+                "--column",
+                "-I",
+                "--no-color",
+                "--full-name",
+            ])
             .arg(match query.how {
                 GrepPattern::Fixed => "-F",
                 GrepPattern::Regex => "-E",
