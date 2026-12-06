@@ -631,6 +631,48 @@ fn a_repository_that_sets_nothing_leaves_its_submodules_to_the_app_level() {
     assert_eq!(recorded_key(&repo, "external/dev-scripts"), None);
 }
 
+/// A command written by hand in the submodule's own clone, and a superproject that hands it
+/// nothing: the update unset it, though nobody had chosen anything there.
+#[test]
+fn a_submodules_own_command_stays_when_the_superproject_hands_it_nothing() {
+    let (repo, _inner) = with_submodule();
+    let at = "external/dev-scripts";
+    let own = "ssh -o ServerAliveInterval=30";
+    repo.git(["-C", at, "config", "core.sshCommand", own]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_init(&runner, &[at.to_owned()], false, false)
+            .await
+            .unwrap();
+    });
+
+    assert_eq!(recorded_key(&repo, at).as_deref(), Some(own));
+}
+
+/// The superproject's own command, handed down whole, and then removed there: the submodule
+/// kept signing in as that command did, which is the wrong account the clearing is for.
+#[test]
+fn a_command_handed_down_is_cleared_when_the_superproject_drops_it() {
+    let (repo, _inner) = with_submodule();
+    let at = "external/dev-scripts";
+    repo.git(["config", "core.sshCommand", "ssh -i /keys/work -p 2222"]);
+    let update = || {
+        run(async {
+            let (runner, loc) = located(&repo).await;
+            loc.submodule_init(&runner, &[at.to_owned()], false, false)
+                .await
+                .unwrap();
+        });
+    };
+    update();
+    repo.git(["config", "--unset", "core.sshCommand"]);
+
+    update();
+
+    assert_eq!(recorded_key(&repo, at), None);
+}
+
 #[test]
 fn a_repository_that_chose_the_agent_hands_its_submodules_the_agent() {
     // The agent chosen here over a key every repository is pinned to is a command naming no

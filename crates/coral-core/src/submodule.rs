@@ -843,8 +843,9 @@ impl RepoLocation {
     /// Writes one ssh command into one submodule's clone, if there is a clone yet to write it
     /// into.
     ///
-    /// Only `core.sshCommand`, rather than `set_ssh_local`, which would also unset the public
-    /// key and the credential helper that clone may have been given by hand.
+    /// Only `core.sshCommand` and the note of what was handed, rather than `set_ssh_local`,
+    /// which would also unset the public key and the credential helper that clone may have
+    /// been given by hand.
     async fn record_key(&self, runner: &GitRunner, path: &str, command: Option<&str>) {
         let Some(workdir) = self.workdir.as_ref() else {
             return;
@@ -855,15 +856,42 @@ impl RepoLocation {
             return;
         }
         let wrote = match RepoLocation::discover(runner, &at).await {
-            Ok(loc) => {
-                loc.config_put(runner, Scope::Repository, "core.sshCommand", command)
-                    .await
-            }
+            Ok(loc) => loc.put_handed_command(runner, command).await,
             Err(e) => Err(e),
         };
         if let Err(e) = wrote {
             tracing::warn!(error = %e, path, "could not record the key in the submodule");
         }
+    }
+
+    // Nothing handed clears only what Coral wrote here: a command written by hand in the
+    // submodule's own clone went on every update, though nobody had chosen anything. A key's
+    // pin and plain `ssh` are Coral's shapes; the superproject's own command, handed down
+    // whole, is told from one written by hand by what was handed, noted beside it.
+    async fn put_handed_command(
+        &self,
+        runner: &GitRunner,
+        command: Option<&str>,
+    ) -> Result<(), CoralError> {
+        const HANDED: &str = "coral.handedSshCommand";
+        let keep = if command.is_none() {
+            let now = self
+                .config_get(runner, Scope::Repository, "core.sshCommand")
+                .await?;
+            let handed = self.config_get(runner, Scope::Repository, HANDED).await?;
+            matches!(
+                crate::ssh::signs_in(now.as_deref()),
+                crate::ssh::SignsIn::Command { .. }
+            ) && now != handed
+        } else {
+            false
+        };
+        if !keep {
+            self.config_put(runner, Scope::Repository, "core.sshCommand", command)
+                .await?;
+        }
+        self.config_put(runner, Scope::Repository, HANDED, command)
+            .await
     }
 }
 
