@@ -815,7 +815,11 @@ async fn dispatch(command: Command, repo: &std::path::Path) -> output::Rendered 
             let what = coral_core::create::Cloned {
                 url: typed_path::clone_source(repo, &url),
                 parent: into.map_or_else(|| repo.to_path_buf(), |dir| repo.join(dir)),
-                name: name.filter(|n| !n.trim().is_empty()),
+                // Named after the source as typed, as git names it: after the folder `.` is, it
+                // was cloned inside itself where git refuses.
+                name: name
+                    .filter(|n| !n.trim().is_empty())
+                    .or_else(|| Some(coral_core::create::name_from_url(&url))),
                 ssh_key: ssh_key
                     .filter(|k| !k.trim().is_empty())
                     .map(|k| typed_path::key_file(repo, &k)),

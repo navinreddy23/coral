@@ -47,19 +47,37 @@ pub(crate) fn key_file(repo: &Path, typed: &str) -> String {
 // A clone's source, a local path read from the folder it was typed in, and kept with its `..` as
 // git keeps it: git runs the clone in the folder it clones into, where `../x.git` named another
 // repository. A URL, or `host:path` for ssh, is left as it is, told apart as git tells them
-// (connect.c, `url_is_local_not_ssh`).
+// (connect.c, `url_is_local_not_ssh`), unless a repository is there by that name, which git
+// takes first: read in the folder cloned into, `x:y` went to an ssh host `x`.
 pub(crate) fn clone_source(repo: &Path, url: &str) -> String {
     let local = !url.contains("://")
         && url
             .find(':')
             .is_none_or(|colon| url.find('/').is_some_and(|slash| slash < colon));
-    if !local || url.is_empty() || Path::new(url).is_absolute() {
+    if url.is_empty()
+        || Path::new(url).is_absolute()
+        || !(local || names_a_repository(&folder(repo).join(url)))
+    {
         return url.to_owned();
     }
     on_disk(repo, Path::new(url))
         .into_os_string()
         .into_string()
         .unwrap_or_else(|_| url.to_owned())
+}
+
+// Where git finds a clone's source before reading it as a URL (clone.c, `get_repo_path_1`): a
+// repository or a file naming one at the path, with `/.git`, `.git/.git` or `.git`, or a bundle.
+fn names_a_repository(at: &Path) -> bool {
+    let with = |suffix: &str| {
+        let mut path = at.as_os_str().to_owned();
+        path.push(suffix);
+        PathBuf::from(path)
+    };
+    ["/.git", "", ".git/.git", ".git", ".bundle"]
+        .into_iter()
+        .map(with)
+        .any(|path| path.is_file() || path.join("HEAD").is_file())
 }
 
 // Paths in the work tree, as paths from its top. Left as typed where there is no work tree, or

@@ -10,6 +10,8 @@ fn coral_in(dir: &Path, args: &[&str]) -> std::process::Output {
     let home = tempfile::tempdir().unwrap();
     std::process::Command::new(env!("CARGO_BIN_EXE_coral"))
         .current_dir(dir)
+        // Nothing here reaches a host: a source read as `host:path` fails at once.
+        .env("GIT_SSH_COMMAND", "false")
         .arg("--json")
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -618,6 +620,46 @@ fn a_clone_source_is_read_from_the_folder_typed_in() {
         std::fs::read_to_string(work.join("projects/cx/who")).unwrap(),
         "beside work\n"
     );
+}
+
+/// git takes a source for a local repository wherever there is one, before reading `x:y` as a
+/// host and a path: cloned into another folder, it went to an ssh host `x`.
+#[test]
+fn a_local_repository_named_like_a_host_and_a_path_is_cloned_from_there() {
+    let place = tempfile::tempdir().unwrap();
+    let work = place.path().join("work");
+    std::fs::create_dir_all(work.join("projects")).unwrap();
+    let source = TestRepo::new().write("who", "local\n").commit("local");
+    source.git(["clone", "--quiet", ".", work.join("x:y").to_str().unwrap()]);
+
+    succeeded(&coral_in(
+        &work,
+        &["clone", "x:y", "--into", "projects", "--name", "cx"],
+    ));
+
+    assert_eq!(
+        std::fs::read_to_string(work.join("projects/cx/who")).unwrap(),
+        "local\n"
+    );
+}
+
+/// git names the clone of `.` after it, which is there already, and refuses: named after the
+/// folder it is, the repository was cloned inside itself.
+#[test]
+fn the_folder_a_clone_is_typed_in_is_not_cloned_inside_itself() {
+    let repo = one_name_in_two_folders();
+    let before = repo.git(["status", "--porcelain", "--untracked-files=all"]);
+
+    for typed in [".", "./"] {
+        let out = coral_in(repo.path(), &["clone", typed]);
+
+        assert!(!out.status.success(), "{typed}");
+        assert_eq!(
+            repo.git(["status", "--porcelain", "--untracked-files=all"]),
+            before,
+            "{typed}"
+        );
+    }
 }
 
 /// `--file` alone selects no hunk: it staged every change in the repository.
