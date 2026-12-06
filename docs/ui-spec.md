@@ -478,7 +478,8 @@ character. Committing and staging or unstaging everything answer a field only in
 box: Ctrl+Enter in the code search committed the half-written message. With the start page up,
 no action on the repository beneath it runs from a key, Undo and Redo included, nor on the one
 whose tab closed last, which is still read behind the page; the palette offers only what acts
-on the window there.
+on the window there, and Recover is not among it. That page has no toolbar or status bar of the
+closed repository, and Preferences there leaves out the panes about one repository.
 
 ## Profiles
 

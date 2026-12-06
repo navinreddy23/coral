@@ -6440,6 +6440,9 @@ describe('keys pressed on the start page', () => {
     });
     const offered = () => [...document.querySelectorAll('.panel ul .label')].map((e) => e.textContent?.trim());
     expect(offered()).not.toContain('Fetch');
+    // Recover checked out and made branches there, and the ssh panes it opens are its.
+    expect(offered()).not.toContain('Recover lost work');
+    expect(offered()).not.toContain('SSH keys and commit signing');
     expect(offered().some((label) => label?.startsWith('Switch to the'))).toBe(true);
     invoke.mockClear();
 
@@ -6448,6 +6451,57 @@ describe('keys pressed on the start page', () => {
 
     await new Promise((r) => setTimeout(r, 50));
     expect(invoke.mock.calls.filter(([cmd]) => cmd === 'repo_action')).toEqual([]);
+  });
+
+  it('draw no toolbar or status bar for the repository whose tab was the last to close', async () => {
+    // Its Undo, Fetch and Push stayed up over the page, a click from acting where no tab is.
+    const { container } = await shell({
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      ssh_keys: [],
+      tab_close: { tabs: [], active: null, groups: [] },
+      repo_journal: { undo: 'commit "x"', redo: null },
+    });
+    await waitFor(() => {
+      if (!container.querySelector('button[aria-label="Undo"]')) throw new Error('no toolbar yet');
+    });
+    await fireEvent.keyDown(window, { key: 'w', code: 'KeyW', ctrlKey: true });
+    await waitFor(() => {
+      if (!container.querySelector('.start')) throw new Error('no start page yet');
+    });
+
+    expect(container.querySelector('button[aria-label="Undo"]')).toBeNull();
+    expect(container.querySelector('footer.status')).toBeNull();
+  });
+
+  it('leave the panes about one repository out of Preferences once the last tab has closed', async () => {
+    // They read and saved the repository whose tab had closed, its name in the header.
+    const { container } = await shell({
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      ssh_keys: [],
+      tab_close: { tabs: [], active: null, groups: [] },
+      experimental_read: {},
+    });
+    await fireEvent.keyDown(window, { key: 'w', code: 'KeyW', ctrlKey: true });
+    await waitFor(() => {
+      if (!container.querySelector('.start')) throw new Error('no start page yet');
+    });
+    (document.activeElement as HTMLElement | null)?.blur();
+    invoke.mockClear();
+
+    await fireEvent.keyDown(document.body, { key: ',', code: 'Comma', ctrlKey: true });
+
+    const prefs = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[aria-label="Preferences"]');
+      if (!found) throw new Error('no preferences');
+      return found;
+    });
+    const panes = [...prefs.querySelectorAll('nav button.pane')].map((b) => b.textContent?.trim());
+    expect(panes).toContain('General');
+    expect(panes).not.toContain('SSH');
+    expect(panes).not.toContain('Repository');
+    expect(prefs.querySelector('header .repo')).toBeNull();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'ssh_read')).toEqual([]);
   });
 
   it('start no shell for a repository whose tab was the last to close', async () => {

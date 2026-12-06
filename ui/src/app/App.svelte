@@ -5034,6 +5034,7 @@
         group: 'View',
         run: openPreferences,
         opens: true,
+        needsRepository: true,
       },
       {
         id: 'recover',
@@ -5041,6 +5042,7 @@
         group: 'View',
         run: openRecover,
         opens: true,
+        needsRepository: true,
       },
       {
         id: 'activity',
@@ -5103,9 +5105,14 @@
   });
 
   // Over a sheet nothing that opens a view of its own, and over the start page only what acts
-  // on the window: Fetch there fetched the repository beneath it, or one whose tab had closed.
+  // on the window: Fetch there fetched the repository beneath it, or one whose tab had closed,
+  // and Recover checked out there.
   const offered = $derived(
-    commands.filter((c) => (!overSheet || c.opens !== true) && (!onStart || c.group === 'View')),
+    commands.filter(
+      (c) =>
+        (!overSheet || c.opens !== true) &&
+        (!onStart || (c.group === 'View' && c.needsRepository !== true)),
+    ),
   );
 
   /** The pill being dragged and the one under it, so both can be marked. */
@@ -5786,10 +5793,11 @@
    * Two of its four panes are about one repository, and they were read once, when the page was
    * opened. Clicking a tab with settings up therefore left the previous repository's ssh key
    * and signing configuration on screen underneath the new tab, with nothing on the page
-   * saying which of the two it was describing.
+   * saying which of the two it was describing. None over the start page, which shows no
+   * repository: with the last tab closed, it read the one that tab had shown.
    */
   $effect(() => {
-    if (!showPrefs || loadedPath === '') return;
+    if (!showPrefs || loadedPath === '' || onStart) return;
     const path = loadedPath;
     void signing.load(path);
     void ssh.load(path);
@@ -6688,7 +6696,9 @@
     onClose={() => void shut()}
   />
 
-  {#if info && !showStart}
+  <!-- Its Undo, Fetch and Push act on the repository: over the start page left when the last
+       tab closes, that is one no tab shows. -->
+  {#if info && !onStart}
     {#if views.current.toolbar}
     <Toolbar
       repo={TabsState.title(tabs.active ?? { id: 0, path: info.path, submodule: null, group: null, missing: false })}
@@ -6758,8 +6768,8 @@
       {views}
       {identity}
       pane={prefsPane}
-      repository={loadedPath === '' ? null : loadedPath}
-      hasRepository={info !== null}
+      repository={loadedPath === '' || onStart ? null : loadedPath}
+      hasRepository={info !== null && !onStart}
       onPickGit={() => void chooseGitProgram()}
       onSwitchProfile={(id) => void changeProfile(id)}
       onDeleteProfile={(id) => void removeProfile(id)}
@@ -7455,10 +7465,10 @@
   {/if}
   </div>
 
-  <!-- Not while the new-tab page is up: the strip presents it as a tab of its own, and a line
-       naming another tab's branch under a page with no repository on it is describing
-       something that is not on screen. -->
-  {#if info && !showStart}
+  <!-- Not while the start page is up, a new tab's or the one left when the last tab closes:
+       the strip presents it as a tab of its own, and a line naming another tab's branch under
+       a page with no repository on it is describing something that is not on screen. -->
+  {#if info && !onStart}
     <StatusBar
       branch={headName}
       head={refs.groups.local.find((r) => r.short === headName)}

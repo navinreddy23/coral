@@ -15,6 +15,8 @@
      * took the keys out of sight, so it is not offered.
      */
     opens?: boolean;
+    /** Acts on or shows the open repository, so the start page, which has none, leaves it out. */
+    needsRepository?: boolean;
   }
 
   const {
