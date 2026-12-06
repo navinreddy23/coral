@@ -59,6 +59,8 @@ export class SigningState {
   done = $state<string | null>(null);
 
   #path = '';
+  /** Which listing of keys is the latest: an older one answering last replaced its list. */
+  #keysAsked = 0;
 
   /** What git will actually do here. */
   effective = $derived<SigningConfig | null>(this.scopes?.effective ?? null);
@@ -94,10 +96,26 @@ export class SigningState {
       const scopes = await signingRead(path);
       if (!current()) return;
       this.scopes = scopes;
-      await this.refreshKeys(scopes.effective, current);
+      await this.refreshKeys(this.#shownAt(scopes), current);
     } catch (e) {
       if (current()) this.error = message(e);
     }
+  }
+
+  /**
+   * Edits the other level, with the keys its form's format and program can see: left with the
+   * repository's, the app level's OpenPGP form offered ssh keys, and saving one handed gpg a
+   * path for every repository.
+   */
+  async edit(level: Level): Promise<void> {
+    if (level === this.level) return;
+    this.level = level;
+    if (this.scopes !== null) await this.refreshKeys(this.#shownAt(this.scopes));
+  }
+
+  /** What the form at the level being edited is filled with, as far as listing keys goes. */
+  #shownAt(scopes: SigningScopes): SigningConfig {
+    return this.level === 'app' ? scopes.global : scopes.effective;
   }
 
   /** Forgets the settings read, for a repository being left: saving writes to the open one. */
@@ -123,7 +141,11 @@ export class SigningState {
     // Asked for by hand, as by a load, for the repository whose pane asked: a list that came
     // back once another was showing put one repository's keys in the other's form.
     const path = this.#path;
-    const current = asked ?? (() => this.#path === path);
+    const here = asked ?? (() => this.#path === path);
+    // And only the latest: a slow gpg answering after ssh was picked filled the ssh form with
+    // gpg fingerprints, and cleared "listing" while ssh was still being asked.
+    const asking = ++this.#keysAsked;
+    const current = () => asking === this.#keysAsked && here();
     this.loadingKeys = true;
     try {
       const keys = await signingKeys(config.format, config.program);

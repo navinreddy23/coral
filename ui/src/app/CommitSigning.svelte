@@ -76,10 +76,10 @@
     repository, so the repository is the default here and the app level is the fallback.
   -->
   <div class="level" role="group" aria-label="Which settings to edit">
-    <button class:on={signing.level === 'repo'} onclick={() => (signing.level = 'repo')}>
+    <button class:on={signing.level === 'repo'} onclick={() => void signing.edit('repo')}>
       This repository
     </button>
-    <button class:on={signing.level === 'app'} onclick={() => (signing.level = 'app')}>
+    <button class:on={signing.level === 'app'} onclick={() => void signing.edit('app')}>
       All repositories
     </button>
     {#if signing.level === 'repo'}

@@ -624,3 +624,80 @@ describe('keys listed for a repository left meanwhile', () => {
     expect(signing.loadingKeys).toBe(false);
   });
 });
+
+const GPG_KEYS: SigningKey[] = [
+  { id: 'AAAA111122223333444455556666777788889999', label: 'Ada <ada@home.example> (gpg)', expires: null, expired: false },
+];
+const SSH_KEYS: SigningKey[] = [
+  { id: '/home/ada/.ssh/id_ed25519.pub', label: 'ssh-ed25519 ada@laptop', expires: null, expired: false },
+];
+
+/** The app level signs with OpenPGP; this repository overrides the format to SSH_KEYS. */
+const SSH_HERE: SigningScopes = {
+  effective: { format: 'ssh', program: '', key: '/home/ada/.ssh/id_ed25519.pub', signCommits: true, signTags: false },
+  global: { format: 'openpgp', program: '', key: 'AAAA111122223333444455556666777788889999', signCommits: true, signTags: false },
+  local: { format: 'ssh', program: null, key: '/home/ada/.ssh/id_ed25519.pub', signCommits: null, signTags: null },
+};
+
+describe('keys listed for the format the form shows', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === 'signing_read' || cmd === 'signing_set_app' || cmd === 'signing_set_repo') return SSH_HERE;
+      if (cmd === 'signing_keys') return args['format'] === 'ssh' ? SSH_KEYS : GPG_KEYS;
+      throw new Error(`unstubbed ${cmd}`);
+    });
+  });
+
+  it('lists the app level’s own format’s keys once All repositories is chosen', async () => {
+    const signing = new SigningState();
+    await signing.load('/work/repo');
+    const { container } = render(CommitSigning, { props: { signing } });
+    const all = [...container.querySelectorAll<HTMLButtonElement>('.level button')].find((b) =>
+      b.textContent?.includes('All repositories'),
+    ) as HTMLButtonElement;
+    await fireEvent.click(all);
+    await new Promise((r) => setTimeout(r, 30));
+
+    const format = container.querySelector<HTMLSelectElement>('#fmt')?.value;
+    const offered = [...container.querySelectorAll<HTMLOptionElement>('#key option')].map((o) => o.textContent?.trim());
+    const asked = invoke.mock.calls.filter(([c]) => c === 'signing_keys').map(([, a]) => (a as { format: string }).format);
+    expect({ format, offered, asked }).toEqual({
+      format: 'openpgp',
+      offered: ['<None>', GPG_KEYS[0]?.label],
+      asked: ['ssh', 'openpgp'],
+    });
+  });
+
+  it('keeps the list for the format shown when an older listing answers last', async () => {
+    let slowGpg: (v: SigningKey[]) => void = () => undefined;
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === 'signing_read') return { ...SSH_HERE, effective: SSH_HERE.global, local: { format: null, program: null, key: null, signCommits: null, signTags: null } };
+      if (cmd === 'signing_keys') {
+        if (args['format'] === 'ssh') return SSH_KEYS;
+        return new Promise<SigningKey[]>((r) => (slowGpg = r));
+      }
+      throw new Error(`unstubbed ${cmd}`);
+    });
+    const signing = new SigningState();
+    const loading = signing.load('/work/repo');
+    const { container } = render(CommitSigning, { props: { signing } });
+    const format = await waitFor(() => {
+      const found = container.querySelector<HTMLSelectElement>('#fmt');
+      if (!found) throw new Error('no form');
+      return found;
+    });
+    format.value = 'ssh';
+    await fireEvent.change(format);
+    await waitFor(() => {
+      if (signing.keys !== SSH_KEYS && signing.keys.length !== 1) throw new Error('ssh not listed');
+    });
+    slowGpg(GPG_KEYS);
+    await loading;
+    await new Promise((r) => setTimeout(r, 20));
+    const offered = [...container.querySelectorAll<HTMLOptionElement>('#key option')].map((o) => o.textContent?.trim());
+    // The form's own key stays offered, marked as not in the keyring, until another is picked.
+    expect(offered).toContain(SSH_KEYS[0]?.label);
+    expect(offered).not.toContain(GPG_KEYS[0]?.label);
+  });
+});
