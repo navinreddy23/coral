@@ -2584,13 +2584,16 @@
 
   /**
    * Whether the remote's branch, as last read, says the host has this one. Not where the
-   * remote pushes anywhere but where it fetches: git pushes to every push URL and files the
-   * branch as pushed once any of them takes it, and with the host refusing it, the request
-   * opened from the host's own.
+   * remote pushes to several URLs, not all of them where it fetches: git pushes to every one
+   * and files the branch as pushed once any of them takes it, and with the host refusing it,
+   * the request opened from the host's own. One push URL files it only when that one took it,
+   * as for https fetched and ssh pushed to, where taken for nothing the request pushed again
+   * each time and a teammate's commit since turned it away.
    */
   function filedAsPushed(remote: string, branch: string): boolean {
     const there = remotes.list.find((r) => r.name === remote);
-    return (there?.pushesWhereItFetches ?? false) && holdsBranch(refs.all, remote, branch);
+    const filesWhatLanded = there !== undefined && (there.pushesWhereItFetches || there.pushUrls.length === 1);
+    return filesWhatLanded && holdsBranch(refs.all, remote, branch);
   }
 
   /**

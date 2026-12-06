@@ -212,9 +212,10 @@ up branches or the host account after its server is placed, does not open under 
 another dialog that came meanwhile; it is opened again from where it was. A request opened from
 a branch the remote does not hold as it is here pushes it first, and opens once that push lands,
 whether or not the clone files a remote branch for it; a push turned away and answered opens it
-only once the remote holds the branch as it is here. A remote that pushes anywhere but where it
-fetches is taken to hold nothing: git files the branch as pushed once any push URL takes it, and
-the request opened from the host's own branch, which had turned it away.
+only once the remote holds the branch as it is here. A remote that pushes to several URLs, not
+all of them where it fetches, is taken to hold nothing: git files the branch as pushed once any
+of them takes it, and the request opened from the host's own branch, which had turned it away.
+One push URL, an ssh one beside an https fetch, files it only once that URL has taken it.
 
 Context menus — local branch: checkout, rename, delete, push, pull, set upstream, stop tracking
 it, merge into current, rebase current onto, compare with another ref, create PR/MR, hide, solo,
