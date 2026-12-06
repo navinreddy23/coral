@@ -174,6 +174,33 @@ describe("the merge tool", () => {
     expect(used).toHaveBeenCalledOnce();
   });
 
+  it("neither puts right nor lets go of a message for a step answered once another repository is shown", async () => {
+    // The identity was asked over the other tab, written there, and its own merge continued;
+    // and the message edited for this one went.
+    const merge = state([]);
+    let shown = "/repo";
+    vi.spyOn(merge, "path", "get").mockImplementation(() => shown);
+    const step = vi.spyOn(merge, "step").mockImplementation(async () => {
+      shown = "/other";
+      merge.error = "Author identity unknown\n\n*** Please tell me who you are.";
+      return false;
+    });
+    const refused = vi.fn(async () => true);
+    const used = vi.fn();
+    const { container } = render(MergeTool, {
+      props: { merge, onDone: noop, message: () => "Parser a and b", onMessageUsed: used, onRefused: refused },
+    });
+    const cont = [...container.querySelectorAll("header button")].find(
+      (b) => b.textContent?.trim() === "Continue",
+    ) as HTMLButtonElement;
+    await fireEvent.click(cont);
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(step).toHaveBeenCalledOnce();
+    expect(refused).not.toHaveBeenCalled();
+    expect(used).not.toHaveBeenCalled();
+  });
+
   it("will not continue while a file is still conflicted", () => {
     const { container } = render(MergeTool, {
       props: { merge: state([conflicted()]), onDone: noop },

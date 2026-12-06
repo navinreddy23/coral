@@ -1315,14 +1315,22 @@
       await worktree.stage(worktree.unstaged.map((f) => f.path), true);
     }
     if (!commitDraft.ready(worktree)) return;
-    await worktree.commit(
+    const at = info.path;
+    const visit = visitOf(at);
+    const refused = await worktree.commit(
       commitDraft.message,
       commitDraft.amend,
       repoConfig.config?.signsOff ?? false,
       commitDraft.coAuthors,
     );
-    if (worktree.error) {
-      if (needsIdentity(worktree.error)) await offerToSayWhoYouAre();
+    // Refused once another tab is in front, where its panel is not: unsaid, the message was
+    // cleared as if committed.
+    if (refused !== null && !inFront(at, visit)) {
+      toasts.push('error', 'Nothing committed', refused, at);
+      return;
+    }
+    if (refused !== null) {
+      if (needsIdentity(refused)) await offerToSayWhoYouAre();
       return;
     }
     commitDraft.clear();
@@ -3627,7 +3635,7 @@
     if (choice !== 'gitea' && choice !== 'gitlab' && choice !== 'github') return;
     if (!inFront(at, visit)) return;
     const before = openDialogs();
-    await hosting.declare(choice);
+    await hosting.declare(choice, () => inFront(at, visit));
     // The sign-in is for this repository's server, in its own tab: over another, the token
     // given went to that tab's host to be checked.
     if (!inFront(at, visit)) return;
@@ -4006,8 +4014,20 @@
    * check a token when it is stored, so an expired one is not refused until the first request.
    */
   async function signInToHost(token: string) {
-    await hosting.signIn(token);
-    if (hosting.error === null) showHostAccount = false;
+    // Shown only where it was asked: under another profile on the same repository, that
+    // profile was shown signed in with a token of its own, and its Sign out dropped it. And
+    // only that sheet closes: closed in another tab, its half-typed token went with it.
+    const at = info?.path;
+    const visit = visitOf(at);
+    const asked = () => inFront(at, visit);
+    await hosting.signIn(token, asked);
+    if (asked() && hosting.error === null) showHostAccount = false;
+  }
+
+  async function signOutOfHost() {
+    const at = info?.path;
+    const visit = visitOf(at);
+    await hosting.signOut(() => inFront(at, visit));
   }
 
   function openRecover() {
@@ -5872,7 +5892,10 @@
       if (now.has(id)) continue;
       for (const path of seen) if (!still.has(path)) gone.add(path);
     }
-    for (const path of gone) closedAway.set(path, (closedAway.get(path) ?? 0) + 1);
+    for (const path of gone) {
+      closedAway.set(path, (closedAway.get(path) ?? 0) + 1);
+      ssh.closedAway(path);
+    }
     shownBy = now;
   });
 
@@ -7643,7 +7666,7 @@
     shared={hosting.shared}
     error={hosting.error}
     onSignIn={(token) => void signInToHost(token)}
-    onSignOut={() => void hosting.signOut()}
+    onSignOut={() => void signOutOfHost()}
     onOpenUrl={(url) => void openInBrowser(url)}
     onClose={() => {
       showHostAccount = false;

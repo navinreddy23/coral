@@ -65,20 +65,28 @@ export class HostingState {
    * Says what kind of server the remote is on, for one that could not be told from its name,
    * and reads the host again as that kind.
    */
-  async declare(kind: Exclude<HostView['host'], null>['kind']): Promise<void> {
+  async declare(
+    kind: Exclude<HostView['host'], null>['kind'],
+    asked: () => boolean = () => true,
+  ): Promise<void> {
     const server = this.view?.unplaced;
     const path = this.#path;
     if (!server || path === '') return;
+    const current = () => this.#path === path && asked();
     try {
       const view = await hostingDeclare(path, server, kind);
       // Kept for the server whichever tab is in front now, but shown only in its own: written
       // over another tab's view, that tab was offered this server's sign-in, and the token
-      // given there was sent to its own host.
-      if (this.#path !== path) return;
+      // given there was sent to its own host. Under another profile, the same repository's is
+      // read again with that profile's token: the asking one's was shown as its own.
+      if (!current()) {
+        if (this.#path === path) await this.load(path);
+        return;
+      }
       this.view = view;
       this.error = null;
     } catch (e) {
-      if (this.#path === path) this.error = messageOf(e);
+      if (current()) this.error = messageOf(e);
       return;
     }
     if (this.available) await this.refresh();
@@ -164,13 +172,18 @@ export class HostingState {
     await Promise.all(Array.from({ length: AT_ONCE }, next));
   }
 
-  /** Stores a token for the profile at the window. Never touches the shared one. */
-  async signIn(tokenValue: string): Promise<void> {
+  /**
+   * Stores a token for the profile at the window. Never touches the shared one.
+   *
+   * `asked` says whether the window is still where it was asked: the same repository may be
+   * in front under another profile by the answer, which the token is not that profile's.
+   */
+  async signIn(tokenValue: string, asked: () => boolean = () => true): Promise<void> {
     const path = this.#path;
     // Stored for this repository's server whichever tab is in front by the answer, and shown
     // only in its own: written over another tab's view, that tab named this server, and its
     // Sign out then dropped its own token.
-    const current = () => this.#path === path && front.admits(path);
+    const current = () => this.#path === path && front.admits(path) && asked();
     this.error = null;
     try {
       const view = await hostingLogin(path, tokenValue);
@@ -182,12 +195,12 @@ export class HostingState {
     }
   }
 
-  async signOut(): Promise<void> {
+  async signOut(asked: () => boolean = () => true): Promise<void> {
     // The last failure was about the token being forgotten. Left up, the panel reported a
     // rejection of a token that is no longer there.
     this.error = null;
     const path = this.#path;
-    const current = () => this.#path === path && front.admits(path);
+    const current = () => this.#path === path && front.admits(path) && asked();
     try {
       const view = await hostingLogout(path);
       if (!current()) return;

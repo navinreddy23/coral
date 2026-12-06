@@ -118,9 +118,18 @@ export class WorktreeState {
     await this.#run(() => deletePaths(path, tracked, untracked));
   }
 
-  async commit(message: string, amend = false, signoff = false, coAuthors: string[] = []): Promise<void> {
-    if (message.trim().length === 0) return;
-    await this.#run(() => commitStaged(this.#path, message, amend, null, signoff, coAuthors));
+  /**
+   * Records what is staged. Resolves to git's refusal, or null once committed, whichever
+   * repository is shown by then: its own panel is not, and the window says which happened.
+   */
+  async commit(
+    message: string,
+    amend = false,
+    signoff = false,
+    coAuthors: string[] = [],
+  ): Promise<string | null> {
+    if (message.trim().length === 0) return 'the message is empty';
+    return this.#run(() => commitStaged(this.#path, message, amend, null, signoff, coAuthors));
   }
 
   /**
@@ -132,8 +141,9 @@ export class WorktreeState {
     await this.#run(() => commitStaged(this.#path, '', false, { how: 'fixup', target }));
   }
 
-  async #run(action: () => Promise<Status>): Promise<void> {
-    if (!this.#path) return;
+  /** Runs a change, and resolves to git's refusal of it, or null once it is made. */
+  async #run(action: () => Promise<Status>): Promise<string | null> {
+    if (!this.#path) return 'no repository is open';
     // Which repository this belongs to. A status for the one being left answers after the
     // switch and would otherwise be shown under the new one's name.
     const path = this.#path;
@@ -145,11 +155,12 @@ export class WorktreeState {
     this.error = null;
     try {
       const status = await action();
-      if (this.#path !== path || !front.admits(path)) return;
-      this.status = status;
+      if (this.#path === path && front.admits(path)) this.status = status;
+      return null;
     } catch (e) {
-      if (this.#path !== path || !front.admits(path)) return;
-      this.error = messageOf(e);
+      const refused = messageOf(e);
+      if (this.#path === path && front.admits(path)) this.error = refused;
+      return refused;
     } finally {
       if (ticket === this.#runs) this.busy = false;
     }

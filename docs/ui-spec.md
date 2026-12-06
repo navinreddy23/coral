@@ -487,7 +487,11 @@ repository whose last tab closed while others stayed open, once it is opened aga
 into a submodule and back in the same tab, or removing a profile not in use, puts nothing away.
 A repository is put away when the last tab to have shown it closes, so a submodule a tab still
 open once stepped into stays, as a tab switched away from does. A server's kind told to the
-window, and a sign-in or sign-out, land only in their own tab. The palette
+window, and a sign-in or sign-out, land only in their own tab and profile; under another
+profile on the same repository the server is read again with that profile's token. A key
+test's host question, and a merge step's refusal, are not asked in another tab, or over the
+repository put away and opened again. A commit refused once another tab is in front says so in
+a toast and keeps its message. The palette
 offers only what acts on the window there, and Recover is not among it. That page has no
 toolbar or status bar of the closed repository, and Preferences there leaves out the panes about
 one repository. An item chosen from a menu once a dialog has come up beneath it runs nothing;

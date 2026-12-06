@@ -38,19 +38,27 @@
 
   /** Runs a step, and runs it once more if what stopped it has been put right. */
   async function run(step: 'continue' | 'skip'): Promise<boolean> {
-    if (await send(step)) return true;
+    const at = merge.path;
+    if (await send(step, at)) return true;
+    // Refused once another repository is shown: put right there, the identity was written into
+    // that one and its own operation continued.
+    if (merge.path !== at) return false;
     // git's refusal comes back as what the step stopped on, not as an error: it exited, and
     // said why.
     const refused = merge.error ?? (merge.stopped === '' ? null : merge.stopped);
     if (refused === null || !(await onRefused(refused))) return false;
-    return send(step);
+    return send(step, at);
   }
 
-  /** One step, with the edited message when continuing, letting the message go once used. */
-  async function send(step: 'continue' | 'skip'): Promise<boolean> {
+  /**
+   * One step, with the edited message when continuing, letting the message go once used: by a
+   * step that went through, or one that stopped here with git's own in its place.
+   */
+  async function send(step: 'continue' | 'skip', at: string): Promise<boolean> {
     const words = step === 'continue' ? message() : null;
     const done = await merge.step(step, words);
-    if (words !== null && (done || merge.operation?.prepared !== words)) onMessageUsed();
+    const here = merge.path === at;
+    if (words !== null && (done || (here && merge.operation?.prepared !== words))) onMessageUsed();
     return done;
   }
 

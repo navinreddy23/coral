@@ -73,6 +73,11 @@ export class SshState {
    * trusting it ran the old profile's key test again.
    */
   #left = 0;
+  /**
+   * How many times each repository has been put away by the last tab showing it closing while
+   * others stayed open: reopened, the old test's host question was asked over it.
+   */
+  #closed = new Map<string, number>();
   #askTrust: AskTrust;
 
   /** The repository read, which a save writes to. */
@@ -139,6 +144,11 @@ export class SshState {
     this.testing = false;
   }
 
+  /** A repository put away by the last tab to show it closing while others stay open. */
+  closedAway(path: string): void {
+    this.#closed.set(path, (this.#closed.get(path) ?? 0) + 1);
+  }
+
   /**
    * Tries `key` against every remote of the open repository, without saving anything.
    *
@@ -149,7 +159,12 @@ export class SshState {
     const path = this.#path;
     if (path === '' || !front.admits(path)) return;
     const left = this.#left;
-    const current = () => this.#left === left && this.#path === path && front.admits(path);
+    const closed = this.#closed.get(path) ?? 0;
+    const current = () =>
+      this.#left === left &&
+      (this.#closed.get(path) ?? 0) === closed &&
+      this.#path === path &&
+      front.admits(path);
     this.testing = true;
     this.error = null;
     this.tested = null;

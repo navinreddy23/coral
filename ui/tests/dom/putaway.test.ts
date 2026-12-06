@@ -1073,3 +1073,606 @@ describe('a sign-in answering after another tab was chosen', () => {
     expect(chipNow).toEqual(['bob/other at https://github.com']);
   });
 });
+
+const AGENT = { useAgent: true, privateKey: '', publicKey: '', command: null, credentialHelper: '' };
+const SCOPES = {
+  effective: AGENT,
+  global: AGENT,
+  local: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
+  inherited: null,
+  remotes: ['origin'],
+};
+const PREFS = {
+  profile_list: registryOf('work'),
+  ssh_read: SCOPES,
+  ssh_read_app: AGENT,
+  signing_read: signingScopes(),
+  repo_config_read: null,
+  experimental_git: { chosen: { kind: 'system' }, candidates: [], effective: '/usr/bin/git' },
+  repo_identity: { effective: { name: 'Ada', email: 'ada@example.invalid' }, local: { name: null, email: null } },
+};
+
+async function startKeyTest(container: HTMLElement) {
+  await openSettings({ getByLabelText: (l: string) => container.querySelector(`[aria-label="${l}"]`) as HTMLElement });
+  const button = await waitFor(() => {
+    const found = [...document.querySelectorAll<HTMLButtonElement>('nav button.pane')].find((b) => b.textContent?.trim() === 'SSH');
+    if (!found) throw new Error('no SSH pane');
+    return found;
+  });
+  await fireEvent.click(button);
+  const test = await waitFor(() => {
+    const found = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Test this key');
+    if (!found || found.disabled) throw new Error('no test button');
+    return found;
+  });
+  await fireEvent.click(test);
+  await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'ssh_test')).toBe(true));
+}
+
+const UNKNOWN = {
+  code: 'unknown_host_key',
+  message: 'Host key verification failed.',
+  hostKey: { host: 'git.example.invalid', kind: 'ED25519', fingerprint: 'SHA256:abc' },
+};
+
+describe('a key test, and its repository put away by closing its only tab beside another', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  for (const prefsOpen of [false, true]) {
+    it(`asks nothing once REPO was closed beside OTHER and reopened (settings ${prefsOpen ? 'left open' : 'closed'} across the close)`, async () => {
+      let fail: (e: unknown) => void = () => undefined;
+      const { container } = twoTabs({
+        ...PREFS,
+        ssh_test: () =>
+          new Promise((_, reject) => {
+            fail = reject;
+          }),
+        ssh_trust_host_key: null,
+      });
+      await rowsUp(container);
+      await startKeyTest(container);
+      if (!prefsOpen) {
+        await fireEvent.click([...document.querySelectorAll<HTMLButtonElement>('.prefs button.shut')][0] as HTMLElement);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      await closeActive('repo');
+      await waitFor(() => {
+        if (opensOf(OTHER) < 1) throw new Error('other not open');
+      });
+      await rowsUp(container);
+      if (prefsOpen) {
+        await fireEvent.click([...document.querySelectorAll<HTMLButtonElement>('.prefs button.shut')][0] as HTMLElement);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      await reopenFromRecent(container, REPO, opensOf(REPO));
+      await new Promise((r) => setTimeout(r, 50));
+      fail(UNKNOWN);
+      await new Promise((r) => setTimeout(r, 150));
+      const asked = document.body.textContent?.includes('Trust git.example.invalid?') ?? false;
+      const trust = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === 'Trust');
+      if (trust) {
+        await new Promise((r) => setTimeout(r, 600));
+        await fireEvent.click(trust);
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      const tabsNow = [...container.querySelectorAll('nav.bar .tab')].map((t) => t.textContent?.trim());
+      expect({
+        tabsNow,
+        asked,
+        trusted: invoke.mock.calls.filter(([cmd]) => cmd === 'ssh_trust_host_key').length,
+        tests: invoke.mock.calls.filter(([cmd]) => cmd === 'ssh_test').map(([, a]) => (a as { path: string }).path),
+      }).toEqual({ tabsNow, asked: false, trusted: 0, tests: [REPO] });
+    });
+  }
+
+  it('control: asks nothing once the LAST tab closed and REPO was reopened', async () => {
+    let fail: (e: unknown) => void = () => undefined;
+    const { container } = twoTabs({
+      ...PREFS,
+      ssh_test: () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+      ssh_trust_host_key: null,
+    });
+    await rowsUp(container);
+    // Close OTHER first, so REPO's is the last tab.
+    await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][1] as HTMLElement);
+    await waitFor(() => {
+      if (opensOf(OTHER) < 1) throw new Error('other not open');
+    });
+    await rowsUp(container);
+    await closeActive('other');
+    await waitFor(() => {
+      if (opensOf(REPO) < 2) throw new Error('repo not back');
+    });
+    await rowsUp(container);
+    await startKeyTest(container);
+    await fireEvent.click([...document.querySelectorAll<HTMLButtonElement>('.prefs button.shut')][0] as HTMLElement);
+    await new Promise((r) => setTimeout(r, 50));
+    await closeActive('repo');
+    await new Promise((r) => setTimeout(r, 100));
+    const line = await waitFor(() => {
+      const found = [...container.querySelectorAll<HTMLButtonElement>('.start button.repo')].find((b) => b.title === REPO);
+      if (!found) throw new Error('no recent entry');
+      return found;
+    });
+    const before = opensOf(REPO);
+    await fireEvent.click(line);
+    await waitFor(() => {
+      if (opensOf(REPO) <= before) throw new Error('not reopened');
+    });
+    await rowsUp(container);
+    await new Promise((r) => setTimeout(r, 50));
+    fail(UNKNOWN);
+    await new Promise((r) => setTimeout(r, 150));
+    const asked = document.body.textContent?.includes('Trust git.example.invalid?') ?? false;
+    expect(asked).toBe(false);
+  });
+});
+
+describe('a key test with Settings open across its repository closing beside another, and opened again there', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('asks nothing about the host', async () => {
+    let fail: (e: unknown) => void = () => undefined;
+    const { container } = twoTabs({
+      ...PREFS,
+      ssh_test: () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+      ssh_trust_host_key: null,
+    });
+    await rowsUp(container);
+    await startKeyTest(container);
+    await closeActive('repo');
+    await waitFor(() => {
+      if (opensOf(OTHER) < 1) throw new Error('other not open');
+    });
+    await rowsUp(container);
+    await waitFor(() => {
+      if (!invoke.mock.calls.some(([cmd, a]) => cmd === 'ssh_read' && (a as { path: string }).path === OTHER)) throw new Error('other ssh not read');
+    });
+    await fireEvent.click([...document.querySelectorAll<HTMLButtonElement>('.prefs button.shut')][0] as HTMLElement);
+    await new Promise((r) => setTimeout(r, 50));
+    await reopenFromRecent(container, REPO, opensOf(REPO));
+    const reads = invoke.mock.calls.filter(([cmd, a]) => cmd === 'ssh_read' && (a as { path: string }).path === REPO).length;
+    await openSettings({ getByLabelText: (l: string) => container.querySelector(`[aria-label="${l}"]`) as HTMLElement });
+    await waitFor(() => {
+      if (invoke.mock.calls.filter(([cmd, a]) => cmd === 'ssh_read' && (a as { path: string }).path === REPO).length <= reads) throw new Error('repo ssh not read again');
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    fail(UNKNOWN);
+    await new Promise((r) => setTimeout(r, 150));
+    const asked = document.body.textContent?.includes('Trust git.example.invalid?') ?? false;
+    expect(asked).toBe(false);
+  });
+});
+
+describe('a sign-in or sign-out begun under one profile, answering under another on the same repository', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+  const HOST = { kind: 'gitea', origin: 'https://git.example.invalid', owner: 'ada', repo: 'notes' };
+
+  /** Both profiles have REPO in their tab 1; each has its own token source for the host. */
+  function sameRepoTwoProfiles(tokens: Record<string, string>, over: Record<string, unknown>) {
+    let profile = 'work';
+    const session = () => ({ tabs: [{ id: 1, path: REPO, group: null, submodule: null }], active: 1, groups: [] });
+    const table = answers({
+      profile_list: () => registryOf(profile),
+      profile_switch: (a: { id: string }) => {
+        profile = a.id;
+        return { registry: registryOf(profile), session: session(), recents: [] };
+      },
+      session_get: () => session(),
+      tab_activate: () => session(),
+      hosting_status: () => ({ host: HOST, detail: null, token: tokens[profile] }),
+      hosting_pull_requests: [],
+      hosting_checks: { state: 'none', runs: [] },
+      ...over,
+    });
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+      const answer = table[cmd];
+      if (answer instanceof Error) throw answer;
+      return typeof answer === 'function' ? (answer as (x: unknown, p: string) => unknown)(args, profile) : answer;
+    });
+    return { view: render(App), profile: () => profile };
+  }
+
+  async function openSheet(container: HTMLElement) {
+    const chip = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[title="ada/notes at https://git.example.invalid"]');
+      if (!found) throw new Error('no host chip');
+      return found;
+    });
+    await fireEvent.click(chip);
+    return waitFor(() => {
+      const sheet = document.querySelector<HTMLElement>('[aria-label="Gitea account"]');
+      if (!sheet) throw new Error('no sheet');
+      return sheet;
+    });
+  }
+
+  async function toPersonal(container: HTMLElement) {
+    await fireEvent.click(container.querySelector('.strip .chip') as HTMLElement);
+    const personal = await waitFor(() => {
+      const found = [...document.querySelectorAll('.menu button')].find((b) => b.textContent?.includes('Personal'));
+      if (!found) throw new Error('no personal item');
+      return found as HTMLElement;
+    });
+    await fireEvent.click(personal);
+    await waitFor(() => {
+      if (!container.querySelector('.strip .chip')?.textContent?.includes('Personal')) throw new Error('still work');
+    });
+    await rowsUp(container);
+    await waitFor(() => {
+      if (invoke.mock.calls.filter(([cmd]) => cmd === 'hosting_status').length < 2) throw new Error('host not read again');
+    });
+    await new Promise((r) => setTimeout(r, 50));
+  }
+
+  it('sign-in: Personal (on the shared token) is not shown as signed in with a token of its own', async () => {
+    let release: (v: unknown) => void = () => undefined;
+    const tokens: Record<string, string> = { work: 'none', personal: 'shared' };
+    const { view } = sameRepoTwoProfiles(tokens, {
+      hosting_login: (_a: unknown, p: string) =>
+        new Promise((resolve) => {
+          release = () => {
+            tokens[p] = 'own';
+            resolve({ host: HOST, detail: null, token: 'own' });
+          };
+        }),
+      hosting_logout: () => ({ host: HOST, detail: null, token: 'none' }),
+    });
+    const { container } = view;
+    await rowsUp(container);
+    const sheet = await openSheet(container);
+    await fireEvent.input(sheet.querySelector('input[type="password"]') as HTMLInputElement, { target: { value: 'work-token' } });
+    await fireEvent.click([...sheet.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Sign in') as HTMLElement);
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'hosting_login')).toBe(true));
+    // Closed while the host checks the token, then the profile chip.
+    await fireEvent.click([...sheet.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Close') as HTMLElement);
+    await toPersonal(container);
+    release(null);
+    await new Promise((r) => setTimeout(r, 200));
+    const again = await openSheet(container);
+    const state = again.querySelector('.state')?.textContent?.trim();
+    const out = [...again.querySelectorAll('button')].find((b) => b.classList.contains('out'))?.textContent?.trim();
+    expect({ backendSaysPersonalUses: tokens.personal, state, out }).toEqual({
+      backendSaysPersonalUses: 'shared',
+      state: 'Signed in for every profile, with the token the command line stored.',
+      out: 'Sign out everywhere',
+    });
+  });
+
+  it('sign-out: Personal (with a token of its own) is not shown as having none', async () => {
+    let release: (v: unknown) => void = () => undefined;
+    const tokens: Record<string, string> = { work: 'own', personal: 'own' };
+    const { view } = sameRepoTwoProfiles(tokens, {
+      hosting_logout: (_a: unknown, p: string) =>
+        new Promise((resolve) => {
+          release = () => {
+            tokens[p] = 'none';
+            resolve({ host: HOST, detail: null, token: 'none' });
+          };
+        }),
+    });
+    const { container } = view;
+    await rowsUp(container);
+    const sheet = await openSheet(container);
+    await fireEvent.click([...sheet.querySelectorAll('button')].find((b) => b.classList.contains('out')) as HTMLElement);
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'hosting_logout')).toBe(true));
+    await fireEvent.click([...sheet.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Close') as HTMLElement);
+    await toPersonal(container);
+    release(null);
+    await new Promise((r) => setTimeout(r, 200));
+    const again = await openSheet(container);
+    const state = again.querySelector('.state')?.textContent?.trim();
+    expect({ backendSaysPersonalUses: tokens.personal, state }).toEqual({
+      backendSaysPersonalUses: 'own',
+      state: 'Signed in as Personal. No other profile can see this token.',
+    });
+  });
+});
+
+describe('a server placed under one profile, answering under another on the same repository', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+  const HOST = { kind: 'gitea', origin: 'https://git.example.invalid', owner: 'ada', repo: 'notes' };
+
+  it('Personal (on the shared token) is not shown as signed in with a token of its own', async () => {
+    let profile = 'work';
+    let placed = false;
+    const tokens: Record<string, string> = { work: 'own', personal: 'shared' };
+    let release: () => void = () => undefined;
+    const session = () => ({ tabs: [{ id: 1, path: REPO, group: null, submodule: null }], active: 1, groups: [] });
+    const table = answers({
+      profile_list: () => registryOf(profile),
+      profile_switch: (a: { id: string }) => {
+        profile = a.id;
+        return { registry: registryOf(profile), session: session(), recents: [] };
+      },
+      session_get: () => session(),
+      tab_activate: () => session(),
+      hosting_status: () => (placed ? { host: HOST, detail: null, token: tokens[profile] } : { host: null, detail: null, token: 'none', unplaced: 'git.example.invalid' }),
+      hosting_declare: () => {
+        const asked = profile;
+        return new Promise((resolve) => {
+          release = () => {
+            placed = true;
+            resolve({ host: HOST, detail: null, token: tokens[asked] });
+          };
+        });
+      },
+      hosting_pull_requests: [],
+      hosting_checks: { state: 'none', runs: [] },
+    });
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+      const answer = table[cmd];
+      if (answer instanceof Error) throw answer;
+      return typeof answer === 'function' ? (answer as (x: unknown) => unknown)(args) : answer;
+    });
+    const { container } = render(App);
+    await rowsUp(container);
+    const place = await waitFor(() => {
+      const found = container.querySelector<HTMLButtonElement>('button[title="Say what git.example.invalid runs"]');
+      if (!found) throw new Error('no server to place');
+      return found;
+    });
+    await fireEvent.click(place);
+    await fireEvent.click(await waitFor(() => {
+      const found = [...container.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === 'Gitea or Forgejo');
+      if (!found) throw new Error('no question');
+      return found;
+    }));
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'hosting_declare')).toBe(true));
+    await fireEvent.click(container.querySelector('.strip .chip') as HTMLElement);
+    await fireEvent.click(await waitFor(() => {
+      const found = [...document.querySelectorAll('.menu button')].find((b) => b.textContent?.includes('Personal'));
+      if (!found) throw new Error('no personal item');
+      return found as HTMLElement;
+    }));
+    await waitFor(() => {
+      if (!container.querySelector('.strip .chip')?.textContent?.includes('Personal')) throw new Error('still work');
+    });
+    await rowsUp(container);
+    await waitFor(() => {
+      if (invoke.mock.calls.filter(([cmd]) => cmd === 'hosting_status').length < 2) throw new Error('host not read again');
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    await new Promise((r) => setTimeout(r, 200));
+    const chip = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[title="ada/notes at https://git.example.invalid"]');
+      if (!found) throw new Error('no host chip');
+      return found;
+    });
+    await fireEvent.click(chip);
+    const sheet = await waitFor(() => {
+      const s = document.querySelector<HTMLElement>('[aria-label="Gitea account"]');
+      if (!s) throw new Error('no sheet');
+      return s;
+    });
+    expect({ backend: tokens.personal, state: sheet.querySelector('.state')?.textContent?.trim() }).toEqual({
+      backend: 'shared',
+      state: 'Signed in for every profile, with the token the command line stored.',
+    });
+  });
+});
+
+describe('a sign-in answering while another tab\'s account sheet is open', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+  const GITEA = { host: { kind: 'gitea', origin: 'https://git.example.invalid', owner: 'ada', repo: 'notes' }, detail: null, token: 'none' };
+  const GITHUB = { host: { kind: 'github', origin: 'https://github.com', owner: 'bob', repo: 'other' }, detail: null, token: 'none' };
+
+  it('leaves OTHER\'s sheet, and what is typed in it, up', async () => {
+    let release: (v: unknown) => void = () => undefined;
+    const { container } = twoTabs({
+      hosting_status: (a: { path: string }) => (a.path === REPO ? GITEA : GITHUB),
+      hosting_login: () => new Promise((resolve) => { release = resolve; }),
+      hosting_pull_requests: [],
+      hosting_checks: { state: 'none', runs: [] },
+    });
+    await rowsUp(container);
+    await fireEvent.click(await waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[title="ada/notes at https://git.example.invalid"]');
+      if (!found) throw new Error('no host chip');
+      return found;
+    }));
+    const field = await waitFor(() => {
+      const f = document.querySelector<HTMLInputElement>('[aria-label="Gitea account"] input[type="password"]');
+      if (!f) throw new Error('no sheet');
+      return f;
+    });
+    await fireEvent.input(field, { target: { value: 'tok-for-gitea' } });
+    await fireEvent.click([...document.querySelectorAll<HTMLButtonElement>('[aria-label="Gitea account"] button')].find((b) => b.textContent?.trim() === 'Sign in') as HTMLElement);
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'hosting_login')).toBe(true));
+    await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][1] as HTMLElement);
+    await waitFor(() => {
+      if (opensOf(OTHER) < 1) throw new Error('other not open');
+    });
+    await rowsUp(container);
+    await fireEvent.click(await waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[title="bob/other at https://github.com"]');
+      if (!found) throw new Error('other host not shown');
+      return found;
+    }));
+    const otherField = await waitFor(() => {
+      const f = document.querySelector<HTMLInputElement>('[aria-label="GitHub account"] input[type="password"]');
+      if (!f) throw new Error('no github sheet');
+      return f;
+    });
+    await fireEvent.input(otherField, { target: { value: 'half-typed' } });
+    release({ ...GITEA, token: 'own' });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(document.querySelector('[aria-label="GitHub account"]')).not.toBeNull();
+  });
+});
+
+describe('a merge continued, refused for want of an identity after a switch to another tab', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('continues nothing in OTHER, and writes no identity there', async () => {
+    let refuse: (e: unknown) => void = () => undefined;
+    const steps: Array<{ path: string; step: string; message: string | null }> = [];
+    const applied: string[] = [];
+    const merging = { state: 'merge', labels: { ours: 'ours', theirs: 'theirs', swapped: false }, progress: null, headName: 'master', stoppedAt: null, interactive: false, resumable: true };
+    const { container } = twoTabs({
+      profile_list: registryOf('work'),
+      profile_set_settings: registryOf('work'),
+      profile_apply_here: (a: { path: string }) => {
+        applied.push(a.path);
+        return null;
+      },
+      repo_operation: merging,
+      repo_conflicts: [],
+      operation_step: (a: { path: string; step: string; message: string | null }) => {
+        steps.push(a);
+        if (steps.length === 1) return new Promise((_, reject) => { refuse = reject; });
+        return { completed: true, state: 'clean', conflicts: [], message: '' };
+      },
+    });
+    await rowsUp(container);
+    const go = await waitFor(() => {
+      const b = [...container.querySelectorAll<HTMLButtonElement>('button.primary')].find((x) => x.textContent?.trim() === 'Continue');
+      if (!b || b.disabled) throw new Error('no continue');
+      return b;
+    });
+    await fireEvent.click(go);
+    await waitFor(() => expect(steps.length).toBe(1));
+    await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][1] as HTMLElement);
+    await waitFor(() => {
+      if (opensOf(OTHER) < 1) throw new Error('other not open');
+    });
+    await rowsUp(container);
+    await new Promise((r) => setTimeout(r, 50));
+    refuse({ code: 'git_exit', message: 'Author identity unknown\n\n*** Please tell me who you are.\n\nfatal: unable to auto-detect email address' });
+    const asked = await waitFor(() => {
+      const d = [...document.querySelectorAll('[role="dialog"]')].find((x) => x.textContent?.includes('Git does not know who you are'));
+      if (!d) throw new Error('not asked');
+      return d as HTMLElement;
+    }).catch(() => null);
+    if (asked) {
+      await fireEvent.input(asked.querySelector('input') as HTMLInputElement, { target: { value: 'Ada' } });
+      await fireEvent.click([...asked.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'OK') as HTMLElement);
+      const second = await waitFor(() => {
+        const d = [...document.querySelectorAll('[role="dialog"]')].find((x) => x.textContent?.includes('And an address'));
+        if (!d) throw new Error('no address question');
+        return d as HTMLElement;
+      });
+      await fireEvent.input(second.querySelector('input') as HTMLInputElement, { target: { value: 'ada@example.invalid' } });
+      await fireEvent.click([...second.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'OK') as HTMLElement);
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const front = container.querySelector('nav.bar .tab.active, nav.bar .tab[aria-selected="true"]')?.textContent?.trim();
+    expect({ front, askedOverOther: asked !== null, applied, steps: steps.map((s) => `${s.step} ${s.path}`) }).toEqual({
+      front,
+      askedOverOther: false,
+      applied: [],
+      steps: [`continue ${REPO}`],
+    });
+    expect(container.querySelector('.error')?.textContent ?? '').not.toContain('Please tell me who you are');
+  });
+
+  it('says nothing in OTHER of where the step in REPO stopped', async () => {
+    let stop: (out: unknown) => void = () => undefined;
+    const merging = { state: 'merge', labels: { ours: 'ours', theirs: 'theirs', swapped: false }, progress: null, headName: 'master', stoppedAt: null, interactive: false, resumable: true };
+    const { container } = twoTabs({
+      profile_list: registryOf('work'),
+      repo_operation: merging,
+      repo_conflicts: [],
+      operation_step: () => new Promise((resolve) => { stop = resolve; }),
+    });
+    await rowsUp(container);
+    await fireEvent.click(await waitFor(() => {
+      const b = [...container.querySelectorAll<HTMLButtonElement>('button.primary')].find((x) => x.textContent?.trim() === 'Continue');
+      if (!b || b.disabled) throw new Error('no continue');
+      return b;
+    }));
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'operation_step')).toBe(true));
+    await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][1] as HTMLElement);
+    await waitFor(() => {
+      if (opensOf(OTHER) < 1) throw new Error('other not open');
+    });
+    await rowsUp(container);
+
+    stop({ completed: false, state: 'merge', conflicts: [], message: 'error: commit-msg hook of REPO refused the message' });
+    await new Promise((r) => setTimeout(r, 150));
+
+    expect(container.textContent).not.toContain('commit-msg hook of REPO');
+  });
+});
+
+describe('a commit refused by its hook after a switch to another tab', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('keeps the message that was not committed', async () => {
+    let refuse: (e: unknown) => void = () => undefined;
+    const { container } = twoTabs({
+      repo_status: { entries: [{ path: 'a.txt', staged: 'modified', worktree: null, conflict: null }], conflicted: [] },
+      commit_staged: () => new Promise((_, reject) => { refuse = reject; }),
+    });
+    await rowsUp(container);
+    await waitFor(() => {
+      if (!container.querySelector('button.row.wip')) throw new Error('no working copy row yet');
+    });
+    await fireEvent.click(container.querySelector('button.row.wip') as HTMLButtonElement);
+    const summary = await waitFor(() => {
+      const s = container.querySelector<HTMLInputElement>('input.summary');
+      if (!s) throw new Error('no staging panel yet');
+      return s;
+    });
+    summary.value = 'Explain the long change';
+    await fireEvent.input(summary);
+    await fireEvent.click(container.querySelector('button.commit') as HTMLButtonElement);
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'commit_staged')).toBe(true));
+    await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][1] as HTMLElement);
+    await waitFor(() => {
+      if (opensOf(OTHER) < 1) throw new Error('other not open');
+    });
+    await rowsUp(container);
+    await new Promise((r) => setTimeout(r, 50));
+    refuse({ code: 'git_exit', message: 'git commit exited with 1: pre-commit hook: lint failed' });
+    await new Promise((r) => setTimeout(r, 200));
+    await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][0] as HTMLElement);
+    await waitFor(() => {
+      if (opensOf(REPO) < 2) throw new Error('repo not back');
+    });
+    await rowsUp(container);
+    await fireEvent.click(await waitFor(() => {
+      const w = container.querySelector<HTMLButtonElement>('button.row.wip');
+      if (!w) throw new Error('no wip');
+      return w;
+    }));
+    const again = await waitFor(() => {
+      const s = container.querySelector<HTMLInputElement>('input.summary');
+      if (!s) throw new Error('no staging panel yet');
+      return s;
+    });
+    expect(again.value).toBe('Explain the long change');
+    expect(document.body.textContent).toContain('Nothing committed');
+    expect(document.body.textContent).toContain('pre-commit hook: lint failed');
+  });
+});
