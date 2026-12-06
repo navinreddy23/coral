@@ -554,6 +554,27 @@ impl RepoLocation {
         )))
     }
 
+    /// This repository's own `key` as git reads it here: the working tree's `config.worktree`
+    /// over the repository's file, which `--local` alone skips.
+    pub(crate) async fn config_get_here(
+        &self,
+        runner: &GitRunner,
+        key: &str,
+    ) -> Result<Option<String>, CoralError> {
+        if !self.config_worktree_sets(runner, key).await? {
+            return self.config_get(runner, Scope::Repository, key).await;
+        }
+        let cmd = GitCommand::read("config", self.display_path()).args([
+            "config",
+            "--worktree",
+            "--includes",
+            "--get",
+            key,
+        ]);
+        let out = runner.output(cmd).await?;
+        Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_owned()))
+    }
+
     /// Whether git reads `key` here from the working tree's own `config.worktree`, over the
     /// repository's file a save writes.
     pub(crate) async fn config_worktree_sets(

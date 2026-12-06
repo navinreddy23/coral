@@ -745,6 +745,57 @@ fn a_key_handed_down_behind_an_include_is_cleared_when_the_superproject_drops_it
     );
 }
 
+/// The superproject's working tree reads its own `config.worktree` over the repository's file,
+/// and the submodule was handed the file's: here the key the working tree moved off.
+#[test]
+fn a_submodule_is_handed_what_the_superproject_s_working_tree_reads() {
+    let (repo, _inner) = with_submodule();
+    let at = "external/dev-scripts";
+    repo.git(["config", "extensions.worktreeConfig", "true"]);
+    repo.git(["config", "core.sshCommand", &command_for("/keys/repo")]);
+    repo.git([
+        "config",
+        "--worktree",
+        "core.sshCommand",
+        &command_for("/keys/tree"),
+    ]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_init(&runner, &[at.to_owned()], false, false)
+            .await
+            .unwrap();
+    });
+
+    assert_eq!(recorded_key(&repo, at), Some(command_for("/keys/tree")));
+}
+
+/// A `.git` in the submodule's path that git does not take for a repository sent discovery up
+/// to the superproject, and the submodule's key went over the superproject's own command.
+#[test]
+fn a_key_for_a_submodule_with_a_broken_clone_goes_nowhere_else() {
+    let (repo, _inner) = with_submodule();
+    let at = "external/dev-scripts";
+    let own = "ssh -o ServerAliveInterval=30 -i /keys/superproject";
+    repo.git(["config", "core.sshCommand", own]);
+    repo.git(["submodule", "deinit", "--quiet", "--force", at]);
+    std::fs::create_dir_all(repo.path().join(at).join(".git")).unwrap();
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.set_submodule_ssh(&runner, at, Some("/keys/submodule-only"))
+            .await
+            .unwrap();
+    });
+
+    assert_eq!(repo.git(["config", "--local", "core.sshCommand"]), own);
+    let note = repo
+        .command(["config", "--local", "--get", "coral.handedSshCommand"])
+        .output()
+        .expect("spawn git");
+    assert!(!note.status.success(), "{note:?}");
+}
+
 /// A key handed down and then dropped in the superproject still goes from the submodule.
 #[test]
 fn a_key_handed_down_is_cleared_when_the_superproject_drops_it() {

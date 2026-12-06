@@ -363,14 +363,16 @@ impl RepoLocation {
 
     /// What this repository itself sets, which is what a submodule inherits.
     ///
-    /// `--local` alone. A key set at the app level needs no help: the submodule's own git reads
-    /// the same global configuration. It is this repository's that is lost, because a submodule
-    /// is a different repository and reads none of it. That includes a command naming no key,
-    /// which is how this repository chooses the agent over a key every other one is pinned to:
-    /// handed nothing, the submodule's git would read that pin.
+    /// This repository's own alone. A key set at the app level needs no help: the submodule's
+    /// own git reads the same global configuration. It is this repository's that is lost,
+    /// because a submodule is a different repository and reads none of it. That includes a
+    /// command naming no key, which is how this repository chooses the agent over a key every
+    /// other one is pinned to: handed nothing, the submodule's git would read that pin. And the
+    /// working tree's `config.worktree` where git reads it: the repository's file alone handed
+    /// on a key the working tree had moved off.
     async fn superproject_ssh(&self, runner: &GitRunner) -> Result<SuperprojectSsh, CoralError> {
         let Some(command) = self
-            .config_get(runner, Scope::Repository, "core.sshCommand")
+            .config_get_here(runner, "core.sshCommand")
             .await?
             .filter(|c| !c.trim().is_empty())
         else {
@@ -856,7 +858,13 @@ impl RepoLocation {
             return;
         }
         let wrote = match RepoLocation::discover(runner, &at).await {
-            Ok(loc) => loc.put_handed_command(runner, command).await,
+            Ok(loc) if is_clone_at(&loc, &at) => loc.put_handed_command(runner, command).await,
+            // A `.git` git does not take for a repository: discovery went up to this one, and
+            // the submodule's key went over its own command.
+            Ok(_) => Err(CoralError::Refused {
+                label: "hand the key down",
+                detail: format!("{path}/.git is not a repository git can open"),
+            }),
             Err(e) => Err(e),
         };
         if let Err(e) = wrote {
@@ -964,6 +972,14 @@ fn partly(updated: &[String], failed: Vec<(String, CoralError)>) -> Result<(), C
             verb(names.len()),
         ),
     })
+}
+
+fn is_clone_at(loc: &RepoLocation, at: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().ok();
+    loc.workdir
+        .as_deref()
+        .and_then(real)
+        .is_some_and(|top| Some(top) == real(at))
 }
 
 #[cfg(test)]
