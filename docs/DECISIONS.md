@@ -1334,7 +1334,8 @@ folder cloned into, and one made by `init`, is read whole from the folder `--rep
 relative, cloned a second time further down, and a repository made from `--repo x/.git` went
 inside `.git`. The window's form shows the same name before it clones, a bundle file's
 aside, which only the engine can tell from the disk. A submodule URL
-relative to the remote, `../lib`, is refused outside the top, as git refuses it, and a
+relative to the remote, `../lib`, is refused outside the top, as git refuses it, read as the
+engine trims it before handing it on: ` ../lib` got past the check, and a
 submodule named with a trailing `/`, as a shell completes it, is that submodule. A conflict is
 resolved only on a path with one: by delete, a mistyped name took a file nobody asked about
 with its edits, and marked as edited, its working copy was staged over what was staged. Kept

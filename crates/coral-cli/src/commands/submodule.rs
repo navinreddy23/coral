@@ -78,8 +78,9 @@ pub async fn add(path: &Path, new: &NewSubmodule) -> Result<Added, CoralError> {
     let here = crate::typed_path::file_from_top(&loc, path, ".")?;
     // git reads a URL starting `./` or `../` against the superproject's own remote, and refuses
     // one in a subfolder: read at the top here, `../lib` added another repository than the one
-    // beside the folder.
-    if here != "." && (new.url.starts_with("./") || new.url.starts_with("../")) {
+    // beside the folder. As the engine hands it to git, trimmed.
+    let url = new.url.trim();
+    if here != "." && (url.starts_with("./") || url.starts_with("../")) {
         return Err(CoralError::Refused {
             label: "add the submodule",
             detail: "a URL relative to the superproject's remote can only be given at its top"

@@ -482,6 +482,28 @@ fn a_submodule_added_from_a_subfolder_without_a_path_is_refused() {
     assert!(!repo.path().join(".gitmodules").exists());
 }
 
+/// git refuses a URL relative to the superproject's remote from a subfolder, and the engine
+/// trims what it hands git: checked as typed, ` ../lib.git` got past the refusal and was added.
+#[test]
+fn a_url_relative_to_the_remote_is_refused_in_a_subfolder_however_it_is_spaced() {
+    let repo = one_name_in_two_folders();
+    for url in ["../lib.git", " ../lib.git", "\t./lib.git"] {
+        let out = coral_in(&repo.path().join("docs"), &["submodule-add", url, "m"]);
+
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.status.success(), "{url:?}");
+        assert!(
+            said.contains("can only be given at its top"),
+            "{url:?}: {said}"
+        );
+        assert!(!repo.path().join(".gitmodules").exists());
+    }
+}
+
 /// `--repo .git` typed where there is none is the folder it was typed in, not the top.
 #[test]
 fn the_git_folder_named_where_there_is_none_reads_paths_from_there() {
