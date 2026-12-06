@@ -181,7 +181,8 @@ describe('what the picker calls the target', () => {
       (b) => b.textContent?.trim() === 'Start rebase',
     ) as HTMLButtonElement;
     await fireEvent.click(start);
-    await vi.waitFor(() => expect(stopped).toHaveBeenCalledWith(said, false));
+    // With the repository it ran in, none here, the list having been set rather than read.
+    await vi.waitFor(() => expect(stopped).toHaveBeenCalledWith(said, false, ''));
     expect(done).not.toHaveBeenCalled();
   });
 

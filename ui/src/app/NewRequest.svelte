@@ -51,6 +51,12 @@
 
   const ready = $derived(title.trim().length > 0 && target !== '' && target !== source && !busy);
 
+  /** Whether this form is still up: closed, its answer has no form of its own to close. */
+  let up = true;
+  $effect(() => () => {
+    up = false;
+  });
+
   async function create() {
     busy = true;
     error = null;
@@ -69,9 +75,9 @@
       }
       const made = await hostingCreate(path, title.trim(), body.trim(), from, onto, draft);
       onOpened(made, path);
-      // Answered with another repository in front, this form is gone and the one up is that
-      // repository's: closed, what was typed in it went with it.
-      if (stands()) onClose();
+      // Answered with another repository in front, or this form closed and another opened
+      // since, the form up is not this one: closed, what was typed in it went with it.
+      if (up && stands()) onClose();
     } catch (e) {
       error = messageOf(e);
     } finally {

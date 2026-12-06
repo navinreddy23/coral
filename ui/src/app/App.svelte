@@ -776,6 +776,8 @@
   let submoduleKey = $state<SubmoduleSsh | null>(null);
   /** The form that adds a submodule is open. */
   let showNewSubmodule = $state(false);
+  /** How many times that form has been opened, so an add closes only the one it came from. */
+  let newSubmoduleForm = 0;
   /** True when the panel was opened to choose a key, so it opens on the key. */
   let submoduleOnKey = $state(false);
   /** The context menu on screen, if any. */
@@ -1263,8 +1265,7 @@
    * Told before the walk, which takes seconds on a large repository, so the tool does not say
    * "Every file is resolved" until it ends; and only while the rebase's tab is in front.
    */
-  async function rebaseStopped(message: string, conflicted: boolean) {
-    const path = rebase.path;
+  async function rebaseStopped(message: string, conflicted: boolean, path: string) {
     if (info?.path !== path) {
       // Another tab in front: said, and named, as an action that stopped there is.
       const said = outcomeToast('rebase', 'rebase', message, conflicted, true);
@@ -6327,10 +6328,16 @@
     // The keys are on this machine rather than in the repository; see `openSubmodulePanel`.
     void ssh.loadKeys();
     showNewSubmodule = true;
+    newSubmoduleForm += 1;
   }
 
   async function addSubmodule(request: SubmoduleRequest) {
-    if (await act({ kind: 'submoduleAdd', ...request })) showNewSubmodule = false;
+    // Landed once the form was closed and another opened, in another repository or this one,
+    // closing it took what was typed there.
+    const form = newSubmoduleForm;
+    if ((await act({ kind: 'submoduleAdd', ...request })) && form === newSubmoduleForm) {
+      showNewSubmodule = false;
+    }
   }
 
   /**

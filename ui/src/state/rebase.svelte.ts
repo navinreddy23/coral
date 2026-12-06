@@ -141,12 +141,15 @@ export class RebaseState {
   async start(): Promise<ActionOutcome | null> {
     const onto = this.onto;
     if (onto === null || this.invalid) return null;
+    // Answered once the picker was closed and opened again, in another repository say, the
+    // list up is that one's: closed, how it was arranged went with it.
+    const asked = this.#asked;
     this.busy = true;
     this.error = null;
     try {
       const todo: Todo = { items: this.items };
       const outcome = await rebaseStart(this.#path, onto, todo);
-      this.close();
+      if (asked === this.#asked) this.close();
       return outcome;
     } catch (e) {
       this.error = messageOf(e);

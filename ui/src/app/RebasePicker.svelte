@@ -24,8 +24,11 @@
   }: {
     rebase: RebaseState;
     onDone: () => void;
-    /** It stopped, at a conflict or where the list asked it to; git's words, and which. */
-    onStopped: (message: string, conflicted: boolean) => void;
+    /**
+     * It stopped, at a conflict or where the list asked it to; git's words, which, and the
+     * repository it stopped in.
+     */
+    onStopped: (message: string, conflicted: boolean, path: string) => void;
   } = $props();
 
   const steps: { step: Step; hint: string }[] = [
@@ -40,9 +43,11 @@
   let dragging = $state<number | null>(null);
 
   async function run() {
+    // The repository it runs in, read before: the picker may be another's by the answer.
+    const at = rebase.path;
     const outcome = await rebase.start();
     if (outcome === null) return;
-    if (outcome.stopped) onStopped(outcome.message, outcome.conflicted);
+    if (outcome.stopped) onStopped(outcome.message, outcome.conflicted, at);
     else onDone();
   }
 

@@ -2480,3 +2480,189 @@ describe('a repository open in a second tab on a subfolder, the one in front clo
     expect({ active: active(), asked: refusalQuestion(container) }).toEqual({ active: 2, asked: 'asked' });
   });
 });
+
+describe('a request answering after a switch away and back, a new form opened meanwhile', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it("leaves REPO's new form, and what is typed in it, up", async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    const created: string[] = [];
+    const topic = bref('refs/heads/topic', 'topic', { kind: 'local_branch' }, 2);
+    const theirs = bref('refs/remotes/origin/topic', 'origin/topic', { kind: 'remote_branch', remote: 'origin' }, 2);
+    const { view } = tabsOf([{ id: 1, path: REPO }, { id: 2, path: OTHER }], 1, (p) => p, {
+      hosting_status: { host: { kind: 'github', origin: 'https://github.com', owner: 'ada', repo: 'notes' }, detail: null, token: 'shared' },
+      repo_refs: () => [...masterFollowsOrigin(), topic, theirs],
+      hosting_create: (a: { path: string }) => {
+        created.push(a.path);
+        if (created.length === 1) return new Promise((r) => { answer = r; });
+        return { number: 8, title: 'x', url: '', state: 'open', author: '', draft: false };
+      },
+    });
+    const { container } = view;
+    async function openForm(at: string, n: number) {
+      await waitFor(() => expect(invoke.mock.calls.filter(([cmd, a]) => cmd === 'hosting_status' && (a as { path: string }).path === at).length).toBeGreaterThanOrEqual(n));
+      await new Promise((r) => setTimeout(r, 30));
+      const dots = await waitFor(() => {
+        const found = container.querySelector('[title="What can be done with topic"]');
+        if (!found) throw new Error('no topic yet');
+        return found as HTMLElement;
+      });
+      await fireEvent.click(dots);
+      const open = await waitFor(() => {
+        const found = [...container.querySelectorAll('.menu .label')].find((e) => e.textContent?.trim() === 'Open a pull request from topic');
+        if (!found) throw new Error('no request item');
+        return found.closest('button') as HTMLButtonElement;
+      });
+      await fireEvent.click(open);
+      return waitFor(() => {
+        const found = container.querySelector<HTMLButtonElement>('button.go');
+        if (!found) throw new Error('no form');
+        return found;
+      });
+    }
+    await rowsUp(container);
+    await fireEvent.click(await openForm(REPO, 1));
+    await waitFor(() => expect(created).toEqual([REPO]));
+    await fireEvent.click(pick(container, 1));
+    await waitFor(() => {
+      if (opensOf(OTHER) < 1) throw new Error('other not open');
+    });
+    await rowsUp(container);
+    await fireEvent.click(pick(container, 0));
+    await waitFor(() => {
+      if (opensOf(REPO) < 2) throw new Error('repo not back');
+    });
+    await rowsUp(container);
+    await openForm(REPO, 2);
+    const field = container.querySelector<HTMLInputElement>('[aria-label^="New pull request"] input') as HTMLInputElement;
+    field.value = 'Second request, typed in REPO, half done';
+    await fireEvent.input(field);
+    answer({ number: 7, title: 'topic', url: '', state: 'open', author: '', draft: false });
+    await new Promise((r) => setTimeout(r, 200));
+    const still = container.querySelector<HTMLInputElement>('[aria-label^="New pull request"] input');
+    expect({ formUp: still !== null, typed: still?.value ?? null }).toEqual({ formUp: true, typed: 'Second request, typed in REPO, half done' });
+  });
+});
+
+describe('a submodule added in one repository landing while another has its own form open', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  async function openAdd(container: HTMLElement) {
+    const link = await waitFor(() => {
+      const b = [...container.querySelectorAll<HTMLButtonElement>('button.link')].find((x) => x.textContent?.trim() === 'Add one');
+      if (!b) throw new Error('no add-one link');
+      return b;
+    });
+    await fireEvent.click(link);
+    return waitFor(() => {
+      const s = container.querySelector<HTMLElement>('[aria-label="Add a submodule"]');
+      if (!s) throw new Error('no sheet');
+      return s;
+    });
+  }
+
+  it("leaves OTHER's form, and the URL typed in it, up", async () => {
+    let land: (v: unknown) => void = () => undefined;
+    const sent: string[] = [];
+    const { view } = tabsOf([{ id: 1, path: REPO }, { id: 2, path: OTHER }], 1, (p) => p, {
+      repo_action: (a: { path: string; action: { kind: string } }) => {
+        sent.push(`${a.action.kind} ${a.path}`);
+        if (a.action.kind === 'submoduleAdd') return new Promise((r) => { land = r; });
+        return { what: a.action.kind, conflicted: false, stopped: false, message: '' };
+      },
+    });
+    const { container } = view;
+    await rowsUp(container);
+    const sheet = await openAdd(container);
+    const url = sheet.querySelector('input') as HTMLInputElement;
+    url.value = 'https://example.invalid/lib.git';
+    await fireEvent.input(url);
+    await fireEvent.click([...sheet.querySelectorAll<HTMLButtonElement>('button.primary')][0] as HTMLButtonElement);
+    await waitFor(() => expect(sent).toEqual([`submoduleAdd ${REPO}`]));
+    await fireEvent.click(pick(container, 1));
+    await waitFor(() => {
+      if (opensOf(OTHER) < 1) throw new Error('other not open');
+    });
+    await rowsUp(container);
+    const other = await openAdd(container);
+    const otherUrl = other.querySelector('input') as HTMLInputElement;
+    otherUrl.value = 'https://example.invalid/typed-in-other.git';
+    await fireEvent.input(otherUrl);
+    land({ what: 'submoduleAdd', conflicted: false, stopped: false, message: '' });
+    await new Promise((r) => setTimeout(r, 200));
+    const still = container.querySelector<HTMLElement>('[aria-label="Add a submodule"] input') as HTMLInputElement | null;
+    expect({ formUp: still !== null, typed: still?.value ?? null }).toEqual({ formUp: true, typed: 'https://example.invalid/typed-in-other.git' });
+  });
+});
+
+describe('an interactive rebase stopping while another tab is in front', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  async function openPicker(container: HTMLElement) {
+    const row = container.querySelectorAll<HTMLElement>('li.row')[2] as HTMLElement;
+    await fireEvent.contextMenu(row);
+    const item = await waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>('.menu button')].find((b) => /interactively/u.test(b.textContent ?? ''));
+      if (!found || found.disabled) throw new Error('no interactive item');
+      return found;
+    });
+    await fireEvent.click(item);
+    return waitFor(() => {
+      const d = document.querySelector<HTMLElement>('[aria-label="Rebase"]');
+      if (!d || d.querySelectorAll('li').length === 0) throw new Error('no picker');
+      return d;
+    });
+  }
+
+  for (const otherPicker of [true, false]) {
+    it(otherPicker ? "with OTHER's own picker open: leaves it up, and still says REPO stopped" : 'control: OTHER with no picker: says REPO stopped', async () => {
+      let stop: (v: unknown) => void = () => undefined;
+      const started: string[] = [];
+      const todo = (a: { path: string }) => ({ items: [
+        { step: 'pick', oid: 'a'.repeat(40), summary: `first of ${a.path}`, message: null },
+        { step: 'pick', oid: 'b'.repeat(40), summary: `second of ${a.path}`, message: null },
+      ] });
+      const { view } = tabsOf([{ id: 1, path: REPO }, { id: 2, path: OTHER }], 1, (p) => p, {
+        rev_ancestry: 'diverged',
+        commit_note: null,
+        repo_notes: [],
+        rebase_todo: todo,
+        rebase_start: (a: { path: string }) => {
+          started.push(a.path);
+          return new Promise((r) => { stop = r; });
+        },
+      });
+      const { container } = view;
+      await rowsUp(container);
+      const mine = await openPicker(container);
+      await fireEvent.click([...mine.querySelectorAll<HTMLButtonElement>('button.primary')][0] as HTMLButtonElement);
+      await waitFor(() => expect(started).toEqual([REPO]));
+      await fireEvent.click(pick(container, 1));
+      await waitFor(() => {
+        if (opensOf(OTHER) < 1) throw new Error('other not open');
+      });
+      await rowsUp(container);
+      await new Promise((r) => setTimeout(r, 50));
+      if (otherPicker) {
+        const theirs = await openPicker(container);
+        expect(theirs.textContent).toContain('first of /other');
+      }
+      const before = invoke.mock.calls.filter(([c, a]) => c === 'repo_operation' && (a as { path: string }).path === OTHER).length;
+      stop({ what: 'rebase', conflicted: true, stopped: true, message: 'CONFLICT (content): Merge conflict in only-in-REPO.txt' });
+      await new Promise((r) => setTimeout(r, 300));
+      const pickerUp = document.querySelector('[aria-label="Rebase"]') !== null;
+      const toasts = [...document.querySelectorAll('.toast')].map((t) => (t.textContent ?? '').replace(/\s+/gu, ' ').trim());
+      const otherReloaded = invoke.mock.calls.filter(([c, a]) => c === 'repo_operation' && (a as { path: string }).path === OTHER).length - before;
+      expect({ pickerUp, toldOfStop: toasts.some((t) => /repo/u.test(t) && /rebase/iu.test(t)) }).toEqual({ pickerUp: otherPicker, toldOfStop: true });
+    });
+  }
+});
