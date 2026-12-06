@@ -147,10 +147,10 @@ impl RepoLocation {
             // which is the ordinary result of applying a series twice. git otherwise stops and
             // asks, in the middle of a series, with no way for the window to answer.
             PatchLanding::Commit => GitCommand::write("am", self.display_path())
-                .args(["am", "--3way", "--empty=drop"])
+                .args(["am", "--3way", "--empty=drop", "--"])
                 .args(files.iter().map(|f| f.as_os_str())),
             PatchLanding::WorkingTree => GitCommand::write("apply", self.display_path())
-                .args(["apply", "--3way"])
+                .args(["apply", "--3way", "--"])
                 .args(files.iter().map(|f| f.as_os_str())),
         };
         let before = self.landing_print(runner).await;

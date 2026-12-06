@@ -574,6 +574,15 @@ fn with_mainline(cmd: GitCommand, mainline: Option<u32>) -> GitCommand {
     }
 }
 
+// git reads `-` as `@{-1}`, the branch checked out before, as the first revision of a
+// cherry-pick or revert, and not once `--end-of-options` stands there instead. See
+// `run_sequencer` in git's builtin/revert.c.
+fn dash_as_previous<'a>(revs: &[&'a str]) -> Vec<&'a str> {
+    revs.iter()
+        .map(|rev| if *rev == "-" { "@{-1}" } else { rev })
+        .collect()
+}
+
 /// git's output as a terminal would have shown it.
 ///
 /// Progress is redrawn with carriage returns rather than newlines: rebase writes
@@ -731,6 +740,7 @@ impl RepoLocation {
         commit: bool,
         mainline: Option<u32>,
     ) -> Result<OpOutcome, CoralError> {
+        let revs = &dash_as_previous(revs);
         let mut cmd = GitCommand::write("cherry-pick", self.display_path())
             .args(["cherry-pick", "--no-edit"]);
         cmd = with_mainline(cmd, mainline);
@@ -790,7 +800,7 @@ impl RepoLocation {
         let cmd = GitCommand::write("revert", self.display_path()).args(["revert", "--no-edit"]);
         let cmd = with_mainline(cmd, mainline)
             .arg("--end-of-options")
-            .args(revs);
+            .args(dash_as_previous(revs));
         self.run_stoppable(runner, cmd).await
     }
 

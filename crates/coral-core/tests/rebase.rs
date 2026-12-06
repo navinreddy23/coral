@@ -661,6 +661,53 @@ async fn a_patch_already_in_the_working_tree_says_so() {
     assert_eq!(again.message, coral_core::patch::ALREADY_APPLIED);
 }
 
+/// A patch file named like an option reached `am` and `apply` as one: `--skip` named as the
+/// file while an `am` waited on a conflict threw the staged resolution away with the patch,
+/// and one in the working tree named `-R.patch` was refused as an unknown switch.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_patch_file_named_like_an_option_is_not_read_as_one() {
+    let runner = GitRunner::discover().await.unwrap();
+    let source = TestRepo::new().write("a.txt", "one\n").commit("base");
+    let source = source.write("a.txt", "two\n").commit("the change");
+    let out = tempfile::tempdir().unwrap();
+    let loc = RepoLocation::discover(&runner, source.path())
+        .await
+        .unwrap();
+    let files = loc.format_patch(&runner, "HEAD", out.path()).await.unwrap();
+    let target = TestRepo::new().write("a.txt", "one\n").commit("base");
+    let target = target.write("a.txt", "other\n").commit("ours");
+    let there = RepoLocation::discover(&runner, target.path())
+        .await
+        .unwrap();
+    let stopped = there
+        .apply_patches(&runner, &files, PatchLanding::Commit)
+        .await
+        .unwrap();
+    assert!(!stopped.completed, "{stopped:?}");
+    let state = there.op_state();
+    std::fs::write(target.path().join("a.txt"), "resolved\n").unwrap();
+    target.git(["add", "a.txt"]);
+
+    let named = [std::path::PathBuf::from("--skip")];
+    let _ = there
+        .apply_patches(&runner, &named, PatchLanding::Commit)
+        .await;
+    assert_eq!(there.op_state(), state);
+    assert_eq!(target.git(["show", ":a.txt"]).trim(), "resolved");
+
+    let fresh = TestRepo::new().write("a.txt", "one\n").commit("base");
+    std::fs::copy(&files[0], fresh.path().join("-R.patch")).unwrap();
+    let here = RepoLocation::discover(&runner, fresh.path()).await.unwrap();
+    let named = [std::path::PathBuf::from("-R.patch")];
+    here.apply_patches(&runner, &named, PatchLanding::WorkingTree)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(fresh.path().join("a.txt")).unwrap(),
+        "two\n"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn naming_no_patch_file_is_refused_rather_than_run() {
     let runner = GitRunner::discover().await.unwrap();

@@ -111,6 +111,27 @@ async fn skip_as_a_revision_leaves_a_stopped_operation_and_its_resolution() {
     }
 }
 
+/// `-` is git's name for the branch checked out before, as the first revision of a
+/// cherry-pick or revert; read past `--end-of-options`, it was a bad revision.
+#[tokio::test]
+async fn a_dash_picks_and_reverts_from_the_branch_checked_out_before() {
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    repo.git(["checkout", "--quiet", "-b", "side"]);
+    let repo = repo.write("b.txt", "b\n").commit("side work");
+    repo.git(["checkout", "--quiet", "main"]);
+    let (runner, loc) = open(&repo).await;
+
+    let picked = loc.cherry_pick(&runner, &["-"], true, None).await.unwrap();
+    assert!(picked.completed, "{picked:?}");
+    assert!(repo.path().join("b.txt").exists());
+
+    repo.git(["checkout", "--quiet", "side"]);
+    repo.git(["checkout", "--quiet", "main"]);
+    let reverted = loc.revert(&runner, &["-"], None).await.unwrap();
+    assert!(reverted.completed, "{reverted:?}");
+    assert!(!repo.path().join("b.txt").exists());
+}
+
 /// More revisions the command line took after `--`: a merge of `--squash` squashed in the
 /// branch's upstream, a rebase from `--root` replayed every commit, and moving tag
 /// `--create-reflog` moved the tag named as where it goes.
