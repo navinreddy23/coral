@@ -191,6 +191,7 @@
   import TitleStrip from './TitleStrip.svelte';
   import Rail from './Rail.svelte';
   import { TabsState, type Session } from '../state/tabs.svelte';
+  import { PutAway } from '../state/putaway';
   import { ViewsState, type PanelState } from '../state/views.svelte';
   import { UpdateState } from '../state/update.svelte';
   import { AutoFetchState } from '../state/autofetch.svelte';
@@ -1235,13 +1236,13 @@
    * How many times each repository has been put away by the last tab showing it closing while
    * others stayed open: reopened, a push that answered there asked its question in the new tab.
    */
-  const closedAway = new Map<string, number>();
+  const closedAway = new PutAway((path) => ssh.closedAway(path));
   /** Every repository each open tab has shown, by tab, to tell when the last to show one closes. */
   let shownBy = new Map<number, Set<string>>();
 
   /** The count a wait for `path` begins under; both only grow, so their sum moves with either. */
   function visitOf(path: string | undefined): number {
-    return visits + (path === undefined ? 0 : (closedAway.get(path) ?? 0));
+    return visits + (path === undefined ? 0 : closedAway.count(path));
   }
 
   async function readJournal(path: string) {
@@ -5583,6 +5584,7 @@
       if (left()) return;
       front.alias(opened.path);
       foundAt.set(path, opened.path);
+      closedAway.found(path, opened.path);
       info = opened;
       if (tabs.active?.missing === true) void tabs.refresh();
       // Read once, here. Every await below is a turn in which another tab can be chosen, and
@@ -5913,10 +5915,10 @@
       if (now.has(id)) continue;
       for (const path of named(seen)) if (!still.has(path)) gone.add(path);
     }
-    for (const path of gone) {
-      closedAway.set(path, (closedAway.get(path) ?? 0) + 1);
-      ssh.closedAway(path);
-    }
+    const held = new Set([...now.values()].flatMap((seen) => [...seen]));
+    closedAway.kept(held);
+    const unknown = [...held].filter((p) => !foundAt.has(p));
+    for (const path of gone) closedAway.lost(path, unknown);
     shownBy = now;
   });
 

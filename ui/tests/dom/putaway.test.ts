@@ -2398,3 +2398,85 @@ describe('a commit refused for want of a name, the tab left while the name is wr
     });
   }
 });
+
+describe('a repository open in two tabs by two paths, the one in front closed, the other not yet shown', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  for (const [other, closedTitle] of [[LINK, 'repo'], [`${REPO}/.git`, 'repo'], [REPO, 'repo']] as const) {
+    it(`still asks the refusal question once REPO's front tab closed and ${other}'s tab came up`, async () => {
+      const push = heldPush();
+      // Tab 1 (REPO, in front) pushes; tab 2 shows the same repository by another path; tab 3 is OTHER.
+      const tabs = other === REPO ? [{ id: 1, path: LINK }, { id: 2, path: REPO }, { id: 3, path: OTHER }] : [{ id: 1, path: REPO }, { id: 2, path: other }, { id: 3, path: OTHER }];
+      const { view, active } = tabsOf(tabs, 1, resolveLink, { repo_action: push.repo_action });
+      const { container } = view;
+      await rowsUp(container);
+      await pushFromToolbar(container);
+      await closeActive(closedTitle);
+      await waitFor(() => {
+        if (invoke.mock.calls.filter(([c]) => c === 'tab_close').length < 1) throw new Error('not closed');
+      });
+      await waitFor(() => {
+        if (!container.querySelector('li.row')) throw new Error('no rows');
+      });
+      await new Promise((r) => setTimeout(r, 200));
+      const shownNow = invoke.mock.calls.filter(([c]) => c === 'open_repo').map(([, a]) => (a as { path: string }).path);
+      push.release();
+      await new Promise((r) => setTimeout(r, 300));
+      expect({ active: active(), opened: shownNow, asked: refusalQuestion(container) }).toEqual({ active: 2, opened: shownNow, asked: 'asked' });
+    });
+  }
+});
+
+describe('a repository open in a second tab on a subfolder, the one in front closed', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+  it('still asks once the front tab closed and the subfolder tab, never shown, came up', async () => {
+    const push = heldPush();
+    const res = (p: string) => (p === `${REPO}/src` ? REPO : p);
+    const { view, active } = tabsOf([{ id: 1, path: REPO }, { id: 2, path: `${REPO}/src` }, { id: 3, path: OTHER }], 1, res, { repo_action: push.repo_action });
+    const { container } = view;
+    await rowsUp(container);
+    await pushFromToolbar(container);
+    await closeActive('repo');
+    await waitFor(() => {
+      if (opensOf(`${REPO}/src`) < 1) throw new Error('src not opened');
+    });
+    await rowsUp(container);
+    await new Promise((r) => setTimeout(r, 200));
+    push.release();
+    await new Promise((r) => setTimeout(r, 300));
+    expect({ active: active(), asked: refusalQuestion(container) }).toEqual({ active: 2, asked: 'asked' });
+  });
+  it('still asks where the subfolder tab was shown before', async () => {
+    const push = heldPush();
+    const res = (p: string) => (p === `${REPO}/src` ? REPO : p);
+    const { view, active } = tabsOf([{ id: 1, path: REPO }, { id: 2, path: `${REPO}/src` }, { id: 3, path: OTHER }], 1, res, { repo_action: push.repo_action });
+    const { container } = view;
+    await rowsUp(container);
+    await fireEvent.click(pick(container, 1));
+    await waitFor(() => {
+      if (opensOf(`${REPO}/src`) < 1) throw new Error('src not opened');
+    });
+    await rowsUp(container);
+    await fireEvent.click(pick(container, 0));
+    await waitFor(() => {
+      if (opensOf(REPO) < 2) throw new Error('repo not back');
+    });
+    await rowsUp(container);
+    await pushFromToolbar(container);
+    await closeActive('repo');
+    await waitFor(() => {
+      if (opensOf(`${REPO}/src`) < 2) throw new Error('src not opened');
+    });
+    await rowsUp(container);
+    await new Promise((r) => setTimeout(r, 200));
+    push.release();
+    await new Promise((r) => setTimeout(r, 300));
+    expect({ active: active(), asked: refusalQuestion(container) }).toEqual({ active: 2, asked: 'asked' });
+  });
+});

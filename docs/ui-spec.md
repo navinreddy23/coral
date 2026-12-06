@@ -495,9 +495,11 @@ a toast and keeps its message. Stage all and commit, with another tab brought to
 it staged, stops there, staged, and says so in the tab it was asked in, and a fixup refused by
 its hook says so there too. A request opened in one repository closes only its own form. Asked
 who the user is after a refused commit or merge step, the answer is written into, and the step
-tried again in, only the repository it was asked for, while it is still in front. A
-repository opened through a link, or by its `.git`, is put away by the same rule as by its own
-path. The palette
+tried again in, only the repository it was asked for, while it is still in front. A repository
+opened through a link, or by its `.git`, is put away by the same rule as by its own path, and
+one still open in a tab not yet shown, through a link, by its `.git` or a subfolder, is not put
+away until that tab turns out to show another repository or closes; opened again in a tab of
+its own first, it was. The palette
 offers only what acts on the window there, and Recover is not among it. That page has no
 toolbar or status bar of the closed repository, and Preferences there leaves out the panes about
 one repository. An item chosen from a menu once a dialog has come up beneath it runs nothing;
