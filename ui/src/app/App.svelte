@@ -6255,6 +6255,23 @@
   });
 
   /** Opens a repository from the start page, and puts the page away. */
+  /**
+   * What opens a clone that is beginning: in a tab, unless another profile has been taken up by
+   * the time it is done. The repository has this one's identity and key, and opened under the
+   * other it joined that one's tabs and recent list.
+   */
+  function cloneOpener(): (path: string, notes?: string) => void {
+    const under = profiles.currentId;
+    const name = profiles.current.name;
+    return (path, notes) => {
+      if (profiles.currentId === under) {
+        void openFromStart(path, notes);
+        return;
+      }
+      toasts.push('info', 'Cloned, not opened', `${path} was cloned under ${name}, with its identity and key. It opens from there.`);
+    };
+  }
+
   async function openFromStart(path: string, notes?: string) {
     showStart = false;
     await tabs.open(path);
@@ -7060,6 +7077,7 @@
       unsetSshKey={everyRepository(ssh.app)}
       onChooseSshKey={() => ssh.chooseFile()}
       onOpen={(path, notes) => void openFromStart(path, notes)}
+      onCloneBegun={cloneOpener}
       onPickDirectory={pickDirectory}
       onConfirm={confirmThat}
       onClose={tabs.session.tabs.length === 0 ? null : () => (showStart = false)}

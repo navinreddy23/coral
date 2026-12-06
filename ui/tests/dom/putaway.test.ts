@@ -3745,3 +3745,85 @@ describe('a commit landing after a switch to another tab', () => {
     expect(now).toBe('OTHER: a message being written');
   });
 });
+
+describe('a clone begun under one profile, ending under another', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('opens the clone in no tab of the profile taken up meanwhile', async () => {
+    const BLANK_P = {
+      user: { name: null, email: null },
+      ssh: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
+      signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
+    };
+    let profile = 'work';
+    const reg = () => ({ current: profile, profiles: [
+      { id: 'work', name: 'Work', colour: 'lane1', settings: BLANK_P },
+      { id: 'personal', name: 'Personal', colour: 'lane3', settings: BLANK_P },
+    ] });
+    const sessions: Record<string, { tabs: Array<{ id: number; path: string; group: null; submodule: null }>; active: number | null }> = {
+      work: { tabs: [], active: null },
+      personal: { tabs: [{ id: 5, path: OTHER, group: null, submodule: null }], active: 5 },
+    };
+    const current = () => sessions[profile] ?? { tabs: [], active: null };
+    const sess = () => ({ tabs: current().tabs.map((t) => ({ ...t })), active: current().active, groups: [] });
+    let release: (v: unknown) => void = () => undefined;
+    const opensIn: string[] = [];
+    const table = answers({
+      initial_repo: '.',
+      profile_list: () => reg(),
+      profile_switch: (a: { id: string }) => {
+        profile = a.id;
+        return { registry: reg(), session: sess(), recents: [] };
+      },
+      session_get: () => sess(),
+      tab_open: (a: { path: string }) => {
+        opensIn.push(`${a.path} in ${profile}`);
+        const s = current();
+        s.tabs = [...s.tabs, { id: 9, path: a.path, group: null, submodule: null }];
+        s.active = 9;
+        return sess();
+      },
+      tab_activate: () => sess(),
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      recent_repos: [],
+      lfs_available: false,
+      ssh_keys: [],
+      ssh_read_app: { useAgent: true, privateKey: '', publicKey: '', command: null, credentialHelper: '' },
+      requests_open: [],
+      repo_clone: () => new Promise((r) => { release = r; }),
+      open_repo: (a: { path: string }) => ({ path: a.path, gitDir: `${a.path}/.git`, gitVersion: '2.43.0', head: { kind: 'branch', name: 'master' }, state: 'clean', commitGraph: true }),
+    });
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+      const answer = table[cmd];
+      if (answer instanceof Error) throw answer;
+      return typeof answer === 'function' ? (answer as (x: unknown) => unknown)(args) : answer;
+    });
+    vi.mocked(openDialog).mockResolvedValue('/home/me/src' as never);
+    const view = render(App);
+    const cloneTab = await waitFor(() => view.getByText('Clone'));
+    await fireEvent.click(cloneTab);
+    await fireEvent.input(view.getByPlaceholderText('https://host/team/thing.git'), { target: { value: 'https://host.example.invalid/team/thing.git' } });
+    await fireEvent.click(view.getByText('Choose…'));
+    await waitFor(() => { if (!view.container.textContent?.includes('/home/me/src/thing')) throw new Error('no parent yet'); });
+    await fireEvent.click(view.getByText('Clone', { selector: '.primary' }));
+    await waitFor(() => expect(invoke.mock.calls.some(([c]) => c === 'repo_clone')).toBe(true));
+    // While the clone runs, Personal is taken up from the chip.
+    await fireEvent.click(view.container.querySelector('.strip .chip') as HTMLElement);
+    const personal = await waitFor(() => {
+      const found = [...document.querySelectorAll('.menu button.row')].find((b) => b.textContent?.includes('Personal'));
+      if (!found) throw new Error('no personal item');
+      return found as HTMLElement;
+    });
+    await fireEvent.click(personal);
+    await waitFor(() => { if (profile !== 'personal') throw new Error('not switched'); });
+    await rowsUp(view.container);
+    release({ at: '/home/me/src/thing', notes: [] });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(opensIn).toEqual([]);
+    expect(document.body.textContent).toContain('/home/me/src/thing was cloned under Work');
+  });
+});
