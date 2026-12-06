@@ -695,6 +695,9 @@ marker where a command keeps `--` for itself (RelNotes 2.43.1): `checkout`, `res
 read it as one more revision and died, and Ubuntu 24.04 ships 2.43.0. There those three go
 without it, and a name starting with `-` is refused, since git would read it as an option; an
 undo back onto a branch named like one is refused whole, what it moved besides HEAD put back.
+`cherry-pick` and `revert` dropped the marker on its way to the revision walk there, which read
+the name after it as an option, so a branch `--all` picked every branch's commits: on that git
+they go without it too, under the same refusal.
 
 Whether Force leads the refusal is a separate question, asked so that a branch rebased after
 it was pushed is not answered with a pull, which brings the old commits back beside their

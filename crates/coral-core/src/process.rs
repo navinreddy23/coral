@@ -18,6 +18,9 @@ pub const MIN_GIT: GitVersion = GitVersion {
 // their arguments, and before 2.43.1 the marker was kept with it and read as a revision: every
 // checkout, reset and search died on Ubuntu 24.04's 2.43.0. RelNotes/2.43.1.adoc, "git $cmd
 // --end-of-options --rev -- --path for some $cmd failed to interpret "--rev" as a rev".
+// cherry-pick and revert, which hand what they do not know on to the revision walk, lost the
+// marker on the way there, and a name after it was read as an option: 2.43.1's parse-options.c
+// keeps it for them (PARSE_OPT_KEEP_UNKNOWN_OPT).
 const END_OF_OPTIONS_BESIDE_DASHDASH: GitVersion = GitVersion {
     major: 2,
     minor: 43,
@@ -596,7 +599,8 @@ impl GitRunner {
         self.version
     }
 
-    // What goes ahead of `names` in a checkout, reset or grep so none is read as an option:
+    // What goes ahead of `names` in a checkout, reset, grep, cherry-pick or revert so none is read
+    // as an option:
     // `--end-of-options` where this git takes it there, and otherwise nothing, refusing a name
     // that starts with a dash, which git would take for one.
     pub(crate) fn options_end_before(

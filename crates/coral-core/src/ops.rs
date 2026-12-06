@@ -828,9 +828,8 @@ impl RepoLocation {
             // resolved and continued the same way.
             cmd = cmd.arg("--no-commit");
         }
-        let out = self
-            .run_stoppable(runner, cmd.arg("--end-of-options").args(revs))
-            .await?;
+        let end = runner.options_end_before("cherry-pick", revs)?;
+        let out = self.run_stoppable(runner, cmd.args(end).args(revs)).await?;
         if !commit && revs.len() > 1 && out.completed {
             // git leaves only the last commit's message in MERGE_MSG, which is where the
             // commit box starts; folded together, the changes are every commit's.
@@ -874,10 +873,11 @@ impl RepoLocation {
         revs: &[&str],
         mainline: Option<u32>,
     ) -> Result<OpOutcome, CoralError> {
+        let revs = dash_as_previous(revs);
         let cmd = GitCommand::write("revert", self.display_path()).args(["revert", "--no-edit"]);
         let cmd = with_mainline(cmd, mainline)
-            .arg("--end-of-options")
-            .args(dash_as_previous(revs));
+            .args(runner.options_end_before("revert", &revs)?)
+            .args(revs);
         self.run_stoppable(runner, cmd).await
     }
 
