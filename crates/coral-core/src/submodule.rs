@@ -864,10 +864,10 @@ impl RepoLocation {
         }
     }
 
-    // Nothing handed clears only what Coral wrote here: a command written by hand in the
-    // submodule's own clone went on every update, though nobody had chosen anything. A key's
-    // pin and plain `ssh` are Coral's shapes; the superproject's own command, handed down
-    // whole, is told from one written by hand by what was handed, noted beside it.
+    // Nothing handed clears only what was handed, noted beside it: a command written in the
+    // submodule's own clone went on every update, though nobody had chosen anything, and so did
+    // a key or the agent chosen in the submodule's own settings, which write Coral's shapes. A
+    // clone handed one before the note was kept keeps it until something is handed again.
     async fn put_handed_command(
         &self,
         runner: &GitRunner,
@@ -879,10 +879,7 @@ impl RepoLocation {
                 .config_get(runner, Scope::Repository, "core.sshCommand")
                 .await?;
             let handed = self.config_get(runner, Scope::Repository, HANDED).await?;
-            matches!(
-                crate::ssh::signs_in(now.as_deref()),
-                crate::ssh::SignsIn::Command { .. }
-            ) && now != handed
+            handed.is_none() || now != handed
         } else {
             false
         };

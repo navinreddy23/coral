@@ -673,6 +673,50 @@ fn a_command_handed_down_is_cleared_when_the_superproject_drops_it() {
     assert_eq!(recorded_key(&repo, at), None);
 }
 
+/// A key or the agent chosen in the submodule's own settings, which write the same shapes Coral
+/// hands down: an update from a superproject that chose nothing unset them, and the submodule
+/// signed in through the app level instead, as whichever account that is.
+#[test]
+fn a_choice_made_in_the_submodules_own_settings_stays_when_nothing_is_handed() {
+    for own in [command_for("/keys/own"), "ssh".to_owned()] {
+        let (repo, _inner) = with_submodule();
+        let at = "external/dev-scripts";
+        repo.git(["-C", at, "config", "core.sshCommand", own.as_str()]);
+
+        run(async {
+            let (runner, loc) = located(&repo).await;
+            loc.submodule_init(&runner, &[at.to_owned()], false, false)
+                .await
+                .unwrap();
+        });
+
+        assert_eq!(recorded_key(&repo, at), Some(own));
+    }
+}
+
+/// A key handed down and then dropped in the superproject still goes from the submodule.
+#[test]
+fn a_key_handed_down_is_cleared_when_the_superproject_drops_it() {
+    let (repo, _inner) = with_submodule();
+    let at = "external/dev-scripts";
+    repo.git(["config", "core.sshCommand", &command_for("/keys/work")]);
+    let update = || {
+        run(async {
+            let (runner, loc) = located(&repo).await;
+            loc.submodule_init(&runner, &[at.to_owned()], false, false)
+                .await
+                .unwrap();
+        });
+    };
+    update();
+    assert_eq!(recorded_key(&repo, at), Some(command_for("/keys/work")));
+    repo.git(["config", "--unset", "core.sshCommand"]);
+
+    update();
+
+    assert_eq!(recorded_key(&repo, at), None);
+}
+
 #[test]
 fn a_repository_that_chose_the_agent_hands_its_submodules_the_agent() {
     // The agent chosen here over a key every repository is pinned to is a command naming no
