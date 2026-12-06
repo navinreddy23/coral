@@ -917,7 +917,10 @@ exactly as it did.
 Nothing is stepped while a merge, rebase, cherry-pick, revert or bisect is under way: the
 operation holds HEAD and the index, and a step under it was half done, or put a branch back
 while git went on rebasing it, nor while the rest of a cherry-pick or revert of several commits
-waits in `sequencer/todo` after its stop was concluded with a plain commit. Nor once HEAD has
+waits in `sequencer/todo` after its stop was concluded with a plain commit. Such a run, or one
+stopped on a merge given no mainline, is ended from the stop's continue, skip and abort, and
+skip and abort are refused while anything is staged: git sets the index back to HEAD there,
+with no conflict being settled to explain what went. Nor once HEAD has
 moved since the step, in a terminal say, where the step would move HEAD or the branch it is on
 now. Nor when the branch a step puts HEAD back on has moved or gone since and the step does not
 move it itself: going back resets it to where HEAD was, and what it had gained since, from a

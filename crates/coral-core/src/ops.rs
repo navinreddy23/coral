@@ -922,18 +922,7 @@ impl RepoLocation {
             OpState::Rebase => "rebase",
             OpState::CherryPick => "cherry-pick",
             OpState::Revert => "revert",
-            // A run that stopped on something other than a conflict, a merge picked with no
-            // mainline, leaves only `sequencer/todo`: git still reads it as under way, as undo
-            // does, and nothing else could end it.
-            OpState::Bisect | OpState::Clean => match self.run_left() {
-                Some(subcommand) => subcommand,
-                None => {
-                    return Err(CoralError::Refused {
-                        label: verb.trim_start_matches('-'),
-                        detail: "no merge, rebase, cherry-pick or revert is in progress".to_owned(),
-                    });
-                }
-            },
+            OpState::Bisect | OpState::Clean => self.left_run(runner, action, verb).await?,
         };
         // git has no `merge --skip`, and its "unknown option" came back as a stop.
         if matches!(action, OpAction::Skip) && subcommand == "merge" {
@@ -984,6 +973,35 @@ impl RepoLocation {
             self.forget_rewords();
         }
         Ok(outcome)
+    }
+
+    // A run that stopped on something other than a conflict, a merge picked with no mainline,
+    // leaves only `sequencer/todo`: git still reads it as under way, as undo does, and nothing
+    // else could end it. Skipped or aborted there, git sets the index back to HEAD, and what was
+    // staged since went with no conflict being settled to explain it.
+    async fn left_run(
+        &self,
+        runner: &GitRunner,
+        action: OpAction,
+        verb: &'static str,
+    ) -> Result<&'static str, CoralError> {
+        let label = verb.trim_start_matches('-');
+        let Some(subcommand) = self.run_left() else {
+            return Err(CoralError::Refused {
+                label,
+                detail: "no merge, rebase, cherry-pick or revert is in progress".to_owned(),
+            });
+        };
+        if action == OpAction::Continue || self.nothing_staged(runner).await? {
+            return Ok(subcommand);
+        }
+        Err(CoralError::Refused {
+            label,
+            detail: format!(
+                "the {subcommand} stopped before a conflict, and git would unstage what is \
+                 staged; commit or stash it first"
+            ),
+        })
     }
 
     /// What a `git am` stopped on a patch that did not apply at all looks like: continuing it

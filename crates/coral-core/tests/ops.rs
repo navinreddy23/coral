@@ -1,6 +1,7 @@
 //! Every mutating operation, and the stop-resolve-continue and abort paths that the conflict
 //! milestone depends on.
 
+use coral_core::CoralError;
 use coral_core::conflict::Resolution;
 use coral_core::ops::{CommitOpts, MergeMode, OpAction, ResetMode, StashScope};
 use coral_core::process::GitRunner;
@@ -1774,6 +1775,45 @@ async fn a_full_commit_id_checks_out_that_commit() {
 /// refused with nothing in progress, so nothing in Coral could end it.
 #[tokio::test]
 async fn a_cherry_pick_left_with_only_its_todo_can_be_aborted() {
+    let (repo, base) = left_with_only_its_todo().await;
+    let (runner, loc) = open(&repo).await;
+
+    loc.op(&runner, OpAction::Abort).await.unwrap();
+
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), base);
+    assert!(!repo.path().join(".git/sequencer").exists());
+}
+
+/// Skipped or aborted there, git sets the index back to HEAD as it ends the stop, and what was
+/// staged since went, with no conflict being settled to explain it.
+#[tokio::test]
+async fn a_run_left_with_only_its_todo_keeps_what_was_staged_since() {
+    let (repo, _) = left_with_only_its_todo().await;
+    std::fs::write(repo.path().join("a"), "mine\n").unwrap();
+    repo.git(["add", "a"]);
+    let (runner, loc) = open(&repo).await;
+
+    for action in [OpAction::Skip, OpAction::Abort] {
+        let ended = loc.op(&runner, action).await;
+        assert!(
+            matches!(ended, Err(CoralError::Refused { .. })),
+            "{ended:?}"
+        );
+    }
+    // Continued, git itself refuses over what is staged, and says why.
+    let continued = loc.op(&runner, OpAction::Continue).await;
+    assert!(
+        !matches!(continued, Err(CoralError::Refused { .. })),
+        "{continued:?}"
+    );
+
+    assert_eq!(repo.git(["diff", "--cached", "--name-only"]), "a");
+    assert!(repo.path().join(".git/sequencer/todo").exists());
+}
+
+// A cherry-pick of a commit and then a merge, given no mainline: the run stops on the merge
+// with only `sequencer/todo` left. Returns the repository and where HEAD was before.
+async fn left_with_only_its_todo() -> (TestRepo, String) {
     let repo = TestRepo::new().write("a", "a\n").commit("base");
     repo.git(["checkout", "--quiet", "-b", "f"]);
     let repo = repo.write("f", "f\n").commit("f1");
@@ -1792,11 +1832,7 @@ async fn a_cherry_pick_left_with_only_its_todo_can_be_aborted() {
             .is_err()
     );
     assert!(repo.path().join(".git/sequencer/todo").exists());
-
-    loc.op(&runner, OpAction::Abort).await.unwrap();
-
-    assert_eq!(repo.git(["rev-parse", "HEAD"]), base);
-    assert!(!repo.path().join(".git/sequencer").exists());
+    (repo, base)
 }
 
 /// `--` as the name to check out: git reads it as the end of the revisions even after
