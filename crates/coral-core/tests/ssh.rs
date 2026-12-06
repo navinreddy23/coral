@@ -618,6 +618,133 @@ fn a_helper_emptied_where_only_an_include_lists_one_is_refused_naming_it() {
     assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
 }
 
+/// An include holding only git's empty entry, which turns the helpers before it away and is
+/// none itself: emptied past it, the repository asks no helper, as the form says. Counted as
+/// a helper, the save was refused naming a file with nothing in it to change.
+#[test]
+fn a_helper_emptied_past_an_include_that_only_resets_the_list_is_saved() {
+    let repo = fixture();
+    std::fs::write(
+        repo.path().join(".git/team.inc"),
+        "[credential]\n\thelper =\n",
+    )
+    .unwrap();
+    repo.git(["config", "--local", "include.path", "team.inc"]);
+    repo.git(["config", "--local", "credential.helper", "store"]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = loc
+            .ssh_scopes(&runner, AppConfig::default())
+            .await
+            .unwrap()
+            .local;
+        assert_eq!(read.credential_helper.as_deref(), Some("store"));
+        let edited = SshOverrides {
+            credential_helper: None,
+            ..read.clone()
+        };
+        loc.edit_ssh_local(&runner, &read, &edited).await.unwrap();
+    });
+
+    assert_eq!(local(&repo, "credential.helper"), None);
+}
+
+/// The repository's own helper emptied beside one an include ahead of it lists: the own one
+/// goes, and the include's, asked before it all along, stays. As at the app level, where this
+/// was saved while the repository refused it naming the include.
+#[test]
+fn a_helper_emptied_beside_one_an_include_ahead_lists_is_saved() {
+    let repo = fixture();
+    std::fs::write(
+        repo.path().join(".git/team.inc"),
+        "[credential]\n\thelper = team-helper\n",
+    )
+    .unwrap();
+    repo.git(["config", "--local", "include.path", "team.inc"]);
+    repo.git(["config", "--local", "credential.helper", "store"]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = loc
+            .ssh_scopes(&runner, AppConfig::default())
+            .await
+            .unwrap()
+            .local;
+        assert_eq!(read.credential_helper.as_deref(), Some("store"));
+        let edited = SshOverrides {
+            credential_helper: None,
+            ..read.clone()
+        };
+        loc.edit_ssh_local(&runner, &read, &edited).await.unwrap();
+    });
+
+    assert_eq!(local(&repo, "credential.helper"), None);
+}
+
+/// An include holding only the empty entry, added after the form was read and read after the
+/// repository's own helper: git asks none past it, so the save empties what is left.
+#[test]
+fn a_helper_emptied_with_a_reset_included_last_since_is_saved() {
+    let repo = fixture();
+    repo.git(["config", "--local", "credential.helper", "store"]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = loc
+            .ssh_scopes(&runner, AppConfig::default())
+            .await
+            .unwrap()
+            .local;
+        assert_eq!(read.credential_helper.as_deref(), Some("store"));
+        std::fs::write(
+            repo.path().join(".git/team.inc"),
+            "[credential]\n\thelper =\n",
+        )
+        .unwrap();
+        repo.git(["config", "--local", "include.path", "team.inc"]);
+        let edited = SshOverrides {
+            credential_helper: None,
+            ..read.clone()
+        };
+        loc.edit_ssh_local(&runner, &read, &edited).await.unwrap();
+    });
+
+    assert_eq!(local(&repo, "credential.helper"), None);
+}
+
+/// At the app level, where only a file it includes lists the helper, emptying it is refused
+/// naming that file, as at the repository: the save could not reach the helper git asks.
+#[test]
+fn an_app_level_helper_emptied_where_only_an_include_lists_one_is_refused_naming_it() {
+    let repo = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let team = dir.path().join("team.inc");
+    std::fs::write(&team, "[credential]\n\thelper = team-helper\n").unwrap();
+    let app = dir.path().join("app.config");
+    std::fs::write(&app, format!("[include]\n\tpath = {}\n", team.display())).unwrap();
+    let at = AppConfig(Some(&app));
+    let nowhere = tempfile::tempdir().unwrap();
+    let before = std::fs::read_to_string(&app).unwrap();
+
+    let refused = run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = coral_core::ssh::app_level(&runner, nowhere.path(), at)
+            .await
+            .unwrap();
+        assert_eq!(read.credential_helper, "team-helper");
+        let edited = SshConfig {
+            credential_helper: String::new(),
+            ..read.clone()
+        };
+        loc.edit_ssh_global(&runner, at, &read, &edited).await
+    })
+    .unwrap_err();
+
+    assert!(refused.to_string().contains("team.inc"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&app).unwrap(), before);
+}
+
 /// Every helper is asked in turn, so one an include after the repository's own lists is still
 /// asked once they go: dropping them was refused as though the include's were the only one.
 #[test]

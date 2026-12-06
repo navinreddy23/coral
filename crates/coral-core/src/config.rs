@@ -129,14 +129,14 @@ fn last_field(stdout: &[u8]) -> String {
         .unwrap_or_default()
 }
 
-// The file of every entry of `key` at a level, with or without the files it includes.
+// The file and value of every entry of `key` at a level, with or without the files it includes.
 async fn origins(
     runner: &GitRunner,
     dir: &Path,
     scope: Scope<'_>,
     key: &str,
     includes: bool,
-) -> Result<Vec<String>, CoralError> {
+) -> Result<Vec<(String, String)>, CoralError> {
     let cmd = reader(dir, scope, includes).args(["--show-origin", "-z", "--get-all", key]);
     match runner.output(cmd).await {
         Ok(out) => {
@@ -144,9 +144,10 @@ async fn origins(
             let (entries, _) = fields.as_chunks::<2>();
             Ok(entries
                 .iter()
-                .map(|[origin, _]| {
+                .map(|[origin, value]| {
                     let origin = String::from_utf8_lossy(origin);
-                    origin.strip_prefix("file:").unwrap_or(&origin).to_owned()
+                    let origin = origin.strip_prefix("file:").unwrap_or(&origin).to_owned();
+                    (origin, String::from_utf8_lossy(value).into_owned())
                 })
                 .collect())
         }
@@ -505,8 +506,9 @@ impl RepoLocation {
         }
     }
 
-    /// Refuses where a file the level includes lists an entry of `key`, a list git asks in
-    /// turn: emptied at the level, git goes on asking that file's.
+    /// Refuses where the entry of `key` git reads last at the level, the one a form shows, is
+    /// listed by a file the level includes: emptied at the level, that one stays and is asked.
+    /// One the level's own file lists last goes; an included one before it was asked already.
     pub(crate) async fn no_included_entry(
         &self,
         runner: &GitRunner,
@@ -516,13 +518,17 @@ impl RepoLocation {
         let dir = self.display_path();
         let own = origins(runner, dir, scope, key, false).await?;
         let read = origins(runner, dir, scope, key, true).await?;
-        match read.into_iter().find(|origin| !own.contains(origin)) {
-            Some(file) => Err(refused(format!(
-                "{key} is also listed in {file}, which {} includes; emptied here, git would go \
-                 on asking that one. Change it there",
-                scope.named()
-            ))),
-            None => Ok(()),
+        match read.last() {
+            Some((file, value))
+                if !value.is_empty() && !own.iter().any(|(origin, _)| origin == file) =>
+            {
+                Err(refused(format!(
+                    "{key} is also listed in {file}, which {} includes; emptied here, git would \
+                     go on asking that one. Change it there",
+                    scope.named()
+                )))
+            }
+            _ => Ok(()),
         }
     }
 

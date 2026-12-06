@@ -804,8 +804,8 @@ impl RepoLocation {
         // Inherit or by its field emptied: an empty one left ahead of the rest still turns the
         // app level's away. See gitcredentials(7). Only those its own file lists: one a file it
         // includes lists is that file's, and asking to clear it refused following the app level
-        // whole. The field emptied in the form is refused over one, as an emptied public key is:
-        // the save said it was done while git went on asking the include's helper.
+        // whole. The field emptied in the form is refused where the helper it showed is one, as
+        // an emptied public key is: the save said it was done while git went on asking it.
         if matches!(at, Scope::Repository) && form.helper.is_none() {
             if read.is_some() {
                 self.no_included_entry(runner, at, "credential.helper")

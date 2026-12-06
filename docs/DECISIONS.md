@@ -457,11 +457,14 @@ sets is another matter: it is what git signs in with once the repository's own i
 following the app level is refused over it, naming that file; skipped, the save said it was
 done and every push went on with the include's key. A public key emptied in the form is asked
 for as plainly, and refused the same way, where the include brought it back with the next
-read, and so is the helper field emptied where a file the repository includes lists one: the
-save said it was done, wrote nothing, and git went on asking the include's helper. The
-repository's own helpers go even where an include after them lists one of its own, which
-stays. One the working tree's own `config.worktree` sets is refused, naming that file: left
-there, it went on being used under a save that said it was done.
+read, and so is the helper field emptied where the helper it showed, the one git reads last,
+is listed by a file the repository includes: the save said it was done, wrote nothing, and git
+went on asking the include's helper. One the repository's own file lists last goes, beside an
+include's ahead of it that was asked all along; an include holding only git's empty entry
+lists no helper, and counted as one it refused a save that did what it said. Following the
+app level drops the repository's own helpers even where an include after them lists one of
+its own, which stays. One the working tree's own `config.worktree` sets is refused, naming
+that file: left there, it went on being used under a save that said it was done.
 `coral signing-set` changes only what it names; the rest, written as unset, stopped commits
 being signed.
 
