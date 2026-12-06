@@ -496,6 +496,36 @@ describe('testing a key', () => {
     });
     expect(asked).toBe(1);
   });
+
+  it('asks nothing about a host once the repository it was testing is put away', async () => {
+    // The question came up over the start page, and Trust ran the test again in the
+    // repository whose tab had closed.
+    let fail: (e: unknown) => void = () => undefined;
+    let asked = 0;
+    tests = () =>
+      new Promise((_, reject) => {
+        fail = reject;
+      });
+    const { view, ssh } = await sshPane(() => {
+      asked += 1;
+      return Promise.resolve(true);
+    });
+    await fireEvent.click(view.getByText('Test this key'));
+    await waitFor(() => {
+      if (!calls.some((c) => c.cmd === 'ssh_test')) throw new Error('not tested');
+    });
+    ssh.clear();
+
+    fail({
+      code: 'unknown_host_key',
+      message: 'ssh has no record of this host',
+      hostKey: { host: 'example.org', kind: 'ED25519', fingerprint: 'SHA256:host' },
+    });
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(asked).toBe(0);
+    expect(calls.filter((c) => c.cmd === 'ssh_test')).toHaveLength(1);
+  });
 });
 
 describe('a profile’s ssh key', () => {

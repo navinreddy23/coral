@@ -44,8 +44,13 @@ export class ActionsState {
    *
    * Reloading is the caller's job rather than this module's: what needs refreshing after a
    * push is not what needs refreshing after a checkout, and only the shell knows what it holds.
+   * `askable` says whether a host ssh has not seen may still be put to the user.
    */
-  async run(path: string, action: Action): Promise<ActionOutcome | null> {
+  async run(
+    path: string,
+    action: Action,
+    askable: () => boolean = () => true,
+  ): Promise<ActionOutcome | null> {
     if (this.busy) return null;
     this.busy = true;
     this.report = null;
@@ -63,7 +68,9 @@ export class ActionsState {
       try {
         outcome = await runAction(path, action);
       } catch (e) {
-        outcome = await retryAfterTrust(e, () => runAction(path, action), this.#askTrust);
+        // Not asked once the repository has been put away: Trust ran it again there.
+        const ask: AskTrust = async (key) => askable() && (await this.#askTrust(key));
+        outcome = await retryAfterTrust(e, () => runAction(path, action), ask);
       }
       // The same wording as the toast, from the module that owns it. Phrased here as well,
       // the line said "push v1.0 stopped on conflicts" for a rejected push while the toast

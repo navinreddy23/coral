@@ -150,7 +150,8 @@ export class SshState {
       try {
         got = await sshTest(path, null, key);
       } catch (e) {
-        got = await retryAfterTrust(e, () => sshTest(path, null, key), this.#askTrust);
+        const ask: AskTrust = async (asked) => current() && (await this.#askTrust(asked));
+        got = await retryAfterTrust(e, () => sshTest(path, null, key), ask);
       }
       if (current()) {
         this.tested = got;

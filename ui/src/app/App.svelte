@@ -1218,9 +1218,18 @@
    * that answered after another tab was chosen put the first repository's branches, graph or
    * undo under the second tab's name, and what was done to them next went to the second.
    */
-  function inFront(path: string | undefined): boolean {
-    return path !== undefined && info?.path === path;
+  function inFront(path: string | undefined, visit = visits): boolean {
+    return path !== undefined && info?.path === path && visit === visits;
   }
+
+  /**
+   * How many times the repository in front has been put away with nothing in its place: the
+   * last tab closed, another profile taken up. A wait that began before one asks with the count
+   * it began under, since the same repository may be in front again by the time it ends, and
+   * its answer was given there: a request opened with the other profile's token, a refused
+   * push forced with its key, a question asked over the tab reopened.
+   */
+  let visits = 0;
 
   async function readJournal(path: string) {
     let read: typeof journal;
@@ -1768,14 +1777,16 @@
   async function act(action: Action, at: string | null = null): Promise<boolean> {
     const path = at ?? info?.path;
     if (path === undefined) return false;
+    const visit = visits;
     const before = refSignature();
     failure = null;
-    const outcome = await actions.run(path, action);
+    // Asked over another tab, which names the host; not once the repository is put away.
+    const outcome = await actions.run(path, action, () => visit === visits);
     // Another tab came to the front while this ran. Its toast says how it went and names the
     // repository; the rest is left alone. Reading this repository again put its branches and
     // files into the window showing the other one, and a follow-up offered here — merge or
     // rebase after a pull that diverged — ran in whichever repository was showing.
-    const here = () => info?.path === path;
+    const here = () => inFront(path, visit);
     const away = !here();
     if (away) {
       // The status line names no repository, so the toast, which does, carries it alone.
@@ -1789,7 +1800,7 @@
       // A pull that cannot fast-forward is not a failure, it is a question. Answering it with
       // git's own four lines of hints, in a toast, was the worst of both.
       if (action.kind === 'pull' && action.mode === 'ffOnly' && hasDiverged(actions.report?.text)) {
-        await offerToIntegrate(action, path);
+        await offerToIntegrate(action, path, visit);
         return false;
       }
       if (action.kind === 'pull' && action.autostash !== true) {
@@ -1850,7 +1861,7 @@
       !action.delete &&
       wasRejected(outcome.message)
     ) {
-      await offerToForce(action, outcome.message, announced, path);
+      await offerToForce(action, outcome.message, announced, path, visit);
       if (!here()) return landed;
     }
 
@@ -1954,10 +1965,10 @@
    * and the two things that can actually be done from here are already on this button's own
    * caret. This is the same courtesy a refused push has always had.
    */
-  async function offerToIntegrate(action: Extract<Action, { kind: 'pull' }>, at: string) {
+  async function offerToIntegrate(action: Extract<Action, { kind: 'pull' }>, at: string, visit: number) {
     const branch = headName ?? 'This branch';
     const merged = await unpushedMerges(at).catch(() => false);
-    if (!inFront(at)) return;
+    if (!inFront(at, visit)) return;
     const { choice } = await ask({
       arrived: true,
       title: `${branch} and the remote have both moved`,
@@ -2080,6 +2091,7 @@
     message: string,
     notice: number,
     at: string,
+    visit: number,
   ) {
     if (action.refspec?.startsWith('refs/tags/') === true) {
       await offerToReplaceTag(action, message, notice, at);
@@ -2104,7 +2116,7 @@
       ),
       remotes.load(at),
     ]);
-    if (!inFront(at)) return;
+    if (!inFront(at, visit)) return;
     // git pushes to every push URL a remote has, and a pull from the fetch URL answers none
     // but that one.
     const pullsWherePushed = (name: string) =>
@@ -2128,7 +2140,7 @@
       // A pull goes into whatever is checked out when it runs, and a checkout in the terminal
       // while the question was open rebased that branch instead. Named, it is refused where
       // the window has yet to see such a checkout, which waits on a status of the whole tree.
-      if (!inFront(at)) return;
+      if (!inFront(at, visit)) return;
       if (headName !== head) {
         const now = headName ?? 'a detached HEAD';
         toasts.push('info', 'Nothing pulled', `${now} is checked out now, not ${head}. Check ${head} out to pull into it.`, at);
@@ -2137,14 +2149,14 @@
       const pulled = await act({ kind: 'pull', remote: pull.remote, mode: choice, into: pull.into }, at);
       // A pull that stopped on conflicts has not settled anything yet, and the notice is the
       // record of what still did not land.
-      if (pulled && settled && inFront(at) && !merge.inProgress) toasts.dismiss(notice);
+      if (pulled && settled && inFront(at, visit) && !merge.inProgress) toasts.dismiss(notice);
       return;
     }
     if (choice !== 'force' || plan === null) return;
     const { remote, branch } = plan.lease;
     // `act` says the push ran, and one refused as stale ran too: only the branch landing where
     // it was sent settles what the notice says did not.
-    if ((await act({ kind: 'forcePush', lease: plan.lease }, at)) && settled && inFront(at) && holdsBranch(refs.all, remote, branch)) {
+    if ((await act({ kind: 'forcePush', lease: plan.lease }, at)) && settled && inFront(at, visit) && holdsBranch(refs.all, remote, branch)) {
       toasts.dismiss(notice);
     }
   }
@@ -5716,6 +5728,7 @@
    * read and Recover left up acted on the closed repository from over the start page.
    */
   function putTheRepositoryAway() {
+    visits += 1;
     front.set('');
     leaveTheRepository();
     forgetTheLastRepository();
@@ -6999,10 +7012,11 @@
           const branch = proposing;
           const at = info?.path;
           if (branch === null || at === undefined) return true;
+          const visit = visits;
           // Read again: a push URL added in a terminal since the tab opened is pushed to too,
           // and git filed the branch as pushed once it took the push the host turned away.
           await remotes.load(at);
-          if (!inFront(at)) return false;
+          if (!inFront(at, visit)) return false;
           const remote = unpushedTo(branch);
           if (remote === null) return true;
           const landed = await act(branchPush(remote, branch, true));
@@ -7011,7 +7025,7 @@
           // clone files no remote branch for it, and the form said it was not pushed, every
           // time. One turned away is through only where the remote now has the branch as it is
           // here: a pull answering the refusal fetched the remote's own, which is not this one.
-          return inFront(at) && (landed || filedAsPushed(remote, branch));
+          return inFront(at, visit) && (landed || filedAsPushed(remote, branch));
         }}
         onClose={() => (proposing = null)}
         onOpened={(made) => {
