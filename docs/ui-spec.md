@@ -452,7 +452,8 @@ desktop has already read them for the session Coral was started in. Restarted, t
 the new shell on a screen cleared after everything the old one wrote; once a shell exits, keys
 typed into the pane go nowhere until it is started again. A shell lives as long as its tab,
 whatever path the tab was opened by, a link included, and no longer: one whose tab closes while
-it starts or restarts is ended, and a tab back meanwhile starts one of its own. The pane takes
+it starts or restarts is ended, and a tab back meanwhile starts one of its own. None starts for
+the repository whose tab closed last while no tab is open. The pane takes
 the focus when its tab comes up only with no dialog or menu open over the window.
 
 ## Command palette and shortcuts
@@ -475,7 +476,9 @@ the repository's actions: Ctrl+Shift+S there is the shell's, not Stage all. Ctrl
 go to the tab of that number there too, as everywhere else, not to the shell as a control
 character. Committing and staging or unstaging everything answer a field only in the commit
 box: Ctrl+Enter in the code search committed the half-written message. With the start page up,
-no action on the repository beneath it runs from a key, Undo and Redo included.
+no action on the repository beneath it runs from a key, Undo and Redo included, nor on the one
+whose tab closed last, which is still read behind the page; the palette offers only what acts
+on the window there.
 
 ## Profiles
 

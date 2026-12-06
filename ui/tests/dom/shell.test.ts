@@ -6383,6 +6383,100 @@ describe('keys pressed on the start page', () => {
     expect(acted).toEqual([]);
     expect(container.querySelector('[role="dialog"]')).toBeNull();
   });
+
+  it('change nothing in the repository whose tab was the last to close', async () => {
+    // Its state stays loaded behind the page: Ctrl+Z undid there out of sight, Ctrl+Shift+U
+    // threw away a staging built hunk by hunk, and Ctrl+L fetched.
+    const status = {
+      entries: [
+        { path: 'a.txt', index: 'unmodified', worktree: 'modified', oldPath: null },
+        { path: 'b.txt', index: 'modified', worktree: 'unmodified', oldPath: null },
+      ],
+      conflicted: [],
+    };
+    const { container } = await shell({
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      ssh_keys: [],
+      repo_status: status,
+      stage_paths: status,
+      tab_close: { tabs: [], active: null, groups: [] },
+      repo_action: { what: 'undo', conflicted: false, stopped: false, message: '' },
+    });
+    await waitFor(() => expect(invoke.mock.calls.some(([c]) => c === 'repo_status')).toBe(true));
+    await fireEvent.keyDown(window, { key: 'w', code: 'KeyW', ctrlKey: true });
+    await waitFor(() => {
+      if (!container.querySelector('.start')) throw new Error('no start page yet');
+    });
+    (document.activeElement as HTMLElement | null)?.blur();
+    invoke.mockClear();
+
+    for (const [key, shiftKey] of [['S', true], ['U', true], ['z', false], ['y', false], ['l', false]] as const) {
+      await fireEvent.keyDown(document.body, { key, code: `Key${key.toUpperCase()}`, ctrlKey: true, shiftKey });
+    }
+    await fireEvent.keyDown(document.body, { key: 'b', code: 'KeyB', ctrlKey: true });
+
+    await new Promise((r) => setTimeout(r, 50));
+    const acted = invoke.mock.calls.map(([cmd]) => cmd).filter((cmd) => /stage|repo_action/u.test(cmd));
+    expect(acted).toEqual([]);
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('offer nothing in the palette that acts on the repository beneath', async () => {
+    const { container } = await shell({
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      ssh_keys: [],
+      repo_action: { what: 'fetch', conflicted: false, stopped: false, message: '' },
+    });
+    await fireEvent.keyDown(window, { key: 't', code: 'KeyT', ctrlKey: true });
+    await waitFor(() => {
+      if (!container.querySelector('.start')) throw new Error('no start page yet');
+    });
+    (document.activeElement as HTMLElement | null)?.blur();
+    await fireEvent.keyDown(document.body, { key: 'p', code: 'KeyP', ctrlKey: true });
+    const field = await waitFor(() => {
+      const found = document.querySelector<HTMLInputElement>('input[aria-label="Command palette"]');
+      if (!found) throw new Error('no palette');
+      return found;
+    });
+    const offered = () => [...document.querySelectorAll('.panel ul .label')].map((e) => e.textContent?.trim());
+    expect(offered()).not.toContain('Fetch');
+    expect(offered().some((label) => label?.startsWith('Switch to the'))).toBe(true);
+    invoke.mockClear();
+
+    await fireEvent.input(field, { target: { value: 'Fetch' } });
+    await fireEvent.keyDown(field, { key: 'Enter' });
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'repo_action')).toEqual([]);
+  });
+
+  it('start no shell for a repository whose tab was the last to close', async () => {
+    // A hidden pane mounted for it, and its shell ran with no tab to show it in.
+    const { container } = await shell({
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      ssh_keys: [],
+      tab_close: { tabs: [], active: null, groups: [] },
+      terminal_open: { id: 7, shell: '/bin/sh' },
+      terminal_listening: null,
+      terminal_resize: null,
+      terminal_write: null,
+      terminal_close: null,
+    });
+    await fireEvent.keyDown(window, { key: 'w', code: 'KeyW', ctrlKey: true });
+    await waitFor(() => {
+      if (!container.querySelector('.start')) throw new Error('no start page yet');
+    });
+    (document.activeElement as HTMLElement | null)?.blur();
+    invoke.mockClear();
+
+    // Twice, so the pane ends up open whichever way it started.
+    await fireEvent.keyDown(document.body, { key: '`', code: 'Backquote', ctrlKey: true });
+    await new Promise((r) => setTimeout(r, 50));
+    await fireEvent.keyDown(document.body, { key: '`', code: 'Backquote', ctrlKey: true });
+
+    await new Promise((r) => setTimeout(r, 100));
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'terminal_open')).toEqual([]);
+  });
 });
 
 describe('keys typed in the terminal', () => {

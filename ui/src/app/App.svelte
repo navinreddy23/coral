@@ -1056,7 +1056,9 @@
 
   $effect(() => {
     const path = info?.path;
-    if (!terminal.open || path === undefined) return;
+    // With no tab open, `info` is still the repository whose tab closed last: a shell started
+    // for it ran with nowhere to show it.
+    if (!terminal.open || path === undefined || tabs.session.tabs.length === 0) return;
     if (!untrack(() => terminalsFor).includes(path)) terminalsFor = [...terminalsFor, path];
   });
 
@@ -1552,9 +1554,10 @@
     // A key typed in the shell is the shell's, and xterm passes Ctrl+Shift with a letter on:
     // one slip there staged or unstaged every file, a staging built hunk by hunk thrown away.
     if (group === 'Repo actions' && typedInTerminal(target)) return false;
-    // The start page has no repository on it, and the one behind still answered: Ctrl+Shift+S
-    // staged every file there and Ctrl+Z undid its last operation.
-    if ((group === 'Repo actions' || id === 'undo' || id === 'redo') && showStart) return false;
+    // The start page has no repository on it, and the one behind still answered, the one whose
+    // tab closed last too: Ctrl+Shift+S staged every file there and Ctrl+Z undid its last
+    // operation.
+    if ((group === 'Repo actions' || id === 'undo' || id === 'redo') && onStart) return false;
     // Every field reads keys as the commit box does: Ctrl+Enter in the code search's paths
     // committed the half-written message.
     if (FROM_THE_MESSAGE.has(id) && isTextTarget(target) && !inCommitBox(target)) return false;
@@ -5099,6 +5102,12 @@
     return out;
   });
 
+  // Over a sheet nothing that opens a view of its own, and over the start page only what acts
+  // on the window: Fetch there fetched the repository beneath it, or one whose tab had closed.
+  const offered = $derived(
+    commands.filter((c) => (!overSheet || c.opens !== true) && (!onStart || c.group === 'View')),
+  );
+
   /** The pill being dragged and the one under it, so both can be marked. */
   let dragged = $state<string | null>(null);
   let dragOver = $state<string | null>(null);
@@ -7525,7 +7534,7 @@
 
 {#if showPalette}
   <Palette
-    commands={overSheet ? commands.filter((c) => !c.opens) : commands}
+    commands={offered}
     onClose={() => (showPalette = false)}
   />
 {/if}
