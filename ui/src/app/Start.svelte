@@ -132,6 +132,14 @@
     if (made !== null) onOpen(made, start.notice ?? undefined);
   }
 
+  // Answered once another profile was current, the key was kept against that one's, and the
+  // clone used it and stamped it on the new repository.
+  async function chooseKeyFile() {
+    const over = defaultSshKey;
+    const got = await onChooseSshKey();
+    return defaultSshKey === over ? got : null;
+  }
+
   async function doCreate() {
     const made = await start.create(createParent, createName, createBranch, createLfs);
     if (made !== null) onOpen(made);
@@ -254,7 +262,7 @@
               keys={sshKeys}
               value={cloneKey}
               onChange={(path) => (pickedKey = { over: defaultSshKey, path })}
-              onChooseFile={onChooseSshKey}
+              onChooseFile={chooseKeyFile}
               unset={unsetSshKey}
             />
           </div>
