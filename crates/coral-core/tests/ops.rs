@@ -638,12 +638,15 @@ async fn a_merge_by_full_name_is_recorded_by_the_shortest_name_that_means_it() {
     repo.git(["checkout", "--quiet", "main"]);
     let repo = repo.write("main.txt", "m\n").commit("main");
     let (runner, loc) = open(&repo).await;
+    let start = repo.git(["rev-parse", "main"]);
 
+    repo.git(["branch", "RELEASE", "side"]);
     for (full, said) in [
         ("refs/heads/side", "Merge branch 'side'"),
         ("refs/heads/v1", "Merge branch 'heads/v1'"),
+        ("refs/heads/RELEASE", "Merge branch 'RELEASE'"),
     ] {
-        repo.git(["reset", "--quiet", "--hard", "main"]);
+        repo.git(["reset", "--quiet", "--hard", &start]);
         let outcome = loc
             .merge(&runner, full, MergeMode::NoFf, None)
             .await
@@ -655,6 +658,44 @@ async fn a_merge_by_full_name_is_recorded_by_the_shortest_name_that_means_it() {
             repo.git(["rev-parse", "HEAD^2"]),
             repo.git(["rev-parse", full])
         );
+    }
+}
+
+/// A short name git reads as something else stays full: `@` is HEAD, a full commit id that
+/// commit, `-` the branch checked out before, and `FETCH_HEAD` the file a fetch leaves.
+#[tokio::test]
+async fn a_merge_by_full_name_keeps_it_where_the_short_one_means_something_else() {
+    let repo = TestRepo::new().write("base.txt", "base\n").commit("base");
+    repo.git(["checkout", "--quiet", "-b", "decoy"]);
+    let repo = repo.write("decoy.txt", "d\n").commit("decoy");
+    let decoy = repo.git(["rev-parse", "HEAD"]);
+    repo.git(["checkout", "--quiet", "-b", "side", "main"]);
+    let repo = repo.write("side.txt", "s\n").commit("side");
+    for name in ["@", decoy.as_str(), "FETCH_HEAD"] {
+        repo.git(["branch", "--end-of-options", name, "side"]);
+    }
+    repo.git(["update-ref", "refs/tags/-", "side"]);
+    repo.git(["checkout", "--quiet", "decoy"]);
+    repo.git(["checkout", "--quiet", "main"]);
+    let repo = repo.write("main.txt", "m\n").commit("main");
+    let (runner, loc) = open(&repo).await;
+    let side = repo.git(["rev-parse", "side"]);
+    let start = repo.git(["rev-parse", "main"]);
+
+    for full in [
+        "refs/heads/@".to_owned(),
+        format!("refs/heads/{decoy}"),
+        "refs/heads/FETCH_HEAD".to_owned(),
+        "refs/tags/-".to_owned(),
+    ] {
+        repo.git(["reset", "--quiet", "--hard", &start]);
+        let outcome = loc
+            .merge(&runner, &full, MergeMode::NoFf, None)
+            .await
+            .unwrap();
+
+        assert!(outcome.completed, "{full}");
+        assert_eq!(repo.git(["rev-parse", "HEAD^2"]), side, "{full}");
     }
 }
 

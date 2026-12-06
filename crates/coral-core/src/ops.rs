@@ -752,7 +752,7 @@ impl RepoLocation {
             .trim_end_matches('\n')
             .strip_prefix(rev)
             .and_then(|rest| rest.strip_prefix(' '))
-            .filter(|short| !short.is_empty());
+            .filter(|short| !short.is_empty() && !read_as_another(short));
         Ok(short.unwrap_or(rev).to_owned())
     }
 
@@ -1084,6 +1084,17 @@ impl RepoLocation {
             Ok(outcome)
         }
     }
+}
+
+// A short name `%(refname:short)` finds unambiguous among the refs, which git still reads as
+// something else: `@` as HEAD and `-` as the branch checked out before, a full commit id as that
+// commit, and `FETCH_HEAD` as the file a fetch leaves, which merge reads whether or not there is
+// one; the rest of the `HEAD` family as the files an operation writes in the git folder.
+fn read_as_another(short: &str) -> bool {
+    let full_id = matches!(short.len(), 40 | 64) && short.bytes().all(|b| b.is_ascii_hexdigit());
+    let pseudo_ref =
+        short.ends_with("HEAD") && short.bytes().all(|b| b.is_ascii_uppercase() || b == b'_');
+    matches!(short, "@" | "-") || full_id || pseudo_ref
 }
 
 #[cfg(test)]
