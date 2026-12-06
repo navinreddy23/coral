@@ -144,9 +144,13 @@ export class SigningState {
   }
 
   /** Saves what this repository overrides, as `saveApp` does. A null field clears that override. */
-  async saveRepo(overrides: SigningOverrides, read = this.scopes?.local ?? null): Promise<void> {
+  async saveRepo(
+    overrides: SigningOverrides,
+    shown: SigningFormat,
+    read = this.scopes?.local ?? null,
+  ): Promise<void> {
     await this.#run('Saved for this repository', () =>
-      signingSetRepo(this.#path, overrides, read),
+      signingSetRepo(this.#path, overrides, read, shown),
     );
   }
 
@@ -160,6 +164,7 @@ export class SigningState {
         signCommits: null,
         signTags: null,
       },
+      this.scopes?.effective.format ?? 'openpgp',
       null,
     );
   }
@@ -202,6 +207,7 @@ export class SigningState {
             key: key.id,
           },
           local,
+          now.effective.format,
         );
       }
       const read = await signingRead(path);

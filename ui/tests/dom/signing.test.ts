@@ -74,7 +74,7 @@ describe('the commit signing pane', () => {
   it('forgets a confirmation when another repository is opened', async () => {
     const signing = new SigningState();
     await signing.load('/work/one');
-    await signing.saveRepo(scopes().local);
+    await signing.saveRepo(scopes().local, 'openpgp');
     expect(signing.done).not.toBeNull();
     await signing.load('/work/one');
     expect(signing.done, 'the same repository read again').not.toBeNull();
@@ -87,7 +87,7 @@ describe('the commit signing pane', () => {
     await signing.load('/work/one');
     let finish: (v: unknown) => void = () => undefined;
     invoke.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
-    const saving = signing.saveRepo({ ...scopes().local, key: WORK });
+    const saving = signing.saveRepo({ ...scopes().local, key: WORK }, 'openpgp');
     await signing.load('/work/two');
     finish(scopes({ local: { ...scopes().local, key: WORK } }));
     await saving;
@@ -149,6 +149,7 @@ describe('the commit signing pane', () => {
         },
         // Asked for outright: every override goes, whatever was read.
         read: null,
+        shown: 'openpgp',
       });
     });
   });
@@ -197,6 +198,30 @@ describe('the commit signing pane', () => {
         signCommits: null,
         signTags: null,
       });
+    });
+  });
+
+  it('says which format the form showed, which a program it does not name is for', async () => {
+    // The format is inherited and so not sent; the app took the one in force at Save, and a
+    // terminal that had set another since had the program filed under that format's name.
+    const { container } = pane({
+      effective: { format: 'ssh', program: '/opt/fido/ssh-keygen', key: WORK, signCommits: true, signTags: false },
+    });
+    await waitFor(() => {
+      expect(field<HTMLSelectElement>(container, '#fmt').value).toBe('ssh');
+    });
+    const boxes = [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    await fireEvent.click(boxes[1] as HTMLInputElement);
+    await fireEvent.click(
+      [...container.querySelectorAll('footer button')].at(-1) as HTMLButtonElement,
+    );
+
+    await waitFor(() => {
+      const call = invoke.mock.calls.find(([cmd]) => cmd === 'signing_set_repo');
+      if (!call) throw new Error('not saved');
+      const sent = call[1] as { overrides: { format: unknown }; shown: unknown };
+      expect(sent.overrides.format).toBeNull();
+      expect(sent.shown).toBe('ssh');
     });
   });
 

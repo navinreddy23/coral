@@ -998,12 +998,14 @@ export function signingSetApp(
   return invoke<SigningScopes>('signing_set_app', { path, config, read });
 }
 
+/** `shown` is the format the form showed, which a program it leaves unnamed is for. */
 export function signingSetRepo(
   path: string,
   overrides: SigningOverrides,
   read: SigningOverrides | null,
+  shown: SigningFormat,
 ): Promise<SigningScopes> {
-  return invoke<SigningScopes>('signing_set_repo', { path, overrides, read });
+  return invoke<SigningScopes>('signing_set_repo', { path, overrides, read, shown });
 }
 
 export function signingKeys(format: SigningFormat, program: string): Promise<SigningKey[]> {

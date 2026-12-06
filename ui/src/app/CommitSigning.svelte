@@ -63,7 +63,7 @@
       void signing.saveApp(draft);
     } else if (signing.scopes && filled) {
       // Clearing every override is "Inherit from app settings", which says so.
-      void signing.saveRepo(repoOverrides(signing.scopes.local, filled, draft));
+      void signing.saveRepo(repoOverrides(signing.scopes.local, filled, draft), filled.format);
     }
   }
 </script>

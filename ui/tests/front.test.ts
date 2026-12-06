@@ -274,7 +274,7 @@ describe('the settings panes, changed to another repository', () => {
     const { reading } = await changedTo(s);
     expect(s.scopes).toBeNull();
 
-    const saving = s.saveRepo({ format: null, program: null, key: null, signCommits: null, signTags: null });
+    const saving = s.saveRepo({ format: null, program: null, key: null, signCommits: null, signTags: null }, 'openpgp');
     await Promise.resolve();
 
     expect(invoke.mock.calls.map(([c]) => c)).not.toContain('signing_set_repo');
