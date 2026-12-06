@@ -295,7 +295,7 @@ pub fn name_from_url(url: &str, bundle: bool) -> String {
     let path = path_part(url);
     let last = path
         .rsplit(|c: char| std::path::is_separator(c) || c == ':')
-        .find(|part| !part.is_empty())
+        .next()
         .unwrap_or(path);
     let suffix = if bundle { ".bundle" } else { ".git" };
     folded(last.strip_suffix(suffix).unwrap_or(last))
@@ -314,11 +314,12 @@ fn folded(name: &str) -> String {
 // host with no path, as git_url_basename takes them off.
 fn path_part(url: &str) -> &str {
     let sep = |c: char| std::path::is_separator(c);
-    let url = url.trim();
+    // git's own isspace (ctype.c): ASCII, and neither \v nor \f.
+    let space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
     let rest = url.find("://").map_or(url, |at| &url[at + 3..]);
     let host = rest.find(sep).unwrap_or(rest.len());
     let rest = rest[..host].rfind('@').map_or(rest, |at| &rest[at + 1..]);
-    let mut rest = rest.trim_end_matches(|c: char| sep(c) || c.is_whitespace());
+    let mut rest = rest.trim_end_matches(|c: char| sep(c) || space(c));
     if let Some(before) = rest.strip_suffix(".git").and_then(|r| r.strip_suffix(sep)) {
         rest = before.trim_end_matches(sep);
     }
@@ -374,6 +375,14 @@ mod tests {
             ("/x/\ttab.git", "tab"),
             ("/x/a\u{1}b.git", "a b"),
             (".git", ""),
+            // git's own isspace, ASCII alone and without \v or \f, is all that comes off the end.
+            ("/x/nb.git\u{a0}", "nb.git\u{a0}"),
+            ("/x/nel\u{85}", "nel\u{85}"),
+            ("/x/sub/.git\u{a0}", ".git\u{a0}"),
+            ("/x/x3.git\u{b}", "x3.git"),
+            ("/x/y.git\r\n", "y"),
+            // An empty last part, after a colon, is no name: git refuses it.
+            ("/path/a:", ""),
         ] {
             assert_eq!(name_from_url(url, false), want, "{url}");
         }
