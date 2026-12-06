@@ -3375,6 +3375,85 @@ async fn undoing_a_checkout_from_a_branch_named_like_an_option_moves_only_head()
     assert_eq!(repo.git(["rev-parse", "refs/heads/-f"]).trim(), base);
 }
 
+/// A branch named `@`, which `git branch @` makes: `git checkout @` is HEAD whatever comes
+/// before it, so going back stayed on main, and the reset after it moved main to `@`'s commit,
+/// dropping its own.
+#[tokio::test]
+async fn undoing_a_checkout_from_a_branch_named_at_is_refused() {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    repo.git(["branch", "@"]);
+    let repo = repo.write("b.txt", "main\n").commit("on main");
+    let main = repo.git(["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git(["symbolic-ref", "HEAD", "refs/heads/@"]);
+    repo.git(["reset", "-q", "--hard"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "checkout main",
+        &["checkout", "-q", "main"],
+    )
+    .await;
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert!(refused.to_string().contains('@'), "{refused}");
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]).trim(), "refs/heads/main");
+    assert_eq!(repo.git(["rev-parse", "refs/heads/main"]).trim(), main);
+    assert!(repo.path().join("b.txt").exists());
+}
+
+/// A step that leaves HEAD on a branch named `@` checks nothing out going back, and is undone.
+#[tokio::test]
+async fn undoing_a_commit_on_a_branch_named_at_steps_it_back() {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    let base = repo.git(["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git(["branch", "@"]);
+    repo.git(["symbolic-ref", "HEAD", "refs/heads/@"]);
+    std::fs::write(repo.path().join("b.txt"), "b\n").unwrap();
+    repo.git(["add", "b.txt"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "commit",
+        &["commit", "-q", "-m", "on @"],
+    )
+    .await;
+
+    loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]).trim(), "refs/heads/@");
+    assert_eq!(repo.git(["rev-parse", "refs/heads/@"]).trim(), base);
+}
+
+/// A branch named `-`: `git checkout -` is the branch checked out before whatever comes ahead
+/// of it, so the second of two undone checkouts went to `b`, and the reset after it moved `b`
+/// to `-`'s commit, dropping its own.
+#[tokio::test]
+async fn undoing_a_checkout_from_a_branch_named_dash_is_refused() {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    repo.git(["update-ref", "refs/heads/-", "HEAD"]);
+    repo.git(["branch", "a"]);
+    let repo = repo.write("b.txt", "b\n").commit("on b");
+    repo.git(["branch", "b"]);
+    let b = repo.git(["rev-parse", "b"]).trim().to_owned();
+    repo.git(["symbolic-ref", "HEAD", "refs/heads/-"]);
+    repo.git(["reset", "-q", "--hard", "refs/heads/-"]);
+    let (runner, loc) = open(&repo).await;
+    step(&repo, &loc, &runner, "checkout a", &["checkout", "-q", "a"]).await;
+    step(&repo, &loc, &runner, "checkout b", &["checkout", "-q", "b"]).await;
+    loc.undo_step(&runner, true).await.unwrap();
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert!(refused.to_string().contains("named -"), "{refused}");
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]).trim(), "refs/heads/a");
+    assert_eq!(repo.git(["rev-parse", "refs/heads/b"]).trim(), b);
+}
+
 /// A branch deleted since, with a folder of the same name: `git checkout docs` read the name
 /// as the folder, stayed on feature, and the reset after it moved feature back instead.
 #[tokio::test]

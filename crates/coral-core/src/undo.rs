@@ -189,6 +189,15 @@ impl RepoLocation {
                 ),
             });
         }
+        if let Some((branch, read_as)) = landing_read_as_another(&from, &target) {
+            return Err(CoralError::Refused {
+                label: verb,
+                detail: format!(
+                    "git reads a branch named {branch} as {read_as}, not as the branch, and \
+                     would move another branch in its place"
+                ),
+            });
+        }
         Ok((from, target))
     }
 }
@@ -210,6 +219,25 @@ fn head_moved(now: &RefSnapshot, from: &RefSnapshot, target: &RefSnapshot) -> Op
         .iter()
         .any(|(name, _, _)| Some(name) == on_now.as_ref());
     (at(target) != at(from) || moves_it).then(|| "HEAD".to_owned())
+}
+
+// The two names a branch can have that `git checkout` reads as somewhere else whatever comes
+// ahead of them: `@` is HEAD, and `-` the branch checked out before. Going back to one stayed
+// on HEAD's branch or went to that other, and the reset after it moved that branch instead.
+// See git-checkout(1) and gitrevisions(7).
+fn landing_read_as_another<'a>(
+    from: &RefSnapshot,
+    target: &'a RefSnapshot,
+) -> Option<(&'a str, &'static str)> {
+    let branch = target.head_branch.as_deref()?;
+    if from.head_branch.as_deref() == Some(branch) {
+        return None;
+    }
+    match branch {
+        "@" => Some((branch, "HEAD")),
+        "-" => Some((branch, "the branch checked out before")),
+        _ => None,
+    }
 }
 
 // The branch the step puts HEAD back on, when the step itself leaves it alone. Going back to
