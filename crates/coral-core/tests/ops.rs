@@ -1656,3 +1656,38 @@ async fn a_branch_named_like_a_folder_resets_to_the_branch() {
 
     assert_eq!(repo.git(["rev-parse", "HEAD"]), docs);
 }
+
+/// A branch named for another commit's id: `git checkout <id>` takes the branch, and HEAD went
+/// to that branch's commit instead of the one asked for.
+#[tokio::test]
+async fn a_full_commit_id_checks_out_that_commit() {
+    let repo = TestRepo::new().write("f.txt", "one\n").commit("one");
+    let one = repo.git(["rev-parse", "HEAD"]);
+    let repo = repo.write("f.txt", "two\n").commit("two");
+    repo.git(["branch", one.as_str()]);
+    let (runner, loc) = open(&repo).await;
+
+    loc.checkout(&runner, &one).await.unwrap();
+
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), one);
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("f.txt")).unwrap(),
+        "one\n"
+    );
+}
+
+/// `--` as the name to check out: git reads it as the end of the revisions even after
+/// `--end-of-options`, and restored a file named `--` from the index over its edits.
+#[tokio::test]
+async fn dashdash_as_the_name_to_check_out_restores_nothing() {
+    let repo = TestRepo::new().write("--", "one\n").commit("dash");
+    std::fs::write(repo.path().join("--"), "edited\n").unwrap();
+    let (runner, loc) = open(&repo).await;
+
+    assert!(loc.checkout(&runner, "--").await.is_err());
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("--")).unwrap(),
+        "edited\n"
+    );
+}

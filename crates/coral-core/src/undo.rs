@@ -221,10 +221,10 @@ fn head_moved(now: &RefSnapshot, from: &RefSnapshot, target: &RefSnapshot) -> Op
     (at(target) != at(from) || moves_it).then(|| "HEAD".to_owned())
 }
 
-// The two names a branch can have that `git checkout` reads as somewhere else whatever comes
-// ahead of them: `@` is HEAD, and `-` the branch checked out before. Going back to one stayed
-// on HEAD's branch or went to that other, and the reset after it moved that branch instead.
-// See git-checkout(1) and gitrevisions(7).
+// The names a branch can have that `git checkout` reads as somewhere else whatever comes ahead
+// of them: `@` is HEAD and `-` the branch checked out before (git-checkout(1), gitrevisions(7)),
+// and `--` the end of the revisions. Going back to one stayed on HEAD's branch or went to that
+// other, and the reset after it moved that branch instead.
 fn landing_read_as_another<'a>(
     from: &RefSnapshot,
     target: &'a RefSnapshot,
@@ -236,6 +236,7 @@ fn landing_read_as_another<'a>(
     match branch {
         "@" => Some((branch, "HEAD")),
         "-" => Some((branch, "the branch checked out before")),
+        "--" => Some((branch, "the end of the revisions")),
         _ => None,
     }
 }

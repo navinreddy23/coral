@@ -4718,3 +4718,36 @@ async fn undoing_a_reset_does_not_write_over_a_link_to_the_commit_s_content() {
     let kept = std::fs::symlink_metadata(repo.path().join("p")).unwrap();
     assert!(kept.file_type().is_symlink());
 }
+
+/// A branch named `--`, which only plumbing makes: past `--end-of-options` git still reads it
+/// as the end of the revisions. With a file of that name, going back restored the file and
+/// stayed on main, and the reset after it moved main to `--`'s commit, dropping its own.
+#[tokio::test]
+async fn undoing_a_checkout_from_a_branch_named_dashdash_is_refused() {
+    let repo = TestRepo::new()
+        .write("--", "dash\n")
+        .write("a.txt", "base\n")
+        .commit("base");
+    let base = repo.git(["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git(["update-ref", "refs/heads/--", &base]);
+    let repo = repo.write("b.txt", "main\n").commit("on main");
+    let main = repo.git(["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git(["symbolic-ref", "HEAD", "refs/heads/--"]);
+    repo.git(["reset", "-q", "--hard"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "checkout main",
+        &["checkout", "-q", "main"],
+    )
+    .await;
+
+    let refused = loc.undo_step(&runner, true).await.unwrap_err();
+
+    assert!(refused.to_string().contains("--"), "{refused}");
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]).trim(), "refs/heads/main");
+    assert_eq!(repo.git(["rev-parse", "refs/heads/main"]).trim(), main);
+    assert!(repo.path().join("b.txt").exists());
+}

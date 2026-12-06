@@ -297,6 +297,14 @@ impl RepoLocation {
     /// # Errors
     /// Propagates git failures, including a dirty worktree that would be overwritten.
     pub async fn checkout(&self, runner: &GitRunner, rev: &str) -> Result<(), CoralError> {
+        // git reads `--` as the end of the revisions even past `--end-of-options`, and restored
+        // a file of that name from the index over its edits.
+        if rev == "--" {
+            return Err(CoralError::Refused {
+                label: "check out",
+                detail: "git reads -- as the end of the revisions, not as a name".to_owned(),
+            });
+        }
         // `--` after it: with no branch of the name, git read a folder of that name as paths to
         // restore from the index, and the edits under it went. A branch only a remote has is
         // still made into a local one with it.
@@ -304,7 +312,7 @@ impl RepoLocation {
             .output(
                 GitCommand::write("checkout", self.display_path())
                     .args(["checkout", "--quiet", "--end-of-options"])
-                    .arg(rev)
+                    .arg(commit_if_full_id(rev))
                     .arg("--"),
             )
             .await
@@ -565,6 +573,17 @@ impl RepoLocation {
             )
             .await
             .map(|_| ())
+    }
+}
+
+// A full commit id as the commit itself: `git checkout` takes a branch named like one first, and
+// HEAD went to that branch's commit instead of the one asked for.
+fn commit_if_full_id(rev: &str) -> String {
+    let full = matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit());
+    if full {
+        format!("{rev}^{{commit}}")
+    } else {
+        rev.to_owned()
     }
 }
 
