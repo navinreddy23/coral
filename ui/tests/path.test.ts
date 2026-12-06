@@ -168,6 +168,18 @@ describe('nameFromUrl', () => {
     expect(nameFromUrl('/x/a\u0001b.git')).toBe('a b');
   });
 
+  it("takes off the end only git's own spaces, ASCII and without \\v or \\f", () => {
+    expect(nameFromUrl('/x/nb.git\u00a0')).toBe('nb.git\u00a0');
+    expect(nameFromUrl('/x/nel\u0085')).toBe('nel\u0085');
+    expect(nameFromUrl('/x/sub/.git\u00a0')).toBe('.git\u00a0');
+    expect(nameFromUrl('/x/x3.git\u000b')).toBe('x3.git');
+    expect(nameFromUrl('/x/y.git\r\n')).toBe('y');
+  });
+
+  it('is empty for a last part after a colon, which git refuses', () => {
+    expect(nameFromUrl('/path/a:')).toBe('');
+  });
+
   it('is empty for nothing yet typed', () => {
     expect(nameFromUrl('')).toBe('');
     expect(nameFromUrl('   ')).toBe('');

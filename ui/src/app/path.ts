@@ -93,13 +93,14 @@ export function baseName(path: string): string {
  * can tell, from the disk: the form shows such a clone's name as a URL's.
  */
 export function nameFromUrl(url: string): string {
-  let rest = url.trim();
+  let rest = url;
   const scheme = rest.indexOf('://');
   if (scheme >= 0) rest = rest.slice(scheme + 3);
   const path = rest.search(/[/\\]/u);
   const user = rest.slice(0, path < 0 ? rest.length : path).lastIndexOf('@');
   if (user >= 0) rest = rest.slice(user + 1);
-  rest = rest.replace(/[/\\\s]+$/u, '').replace(/[/\\]\.git$/u, '').replace(/[/\\]+$/u, '');
+  // git's own isspace (ctype.c): ASCII, and neither \v nor \f.
+  rest = rest.replace(/[/\\ \t\n\r]+$/u, '').replace(/[/\\]\.git$/u, '').replace(/[/\\]+$/u, '');
   if (!/[/\\]/u.test(rest)) rest = rest.replace(/:\d*$/u, '');
   const last = Math.max(rest.lastIndexOf('/'), rest.lastIndexOf('\\'), rest.lastIndexOf(':'));
   return folded(rest.slice(last + 1).replace(/\.git$/u, ''));
