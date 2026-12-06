@@ -125,7 +125,11 @@ pub async fn init(
 ) -> Result<crate::commands::write::Done, CoralError> {
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
-    let only = crate::typed_path::from_top(&loc, path, only)?;
+    // A submodule is a folder: `one/`, as a shell completes it, is the submodule `one`.
+    let only: Vec<String> = crate::typed_path::from_top(&loc, path, only)?
+        .into_iter()
+        .map(|at| at.trim_end_matches('/').to_owned())
+        .collect();
     let only = only.as_slice();
     loc.submodule_init(&runner, only, !remote, remote).await?;
     let which = match only {

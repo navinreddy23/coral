@@ -233,6 +233,29 @@ async fn init_brings_back_a_working_copy_and_the_one_inside_it() {
     );
 }
 
+/// A submodule is a folder, and `one/` is how a shell completes its name: refused as no
+/// submodule, where git initialises it.
+#[test]
+fn a_submodule_named_with_a_trailing_slash_in_its_folder_is_initialised() {
+    let inner = TestRepo::new().write("lib.txt", "v1").commit("lib");
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    repo.git([
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        inner.path().to_str().unwrap(),
+        "libs/one",
+    ]);
+    let repo = repo.commit("add one");
+    repo.git(["submodule", "deinit", "--force", "--all"]);
+
+    let out = coral(&repo.path().join("libs"), &["submodule-init", "one/"]);
+
+    assert_eq!(out["ok"], true, "{out}");
+    assert!(repo.path().join("libs/one/.git").exists());
+}
+
 #[test]
 fn a_submodule_added_where_gitmodules_still_names_one_is_added() {
     // Its gitlink removed and its .gitmodules entry left: git adds over the entry, and Coral
