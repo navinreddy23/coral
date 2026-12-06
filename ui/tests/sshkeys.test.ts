@@ -117,3 +117,84 @@ describe('a key chosen from anywhere', () => {
     expect(ssh.keys).toHaveLength(1);
   });
 });
+
+describe('a key browsed to while the keys are being listed', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('stays listed and remembered once the listing answers', async () => {
+    localStorage.setItem('coral.ssh.chosen', JSON.stringify(['/media/usb/id_a']));
+    const at = (path: string): SshKey => ({ ...FAR_KEY, path });
+    let answerA: () => void = () => undefined;
+    invoke.mockImplementation(async (cmd: string, args: { path?: string }) => {
+      if (cmd === 'ssh_keys') return [];
+      if (cmd === 'ssh_key_at' && args.path === '/media/usb/id_a') {
+        return new Promise((r) => {
+          answerA = () => r(at('/media/usb/id_a'));
+        });
+      }
+      if (cmd === 'ssh_key_at') return at(String(args.path));
+      throw new Error(`unstubbed ${cmd}`);
+    });
+    const ssh = new SshState();
+    const listing = ssh.loadKeys();
+    await new Promise((r) => setTimeout(r, 0));
+    const adopted = ssh.adopt('/media/usb2/id_b');
+    await new Promise((r) => setTimeout(r, 0));
+    answerA();
+    await Promise.all([listing, adopted]);
+
+    expect(ssh.keys.map((k) => k.path)).toEqual(['/media/usb/id_a', '/media/usb2/id_b']);
+    expect(JSON.parse(localStorage.getItem('coral.ssh.chosen') ?? '[]')).toEqual([
+      '/media/usb/id_a',
+      '/media/usb2/id_b',
+    ]);
+  });
+});
+
+describe('two listings of the keys', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('shows the newer when the older answers last', async () => {
+    const NEW: SshKey = { ...HOME_KEY, path: '/home/dev/.ssh/id_new' };
+    let answerOld: (keys: SshKey[]) => void = () => undefined;
+    let asked = 0;
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd !== 'ssh_keys') throw new Error(`unstubbed ${cmd}`);
+      asked += 1;
+      if (asked === 1) {
+        return new Promise((r) => {
+          answerOld = r;
+        });
+      }
+      return [HOME_KEY, NEW];
+    });
+    const ssh = new SshState();
+    const older = ssh.loadKeys();
+    await ssh.loadKeys();
+    answerOld([HOME_KEY]);
+    await older;
+
+    expect(ssh.keys.map((k) => k.path)).toEqual([HOME_KEY.path, NEW.path]);
+  });
+
+  it('leaves out a key deleted from the ssh folder since the first', async () => {
+    let there = [HOME_KEY];
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd !== 'ssh_keys') throw new Error(`unstubbed ${cmd}`);
+      return there;
+    });
+    const ssh = new SshState();
+    await ssh.loadKeys();
+    there = [];
+    await ssh.loadKeys();
+
+    expect(ssh.keys).toEqual([]);
+  });
+});
+

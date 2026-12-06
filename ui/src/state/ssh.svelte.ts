@@ -204,10 +204,26 @@ export class SshState {
    */
   async loadKeys(): Promise<void> {
     try {
-      this.keys = await this.#withChosen(await sshKeys());
+      await this.#relist();
     } catch (e) {
       this.error = messageOf(e);
     }
+  }
+
+  #listingsAsked = 0;
+  #listingShown = 0;
+
+  // A listing reads the keys remembered as it starts: one browsed to while it ran is kept from
+  // the list before it, where it was dropped, and an older listing answering last is not shown.
+  async #relist(): Promise<void> {
+    const asked = ++this.#listingsAsked;
+    const found = await this.#withChosen(await sshKeys());
+    if (asked < this.#listingShown) return;
+    this.#listingShown = asked;
+    const listed = new Set(found.map((k) => k.path));
+    const chosen = new Set(remembered());
+    const browsed = this.keys.filter((k) => chosen.has(k.path) && !listed.has(k.path));
+    this.keys = [...found, ...browsed];
   }
 
   /**
@@ -218,19 +234,19 @@ export class SshState {
    */
   async #withChosen(found: SshKey[]): Promise<SshKey[]> {
     const listed = new Set(found.map((k) => k.path));
-    const kept: string[] = [];
+    const gone: string[] = [];
     const extra: SshKey[] = [];
     for (const path of remembered()) {
       if (listed.has(path)) continue;
       try {
         extra.push(await sshKeyAt(path));
-        kept.push(path);
         listed.add(path);
       } catch {
-        // Gone or no longer a key; dropped from the list below.
+        gone.push(path);
       }
     }
-    remember(kept);
+    // Only what was found gone: one browsed to while this ran was remembered meanwhile.
+    if (gone.length > 0) remember(remembered().filter((p) => !gone.includes(p)));
     return [...found, ...extra];
   }
 
@@ -296,7 +312,7 @@ export class SshState {
     this.done = null;
     try {
       const key = await sshGenerate(name, comment, passphrase);
-      this.keys = await this.#withChosen(await sshKeys());
+      await this.#relist();
       this.done = `Created ${key.path}`;
       return key;
     } catch (e) {
