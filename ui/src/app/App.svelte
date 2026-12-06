@@ -3994,6 +3994,14 @@
     return topModal() !== undefined;
   }
 
+  /**
+   * Opens the settings page unless a dialog has come up since the way to it was offered:
+   * opened beneath one, it took the keys and Escape for a page that could not be seen.
+   */
+  function preferencesOverNothing(pane: string | null = null) {
+    if (!underDialog()) openPreferences(pane);
+  }
+
   /** Opens the settings page, on a named pane when something asked for one. */
   function openPreferences(pane: string | null = null) {
     showPrefs = true;
@@ -5623,7 +5631,7 @@
       x: box.right,
       y: box.bottom + 4,
       items: [
-        { kind: 'item', label: 'Settings…', hint: 'Ctrl ,', disabled: underDialog(), run: () => openPreferences() },
+        { kind: 'item', label: 'Settings…', hint: 'Ctrl ,', disabled: underDialog(), run: () => preferencesOverNothing() },
         { kind: 'separator' },
         themed('light', 'Light theme'),
         themed('dark', 'Dark theme'),
@@ -5657,7 +5665,7 @@
           run: () => void changeProfile(profile.id),
         })),
         { kind: 'separator' },
-        { kind: 'item', label: 'Manage profiles…', disabled: underDialog(), run: () => openPreferences('profiles') },
+        { kind: 'item', label: 'Manage profiles…', disabled: underDialog(), run: () => preferencesOverNothing('profiles') },
       ],
     };
   }

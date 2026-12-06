@@ -481,7 +481,8 @@ no action on the repository beneath it runs from a key, Undo and Redo included. 
 tab puts its repository away: a sheet about it closes with it, and nothing still being read or
 run there opens a sheet or asks a question over the page. The palette offers only what acts on
 the window there, and Recover is not among it. That page has no toolbar or status bar of the
-closed repository, and Preferences there leaves out the panes about one repository.
+closed repository, and Preferences there leaves out the panes about one repository. A menu item
+that opens Preferences opens nothing once a dialog has come up beneath the menu.
 
 ## Profiles
 

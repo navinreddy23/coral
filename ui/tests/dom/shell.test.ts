@@ -6775,6 +6775,59 @@ describe('once the last tab has closed', () => {
   });
 });
 
+describe('a menu item chosen after a sheet has come up beneath it', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('opens no Preferences under the sheet', async () => {
+    // The gear's Settings… was enabled when the menu was built; the clean-up sheet answered
+    // while it was up, and Settings… then opened Preferences beneath the sheet, holding the
+    // keys and Escape for a page nobody could see.
+    let answer: (v: string[]) => void = () => undefined;
+    const view = await shell({
+      repo_refs: masterFollowsOrigin(),
+      branches_merged: () =>
+        new Promise((r) => {
+          answer = r;
+        }),
+      experimental_read: {},
+      signing_read: signingScopes(),
+      ssh_read: sshScopes(),
+      ssh_keys: [],
+    });
+    (document.activeElement as HTMLElement | null)?.blur();
+    await fireEvent.keyDown(document.body, { key: 'p', code: 'KeyP', ctrlKey: true });
+    const field = await waitFor(() => {
+      const found = document.querySelector<HTMLInputElement>('input[aria-label="Command palette"]');
+      if (!found) throw new Error('no palette');
+      return found;
+    });
+    await fireEvent.input(field, { target: { value: 'Clean up branches' } });
+    await fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'branches_merged')).toBe(true));
+    await fireEvent.click(view.getByLabelText('Settings'));
+    const settings = await waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>('.menu button.row')].find((b) =>
+        b.textContent?.includes('Settings…'),
+      );
+      if (!found) throw new Error('no Settings… yet');
+      return found;
+    });
+    answer(['feature-x']);
+    await waitFor(() => {
+      if (!document.querySelector('[aria-labelledby="cleanup-title"]')) throw new Error('no sheet yet');
+    });
+
+    await fireEvent.click(settings);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(document.querySelector('[aria-label="Preferences"]')).toBeNull();
+    expect(document.querySelector('[aria-labelledby="cleanup-title"]')).not.toBeNull();
+  });
+});
+
 describe('keys typed in the terminal', () => {
   beforeEach(() => {
     invoke.mockReset();
