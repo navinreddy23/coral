@@ -6370,7 +6370,12 @@
     // Landed once the form was closed and another opened, in another repository or this one,
     // closing it took what was typed there.
     const form = newSubmoduleForm;
-    if ((await act({ kind: 'submoduleAdd', ...request })) && form === newSubmoduleForm) {
+    const done = await act({ kind: 'submoduleAdd', ...request });
+    // Refused once its form was closed and a submodule's panel opened, its error read as that
+    // submodule's, in the line the two share. The toast names what was refused.
+    if (form !== newSubmoduleForm || !showNewSubmodule) {
+      if (!done) failure = null;
+    } else if (done) {
       showNewSubmodule = false;
     }
   }
@@ -6446,8 +6451,9 @@
           kind: 'item',
           label: 'Delete this submodule',
           danger: true,
+          // Opened as any panel is, so a deletion under way elsewhere knows it for another's.
           run: () => {
-            showSubmodule = submodule;
+            void openSubmodulePanel(submodule);
             void removeSubmodule();
           },
         },
@@ -6674,10 +6680,10 @@
     // exactly what is being removed.
     const done = await act({ kind: 'submoduleRemove', path: submodule.path, force: true }, repo);
     if (info?.path !== repo) return;
-    // Only the panel it was asked from, and once it went: one opened since, its own again or
-    // another's, went with what was typed in it, and a refusal there read as that one's. The
-    // toast names the submodule refused.
-    if (panel !== submodulePanel) {
+    // Only the panel it was asked from, while it is up, and once it went: one opened since, its
+    // own again or another's, or the add form, went with what was typed in it, and a refusal
+    // there read as that one's. The toast names the submodule refused.
+    if (panel !== submodulePanel || showSubmodule?.path !== submodule.path) {
       if (!done) failure = null;
     } else if (done) {
       showSubmodule = null;
