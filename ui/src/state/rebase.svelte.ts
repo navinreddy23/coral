@@ -14,7 +14,6 @@ export class RebaseState {
   onto = $state<string | null>(null);
   items = $state<TodoItem[]>([]);
   loading = $state(false);
-  busy = $state(false);
   error = $state<string | null>(null);
   /**
    * Whether `fixup!` and `squash!` commits are put under the commits they name, which is what
@@ -24,7 +23,14 @@ export class RebaseState {
   /** Whether the range holds a `fixup!` or `squash!` commit at all. */
   foldable = $state(false);
 
-  #path = '';
+  #path = $state('');
+  /** The repositories whose list is running, one entry a run. */
+  #running = $state<string[]>([]);
+  /**
+   * Whether this picker's repository has a list running: another's running blocked closing
+   * this one, Cancel and Escape doing nothing until it ended.
+   */
+  busy = $derived(this.#running.includes(this.#path));
   /**
    * Which read of the range is the current one. An older answer arriving after a newer one,
    * or after the picker closed, filled the list with another range's commits under the new
@@ -85,10 +91,6 @@ export class RebaseState {
   }
 
   /**
-   * Folds the fixups in or lays them out as plain picks again. The list is read afresh, so
-   * any steps already chosen go back to what the range says.
-   */
-  /**
    * Closes the picker the user is done with, unless its list is running: closed then and opened
    * again, the list read mid-run stayed up once the run ended, offering to start it again.
    */
@@ -96,6 +98,10 @@ export class RebaseState {
     if (!this.busy) this.close();
   }
 
+  /**
+   * Folds the fixups in or lays them out as plain picks again. The list is read afresh, so
+   * any steps already chosen go back to what the range says.
+   */
   async setFolded(on: boolean): Promise<void> {
     const onto = this.onto;
     // Not while the list is running: read again, it was another read than the run's, which
@@ -154,12 +160,16 @@ export class RebaseState {
     // Answered once the picker was closed and opened again, in another repository say, the
     // list up is that one's: closed, how it was arranged went with it.
     const asked = this.#asked;
-    this.busy = true;
+    const path = this.#path;
+    this.#running = [...this.#running, path];
     this.error = null;
     try {
       const todo: Todo = { items: this.items };
-      const outcome = await rebaseStart(this.#path, onto, todo);
-      if (asked === this.#asked) this.close();
+      const outcome = await rebaseStart(path, onto, todo);
+      // One opened again in this repository while the list ran, after a tab switch closed it,
+      // was read from commits the run has since rewritten: left up, it offered to rebase them
+      // back, steps the user had dropped included.
+      if (asked === this.#asked || this.#path === path) this.close();
       return outcome;
     } catch (e) {
       // Refused once the picker is another's, it is said by whoever asked, naming where: in the
@@ -168,7 +178,8 @@ export class RebaseState {
       this.error = messageOf(e);
       return null;
     } finally {
-      this.busy = false;
+      const at = this.#running.indexOf(path);
+      this.#running = this.#running.filter((_, i) => i !== at);
     }
   }
 }
