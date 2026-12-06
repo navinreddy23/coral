@@ -659,9 +659,10 @@ branch of that name, restored the folder from the index over its edits, `coral r
 unstaged it, and a file named for the commit an undo resets to made the reset read the name as
 both, so all three end in `--`. A detached HEAD is gone back to as `<oid>^{commit}`, and a full
 commit id given to checkout goes as one, since git checks out a branch named for the commit
-first, at that branch's commit. `--` itself is refused as a name to check out or go back to:
-git reads it as the end of the revisions even past `--end-of-options`. Two cannot take it where
-the name goes, and
+first, at that branch's commit; full for the repository's own hash, since a 64-digit name in a
+SHA-1 repository can only be a branch. `--` itself is refused as a name to check out, reset to
+or go back to: git reads it as the end of the revisions even past `--end-of-options`. Two
+cannot take it where the name goes, and
 a name starting with `-` is refused there: past `--end-of-options`, `blame` reads the `--`
 that keeps its path a path as one more revision, and `pull` hands the remote on to `fetch`
 without it, where `--upload-pack=…` still ran. The window does not:

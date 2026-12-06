@@ -1721,3 +1721,34 @@ async fn dashdash_as_the_name_to_check_out_restores_nothing() {
         "edited\n"
     );
 }
+
+/// A name of 64 digits in a SHA-1 repository can only be a branch: read as a commit, HEAD went
+/// to that branch's commit detached, where git switches to the branch.
+#[tokio::test]
+async fn a_branch_named_like_the_other_hash_s_id_is_checked_out_as_the_branch() {
+    let repo = TestRepo::new().write("f.txt", "one\n").commit("one");
+    let name = "ab".repeat(32);
+    repo.git(["branch", name.as_str()]);
+    let repo = repo.write("f.txt", "two\n").commit("two");
+    let (runner, loc) = open(&repo).await;
+
+    loc.checkout(&runner, &name).await.unwrap();
+
+    assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]), name);
+}
+
+/// git reads `--` as the end of the revisions even past `--end-of-options`: the mixed reset said
+/// "reset", moved nothing, and the staged version of a file named `--` went.
+#[tokio::test]
+async fn dashdash_as_the_name_to_reset_to_unstages_nothing() {
+    let repo = TestRepo::new().write("--", "one\n").commit("dash");
+    repo.git(["update-ref", "refs/heads/--", "HEAD"]);
+    std::fs::write(repo.path().join("--"), "staged\n").unwrap();
+    repo.git(["add", "--", "--"]);
+    let staged = repo.git(["rev-parse", ":--"]);
+    let (runner, loc) = open(&repo).await;
+
+    assert!(loc.reset(&runner, "--", ResetMode::Mixed).await.is_err());
+
+    assert_eq!(repo.git(["rev-parse", ":--"]), staged);
+}

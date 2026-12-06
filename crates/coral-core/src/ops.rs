@@ -308,15 +308,40 @@ impl RepoLocation {
         // `--` after it: with no branch of the name, git read a folder of that name as paths to
         // restore from the index, and the edits under it went. A branch only a remote has is
         // still made into a local one with it.
+        let rev = self.commit_if_full_id(runner, rev).await?;
         runner
             .output(
                 GitCommand::write("checkout", self.display_path())
                     .args(["checkout", "--quiet", "--end-of-options"])
-                    .arg(commit_if_full_id(rev))
+                    .arg(rev)
                     .arg("--"),
             )
             .await
             .map(|_| ())
+    }
+
+    // A full commit id as the commit itself: `git checkout` takes a branch named like one first,
+    // and HEAD went to that branch's commit instead of the one asked for. Full for this
+    // repository's hash: a 64-digit name in a SHA-1 repository can only be a branch, and went
+    // to that branch's commit detached.
+    async fn commit_if_full_id(&self, runner: &GitRunner, rev: &str) -> Result<String, CoralError> {
+        if !matches!(rev.len(), 40 | 64) || !rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(rev.to_owned());
+        }
+        let format = self
+            .config_get(
+                runner,
+                crate::config::Scope::Repository,
+                "extensions.objectFormat",
+            )
+            .await?;
+        let sha256 = format.is_some_and(|f| f.eq_ignore_ascii_case("sha256"));
+        let full = if sha256 { 64 } else { 40 };
+        Ok(if rev.len() == full {
+            format!("{rev}^{{commit}}")
+        } else {
+            rev.to_owned()
+        })
     }
 
     /// Creates a tag. A message makes it annotated, and `tag.gpgSign` then signs it.
@@ -562,6 +587,14 @@ impl RepoLocation {
         rev: &str,
         mode: ResetMode,
     ) -> Result<(), CoralError> {
+        // As for checkout, `--` is the end of the revisions to git, and the staged version of a
+        // file named `--` went.
+        if rev == "--" {
+            return Err(CoralError::Refused {
+                label: "reset",
+                detail: "git reads -- as the end of the revisions, not as a name".to_owned(),
+            });
+        }
         // `--` after it, as for checkout: with no revision of the name, git reset a folder of
         // that name in the index, and what was staged under it went.
         runner
@@ -573,17 +606,6 @@ impl RepoLocation {
             )
             .await
             .map(|_| ())
-    }
-}
-
-// A full commit id as the commit itself: `git checkout` takes a branch named like one first, and
-// HEAD went to that branch's commit instead of the one asked for.
-fn commit_if_full_id(rev: &str) -> String {
-    let full = matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit());
-    if full {
-        format!("{rev}^{{commit}}")
-    } else {
-        rev.to_owned()
     }
 }
 
