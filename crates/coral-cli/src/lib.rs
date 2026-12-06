@@ -1232,6 +1232,13 @@ async fn dispatch_write(command: Command, repo: &std::path::Path) -> output::Ren
     }
 }
 
+/// A path as typed where the command was run: git runs at the top level, and read there,
+/// `fix.patch` typed in a subfolder applied the top level's patch of that name.
+fn typed(repo: &std::path::Path, path: &std::path::Path) -> PathBuf {
+    let joined = repo.join(path);
+    std::path::absolute(&joined).unwrap_or(joined)
+}
+
 /// The second half of the write dispatcher.
 ///
 /// Split for the line count, and along the seam the commands already have: what moves refs
@@ -1239,9 +1246,11 @@ async fn dispatch_write(command: Command, repo: &std::path::Path) -> output::Ren
 async fn dispatch_tree(command: Command, repo: &std::path::Path) -> output::Rendered {
     match command {
         Command::WorktreeAdd { path, rev, branch } => {
+            let path = typed(repo, &path);
             output::render(&commands::worktree::add(repo, &path, &rev, branch).await)
         }
         Command::WorktreeRemove { path, force } => {
+            let path = typed(repo, &path);
             output::render(&commands::worktree::remove(repo, &path, force).await)
         }
         Command::SubmoduleAdd {
@@ -1262,9 +1271,11 @@ async fn dispatch_tree(command: Command, repo: &std::path::Path) -> output::Rend
             output::render(&commands::submodule::init(repo, &paths, remote).await)
         }
         Command::Patch { rev, from, out } => {
+            let out = typed(repo, &out);
             output::render(&commands::patch::write(repo, &rev, from.as_deref(), &out).await)
         }
         Command::ApplyPatch { files, no_commit } => {
+            let files: Vec<PathBuf> = files.iter().map(|f| typed(repo, f)).collect();
             output::render_op(&commands::patch::apply(repo, &files, !no_commit).await)
         }
         Command::Rewrite { rev, kind, message } => {
