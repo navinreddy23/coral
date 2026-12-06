@@ -549,3 +549,78 @@ describe('the commit signing pane', () => {
     });
   });
 });
+
+describe('keys listed for a repository left meanwhile', () => {
+  const SSH_KEY: SigningKey = { id: 'key::ssh-ed25519 AAAA', label: 'ssh key of one', expires: null, expired: false };
+  const GPG_KEY: SigningKey = { id: 'ABCDEF', label: 'gpg key of two', expires: null, expired: false };
+  const read = (format: 'ssh' | 'openpgp'): SigningScopes => {
+    const config = { format, program: '', key: '', signCommits: false, signTags: false };
+    return {
+      effective: config,
+      global: config,
+      local: { format: null, program: null, key: null, signCommits: null, signTags: null },
+    };
+  };
+
+  it('are not shown in the next one, when asked for again by hand', async () => {
+    // "Look for keys again" in one repository's pane, then a tab changed with Preferences up:
+    // the ssh keys of the first were listed for the second, whose format is openpgp.
+    let release: (keys: SigningKey[]) => void = () => undefined;
+    invoke.mockReset();
+    invoke.mockImplementation(async (command: string, args: { path?: string; format?: string }) => {
+      if (command === 'signing_read') return read(args.path === '/work/one' ? 'ssh' : 'openpgp');
+      if (command === 'signing_keys') {
+        return args.format === 'ssh' ? new Promise<SigningKey[]>((r) => (release = r)) : [GPG_KEY];
+      }
+      throw new Error(command);
+    });
+    const signing = new SigningState();
+    const first = signing.load('/work/one');
+    await vi.waitFor(() => expect(invoke.mock.calls.some(([c]) => c === 'signing_keys')).toBe(true));
+    release([SSH_KEY]);
+    await first;
+
+    const again = signing.refreshKeys({ format: 'ssh', program: '' });
+    await signing.load('/work/two');
+    release([SSH_KEY]);
+    await again;
+
+    expect(signing.keys).toEqual([GPG_KEY]);
+    expect(signing.loadingKeys).toBe(false);
+  });
+
+  it('do not leave the next one marked as still looking when it cannot be read', async () => {
+    invoke.mockReset();
+    invoke.mockImplementation(async (command: string, args: { path?: string }) => {
+      if (command === 'signing_read') {
+        if (args.path === '/work/two') throw new Error('not a git repository');
+        return read('ssh');
+      }
+      if (command === 'signing_keys') return new Promise<SigningKey[]>(() => undefined);
+      throw new Error(command);
+    });
+    const signing = new SigningState();
+    void signing.load('/work/one');
+    await vi.waitFor(() => expect(signing.loadingKeys).toBe(true));
+
+    await signing.load('/work/two');
+
+    expect(signing.loadingKeys).toBe(false);
+  });
+
+  it('do not leave anything marked as still looking once the repository is put away', async () => {
+    invoke.mockReset();
+    invoke.mockImplementation(async (command: string) => {
+      if (command === 'signing_read') return read('ssh');
+      if (command === 'signing_keys') return new Promise<SigningKey[]>(() => undefined);
+      throw new Error(command);
+    });
+    const signing = new SigningState();
+    void signing.load('/work/one');
+    await vi.waitFor(() => expect(signing.loadingKeys).toBe(true));
+
+    signing.clear();
+
+    expect(signing.loadingKeys).toBe(false);
+  });
+});

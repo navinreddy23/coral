@@ -85,6 +85,7 @@ export class SigningState {
       this.scopes = null;
       this.done = null;
       this.busy = false;
+      this.loadingKeys = false;
     }
     this.#path = path;
     this.error = null;
@@ -105,6 +106,7 @@ export class SigningState {
     this.scopes = null;
     this.error = null;
     this.done = null;
+    this.loadingKeys = false;
   }
 
   /**
@@ -115,9 +117,13 @@ export class SigningState {
    */
   async refreshKeys(
     config: Pick<SigningConfig, 'format' | 'program'> | null = this.scopes?.effective ?? null,
-    current: () => boolean = () => true,
+    asked: (() => boolean) | null = null,
   ): Promise<void> {
     if (!config) return;
+    // Asked for by hand, as by a load, for the repository whose pane asked: a list that came
+    // back once another was showing put one repository's keys in the other's form.
+    const path = this.#path;
+    const current = asked ?? (() => this.#path === path);
     this.loadingKeys = true;
     try {
       const keys = await signingKeys(config.format, config.program);
