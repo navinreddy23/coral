@@ -774,6 +774,57 @@ describe('keys listed for the form shown, whatever answers late', () => {
     expect(offered(container)).not.toContain(SSH_KEYS[0]?.label);
   });
 
+  it('keeps listing the shown format’s keys when an inherit is refused', async () => {
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === 'signing_read') return SSH_HERE;
+      // As core refuses it when an include ahead of the repository's own file sets the format.
+      if (cmd === 'signing_set_repo') {
+        throw { code: 'refused', message: 'cannot save: gpg.format is also set in .git/extra.inc' };
+      }
+      if (cmd === 'signing_keys') return args['format'] === 'ssh' ? SSH_KEYS : GPG_KEYS;
+      throw new Error(`unstubbed ${cmd}`);
+    });
+    const signing = new SigningState();
+    await signing.load('/work/repo');
+    const { container } = render(CommitSigning, { props: { signing } });
+    await settle();
+    const format = container.querySelector<HTMLSelectElement>('#fmt') as HTMLSelectElement;
+    format.value = 'openpgp';
+    await fireEvent.change(format);
+    await settle();
+
+    await fireEvent.click(button(container, 'Inherit instead'));
+    await settle();
+
+    expect(signing.error).not.toBeNull();
+    expect(format.value).toBe('openpgp');
+    expect(offered(container)).toContain(GPG_KEYS[0]?.label);
+    expect(offered(container)).not.toContain(SSH_KEYS[0]?.label);
+  });
+
+  it('cannot inherit while a key is being made, whose answer would be set over it', async () => {
+    const scopes: SigningScopes = {
+      effective: PGP,
+      global: APP_SSH,
+      local: { ...NONE, format: 'openpgp', key: PGP.key },
+    };
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === 'signing_read') return scopes;
+      if (cmd === 'signing_generate') return new Promise<SigningKey>(() => undefined);
+      if (cmd === 'signing_keys') return args['format'] === 'ssh' ? SSH_KEYS : GPG_KEYS;
+      throw new Error(`unstubbed ${cmd}`);
+    });
+    const signing = new SigningState();
+    await signing.load('/work/repo');
+    const { container } = render(CommitSigning, { props: { signing } });
+    await settle();
+
+    await fireEvent.click(button(container, 'Generate'));
+    await settle();
+
+    expect(button(container, 'Inherit instead').disabled).toBe(true);
+  });
+
   it('offers none of the last repository’s keys while the next one’s are being listed', async () => {
     const here: SigningScopes = { effective: APP_SSH, global: APP_SSH, local: NONE };
     const there: SigningScopes = { effective: PGP, global: APP_SSH, local: { ...NONE, format: 'openpgp' } };

@@ -91,7 +91,7 @@
           Inheriting everything from the app settings.
         {:else}
           Overriding the app settings.
-          <button class="link" onclick={() => void signing.inherit()}>Inherit instead</button>
+          <button class="link" disabled={signing.busy} onclick={() => void signing.inherit()}>Inherit instead</button>
         {/if}
       </span>
     {/if}

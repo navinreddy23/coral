@@ -186,12 +186,13 @@ export class SigningState {
   }
 
   /** Saves what this repository overrides, as `saveApp` does. A null field clears that override. */
+  /** Resolves true when the save took. */
   async saveRepo(
     overrides: SigningOverrides,
     shown: SigningFormat,
     read = this.scopes?.local ?? null,
-  ): Promise<void> {
-    await this.#run('Saved for this repository', () =>
+  ): Promise<boolean> {
+    return this.#run('Saved for this repository', () =>
       signingSetRepo(this.#path, overrides, read, shown),
     );
   }
@@ -199,7 +200,7 @@ export class SigningState {
   /** Drops every override so the repository follows the app level again. */
   async inherit(): Promise<void> {
     const path = this.#path;
-    await this.saveRepo(
+    const took = await this.saveRepo(
       {
         format: null,
         program: null,
@@ -211,7 +212,9 @@ export class SigningState {
       null,
     );
     // The form now shows the app level's format, and the list was still the repository's own.
-    if (this.#path === path && this.scopes !== null) {
+    // Refused, the form still shows the format picked, and relisted for the one saved it offered
+    // the other format's keys.
+    if (took && this.#path === path && this.scopes !== null) {
       await this.refreshKeys(this.#shownAt(this.scopes));
     }
   }
@@ -275,8 +278,8 @@ export class SigningState {
   }
 
   /** Saves, and shows what came back only while the repository saved for is still open. */
-  async #run(what: string, action: () => Promise<SigningScopes>): Promise<void> {
-    if (this.scopes === null) return;
+  async #run(what: string, action: () => Promise<SigningScopes>): Promise<boolean> {
+    if (this.scopes === null) return false;
     const path = this.#path;
     const current = () => this.#path === path && front.admits(path);
     this.busy = true;
@@ -284,11 +287,13 @@ export class SigningState {
     this.done = null;
     try {
       const scopes = await action();
-      if (!current()) return;
+      if (!current()) return false;
       this.scopes = scopes;
       this.done = what;
+      return true;
     } catch (e) {
       if (current()) this.error = message(e);
+      return false;
     } finally {
       if (current()) this.busy = false;
     }
