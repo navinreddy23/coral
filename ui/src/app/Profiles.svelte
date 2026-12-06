@@ -39,6 +39,14 @@
   let name = $state('');
   let email = $state('');
   let sshKey = $state('');
+
+  // Only into the profile it was chosen for: answering once another was current, the key went
+  // into that one's form, and its Save stamped it on every repository cloned under it.
+  async function chooseKeyFile() {
+    const of = profiles.currentId;
+    const got = await ssh.chooseFile();
+    return profiles.currentId === of ? got : null;
+  }
   let editedId = $state('');
 
   $effect(() => {
@@ -215,7 +223,7 @@
       keys={ssh.keys}
       value={sshKey}
       onChange={(path) => (sshKey = path)}
-      onChooseFile={() => ssh.chooseFile()}
+      onChooseFile={chooseKeyFile}
       unset={everyRepository(ssh.app)}
     />
   </div>
