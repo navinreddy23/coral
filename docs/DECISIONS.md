@@ -507,8 +507,10 @@ the format: changed alone, the format wrote the old format's program under the n
 or cleared the new one's program the form had never shown. A format picked shows that format's
 own program, read at both levels for each format, and the keys it lists: kept, the old one
 listed gpg's keys for X.509 and made an OpenPGP key with `op-ssh-sign`. One typed before the
-switch stays, as asked for. Whatever a save leaves the form showing is listed again, a format
-picked while it answered included.
+switch stays, as asked for, and one changed after it is weighed against the program the form
+showed then: weighed against the old format's, a program emptied, or typed as the old format's,
+passed for one left as read and was not saved. Whatever a save leaves the form showing is
+listed again, a format picked while it answered included.
 
 Where in its file a level's value goes decides what an include does to it, conditional or not,
 and a conditional include that is not this repository's is not seen from it at all. A key new

@@ -3,7 +3,7 @@
   import Icon from './Icon.svelte';
   import { openInBrowser, pickProgram } from '../ipc/commands';
   import type { SigningConfig, SigningFormat } from '../ipc/types';
-  import { asSent, defaultProgram, repoOverrides, type SigningState } from '../state/signing.svelte';
+  import { defaultProgram, type SigningState } from '../state/signing.svelte';
 
   const { signing }: { signing: SigningState } = $props();
 
@@ -62,13 +62,7 @@
 
   function save() {
     if (!draft || !filled) return;
-    const sent = asSent(filled, draft, signing.programFor(draft.format));
-    if (signing.level === 'app') {
-      void signing.saveApp(sent);
-    } else if (signing.scopes) {
-      // Clearing every override is "Inherit from app settings", which says so.
-      void signing.saveRepo(repoOverrides(signing.scopes.local, filled, sent), filled.format);
-    }
+    void signing.save(filled, draft);
   }
 
   /**

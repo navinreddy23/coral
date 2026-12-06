@@ -1315,3 +1315,61 @@ fn an_ssh_program_cleared_leaves_the_openpgp_program() {
         Some("/usr/bin/gpg2")
     );
 }
+
+/// After a format switch the form shows that format's own program, and says it read that: a
+/// program emptied there, the same as the old format's, is saved at either level. Read as the
+/// old format's, it was taken for one left alone and kept.
+#[test]
+fn a_program_changed_after_a_format_switch_is_saved_as_shown_then() {
+    let (repo, home) = hermetic();
+    let app_path = home.path().join("gitconfig");
+    std::fs::write(
+        &app_path,
+        "[gpg]\n\tformat = openpgp\n[gpg \"ssh\"]\n\tprogram = /opt/1password/op-ssh-sign\n",
+    )
+    .unwrap();
+    repo.git(["config", "gpg.ssh.program", "/work/ssh-sign"]);
+    let app = AppConfig(Some(&app_path));
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let runner = GitRunner::discover().await.unwrap();
+        let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+        let read = loc.signing_scopes(&runner, app).await.unwrap();
+        let global = SigningConfig {
+            program: read.global_programs.ssh.clone(),
+            ..read.global.clone()
+        };
+        let emptied = SigningConfig {
+            format: SigningFormat::Ssh,
+            program: String::new(),
+            ..read.global.clone()
+        };
+        loc.edit_signing_global(&runner, app, &global, &emptied)
+            .await
+            .unwrap();
+        let local = SigningOverrides {
+            program: Some(read.effective_programs.ssh.clone()),
+            ..read.local.clone()
+        };
+        let cleared = SigningOverrides {
+            format: Some(SigningFormat::Ssh),
+            program: None,
+            ..read.local.clone()
+        };
+        loc.edit_signing_local(&runner, &local, &cleared, SigningFormat::Ssh)
+            .await
+            .unwrap();
+    });
+    let app_file = |key: &str| {
+        let out = repo
+            .command(["config", "--file"])
+            .arg(&app_path)
+            .args(["--get", key])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    assert_eq!(app_file("gpg.format"), "ssh");
+    assert_eq!(app_file("gpg.ssh.program"), "");
+    let here = repo.git(["config", "--local", "--get-regexp", r"^gpg\."]);
+    assert_eq!(here.trim(), "gpg.format ssh");
+}

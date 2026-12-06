@@ -434,10 +434,12 @@ describe('the commit signing pane', () => {
 
     const app = invoke.mock.calls.find(([cmd]) => cmd === 'signing_set_app')?.[1] as { config: { program: string } };
     expect(app.config.program).toBe('gpg2');
+    // Left as read, for which the core writes nothing: openpgp's own here is git's default.
     const repo = invoke.mock.calls.find(([cmd]) => cmd === 'signing_set_repo')?.[1] as {
       overrides: { program: string | null };
+      read: { program: string | null };
     };
-    expect(repo.overrides.program).toBeNull();
+    expect(repo.overrides.program).toBe(repo.read.program);
   });
 
   it('lists the keys of the format the generated key is set under', async () => {
@@ -1053,5 +1055,125 @@ describe('the program of the format the form is switched to', () => {
     expect(container.querySelector<HTMLSelectElement>('#fmt')?.value).toBe('ssh');
     expect(offered(container)).toContain(SSH_KEYS[0]?.label);
     expect(offered(container)).not.toContain('CN=Ada (x509)');
+  });
+  describe('changed after the switch', () => {
+    const none = { format: null, program: null, key: null, signCommits: null, signTags: null };
+    const type = async (container: HTMLElement, value: string) => {
+      const program = container.querySelector<HTMLInputElement>('#prog') as HTMLInputElement;
+      program.value = value;
+      await fireEvent.input(program);
+    };
+    const mount = (read: SigningScopes) => {
+      const calls: { cmd: string; args: Record<string, unknown> }[] = [];
+      invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+        calls.push({ cmd, args });
+        if (cmd === 'signing_read') return read;
+        if (cmd === 'signing_set_app' || cmd === 'signing_set_repo') return read;
+        if (cmd === 'signing_keys') return [];
+        if (cmd === 'signing_generate') return { id: 'AAAA1111', label: 'New', expires: null, expired: false };
+        throw new Error(`unstubbed ${cmd}`);
+      });
+      return (cmd: string) => calls.find((c) => c.cmd === cmd)?.args;
+    };
+
+    // Compared with the old format's program, a program emptied, or typed as the old one's, was
+    // taken for one left alone: "Saved" was said and the old one stayed.
+    it('is saved emptied, said to have been read as the program the form showed', async () => {
+      const app = { format: 'openpgp' as const, program: '', key: '', signCommits: false, signTags: false };
+      const programs = { openpgp: '', x509: '', ssh: '/opt/1password/op-ssh-sign' };
+      const sent = mount({ effective: app, global: app, local: none, effectivePrograms: programs, globalPrograms: programs });
+      const signing = new SigningState();
+      await signing.load('/work/repo');
+      const { container } = render(CommitSigning, { props: { signing } });
+      await fireEvent.click(button(container, 'All repositories'));
+      await settle();
+      await pick(container, 'ssh');
+      await settle();
+      await type(container, '');
+      await fireEvent.click(button(container, 'Save'));
+      await settle();
+
+      expect(sent('signing_set_app')).toEqual({
+        path: '/work/repo',
+        config: { ...app, format: 'ssh', program: '' },
+        read: { ...app, program: '/opt/1password/op-ssh-sign' },
+      });
+    });
+
+    it('is saved for this repository emptied, or typed as the old format’s', async () => {
+      const effective = { format: 'openpgp' as const, program: 'gpg2', key: '', signCommits: false, signTags: false };
+      for (const [typed, program] of [['', null], ['gpg2', 'gpg2']] as const) {
+        invoke.mockReset();
+        const sent = mount({
+          effective,
+          global: effective,
+          local: none,
+          effectivePrograms: { openpgp: 'gpg2', x509: '', ssh: '/work/ssh-sign' },
+          globalPrograms: { openpgp: 'gpg2', x509: '', ssh: '' },
+        });
+        const signing = new SigningState();
+        await signing.load('/work/repo');
+        const { container, unmount } = render(CommitSigning, { props: { signing } });
+        await settle();
+        await pick(container, 'ssh');
+        await settle();
+        await type(container, typed);
+        await fireEvent.click(button(container, 'Save'));
+        await settle();
+
+        expect(sent('signing_set_repo'), typed).toEqual({
+          path: '/work/repo',
+          overrides: { ...none, format: 'ssh', program },
+          read: { ...none, program: '/work/ssh-sign' },
+          shown: 'openpgp',
+        });
+        unmount();
+      }
+    });
+
+    it('leaves a program the repository inherits for that format out of a key generated', async () => {
+      // Sent as this repository's own, gpg2 was pinned here and an app-level change no longer
+      // reached it.
+      const ssh = { format: 'ssh' as const, program: 'op-ssh-sign', key: '', signCommits: false, signTags: false };
+      const programs = { openpgp: '/usr/bin/gpg2', x509: '', ssh: 'op-ssh-sign' };
+      const sent = mount({ effective: ssh, global: ssh, local: none, effectivePrograms: programs, globalPrograms: programs });
+      const signing = new SigningState();
+      await signing.load('/work/repo');
+      const { container } = render(CommitSigning, { props: { signing } });
+      await settle();
+      await pick(container, 'openpgp');
+      await settle();
+      await fireEvent.click(button(container, 'Generate'));
+      await settle();
+      await settle();
+
+      expect(sent('signing_set_repo')).toMatchObject({
+        overrides: { ...none, format: 'openpgp', key: 'AAAA1111' },
+        read: none,
+      });
+    });
+
+    it('is made the program of a key generated for every repository, emptied', async () => {
+      const ssh = { format: 'ssh' as const, program: '', key: '', signCommits: false, signTags: false };
+      const programs = { openpgp: '/usr/bin/gpg2', x509: '', ssh: '' };
+      const sent = mount({ effective: ssh, global: ssh, local: none, effectivePrograms: programs, globalPrograms: programs });
+      const signing = new SigningState();
+      await signing.load('/work/repo');
+      const { container } = render(CommitSigning, { props: { signing } });
+      await fireEvent.click(button(container, 'All repositories'));
+      await settle();
+      await pick(container, 'openpgp');
+      await settle();
+      await type(container, '');
+      await fireEvent.click(button(container, 'Generate'));
+      await settle();
+      await settle();
+
+      expect(sent('signing_set_app')).toEqual({
+        path: '/work/repo',
+        config: { ...ssh, format: 'openpgp', program: '', key: 'AAAA1111' },
+        read: { ...ssh, program: '/usr/bin/gpg2' },
+      });
+    });
   });
 });

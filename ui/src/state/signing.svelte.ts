@@ -27,7 +27,6 @@ export function repoOverrides(
   draft: SigningConfig,
 ): SigningOverrides {
   const changed = (field: keyof SigningConfig) => draft[field] !== filled[field];
-  const named = (value: string) => (value === '' ? null : value);
   return {
     format: changed('format') ? draft.format : own.format,
     program: changed('program') ? named(draft.program) : own.program,
@@ -37,14 +36,9 @@ export function repoOverrides(
   };
 }
 
-/**
- * The form as Save sends it. A program shown as the switched-to format's own goes as read, which
- * the core takes for no change: sent as shown, a program the repository inherits for that format
- * became an override of its own.
- */
-export function asSent(filled: SigningConfig, draft: SigningConfig, own: string): SigningConfig {
-  const left = draft.format !== filled.format && draft.program === own;
-  return left ? { ...draft, program: filled.program } : draft;
+/** A repository's override as the form's field reads: empty is none. */
+function named(value: string): string | null {
+  return value === '' ? null : value;
 }
 
 /** Which level the settings screen is editing. */
@@ -200,9 +194,36 @@ export class SigningState {
    * Saves the app-level defaults: what the form changed from what it was filled with, so a
    * setting changed in a terminal since and left alone here stays as it now is.
    */
-  async saveApp(config: SigningConfig): Promise<void> {
-    const read = this.scopes?.global ?? null;
+  async saveApp(config: SigningConfig, read = this.scopes?.global ?? null): Promise<void> {
     await this.#run('Saved for every repository', () => signingSetApp(this.#path, config, read));
+  }
+
+  /**
+   * Saves the form at the level it shows, filled as `filled` and edited to `draft`.
+   *
+   * After a format switch the field shows that format's own program, and the program is
+   * compared with that: compared with the old format's, a program emptied, or typed as the old
+   * one's, was taken for one left alone, and "Saved" was said over the old one. One left as
+   * shown goes as read, which the core takes for no change: sent as shown, a program the
+   * repository inherits for that format became an override of its own.
+   */
+  async save(filled: SigningConfig, draft: SigningConfig): Promise<void> {
+    const shown = this.programFor(draft.format);
+    const switched = draft.format !== filled.format;
+    const changed = switched && draft.program !== shown;
+    const sent = switched && !changed ? { ...draft, program: filled.program } : draft;
+    if (this.level === 'app') {
+      const read = this.scopes?.global ?? null;
+      await this.saveApp(sent, changed && read !== null ? { ...read, program: shown } : read);
+    } else if (this.scopes !== null) {
+      const local = this.scopes.local;
+      const overrides = repoOverrides(local, filled, sent);
+      await this.saveRepo(
+        changed ? { ...overrides, program: named(draft.program) } : overrides,
+        filled.format,
+        changed ? { ...local, program: named(shown) } : local,
+      );
+    }
   }
 
   /** Saves what this repository overrides, as `saveApp` does. A null field clears that override. */
@@ -250,16 +271,18 @@ export class SigningState {
       // keyring has it: the one stored was the old format's, op-ssh-sign say, and it went
       // into gpg.openpgp.program.
       const now = await signingRead(path);
+      // The program is compared with openpgp's own at that level, which the form showed: with
+      // the old format's, one emptied was left in place, and one inherited was set here.
       if (level === 'app') {
         await signingSetApp(
           path,
           { ...now.global, format: 'openpgp', program, key: key.id },
-          now.global,
+          { ...now.global, program: now.globalPrograms.openpgp },
         );
       } else {
         const local = now.local ?? emptyOverrides();
         const switching = now.effective.format !== 'openpgp';
-        const keeps = !switching && now.effective.program === program;
+        const keeps = now.effectivePrograms.openpgp === program;
         await signingSetRepo(
           path,
           {
