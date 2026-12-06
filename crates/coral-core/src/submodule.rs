@@ -499,10 +499,9 @@ impl RepoLocation {
         let Some(name) = name else {
             return Ok(());
         };
-        // Kept under its name, the key would be handed to whatever is added by that name next.
-        self.config_put(runner, Scope::Repository, &key_setting(&name), None)
-            .await?;
-        // The clone itself, which neither of the above touches.
+        // The clone itself, which neither of the above touches. Its key stays: it is in the
+        // configuration every working tree shares, and another branch or working tree can still
+        // have the submodule. Adding one by the name sets it again.
         let modules = self.git_path("modules");
         if let Some(module) = module_dir(&modules, &name).filter(|m| m.exists()) {
             std::fs::remove_dir_all(&module)?;
@@ -660,15 +659,10 @@ impl RepoLocation {
                 label: "submodule add",
                 detail: "git succeeded but declared no new submodule".to_owned(),
             })?;
-        if let Some(k) = key {
-            self.config_put(
-                runner,
-                Scope::Repository,
-                &key_setting(&added.name),
-                Some(k),
-            )
+        // None chosen clears a key left by a submodule removed under the name, which was
+        // another repository's.
+        self.config_put(runner, Scope::Repository, &key_setting(&added.name), key)
             .await?;
-        }
         self.submodule_init(runner, std::slice::from_ref(&added.path), true, false)
             .await?;
         Ok(added)

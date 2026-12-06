@@ -118,6 +118,21 @@ async fn located(repo: &coral_core::testutil::TestRepo) -> (GitRunner, RepoLocat
     (runner, loc)
 }
 
+// git keeps the file transport from submodules (CVE-2022-39253), and no repository's own setting
+// reaches the clone `submodule add` runs; a `-c` on the command line does.
+#[cfg(unix)]
+async fn cloning_files(dir: &std::path::Path) -> GitRunner {
+    use std::os::unix::fs::PermissionsExt;
+    let git = dir.join("git");
+    std::fs::write(
+        &git,
+        "#!/bin/sh\nexec git -c protocol.file.allow=always \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    GitRunner::at(git).await.unwrap()
+}
+
 #[test]
 fn the_recorded_revision_is_read_from_inside_the_submodule() {
     // The superproject records an object id and nothing else, so the message can only come
@@ -1323,19 +1338,74 @@ fn removing_a_submodule_takes_its_own_clone_not_one_named_as_its_path() {
     );
 }
 
-/// The key is kept under the submodule's name, and a submodule added by that name later,
-/// another repository, was handed it and signed in as the removed one's account.
+/// The key lives in the configuration every working tree shares: deleted in a linked working
+/// tree, on a branch of its own, the submodule the main working tree still has lost its pin, and
+/// its next update signed in as another account.
 #[test]
-fn removing_a_submodule_drops_the_key_pinned_to_it() {
+fn removing_a_submodule_in_another_working_tree_keeps_the_key_this_one_pins() {
     let (repo, _inner) = with_submodule();
     let key = repo.path().join("keys/work").display().to_string();
+    let wt = tempfile::tempdir().unwrap();
+    let linked = wt.path().join("wt");
+    repo.git([
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "feature",
+        linked.to_str().unwrap(),
+    ]);
+    repo.git([
+        "-C",
+        linked.to_str().unwrap(),
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "update",
+        "--init",
+    ]);
 
     run(async {
         let (runner, loc) = located(&repo).await;
         loc.set_submodule_ssh(&runner, "external/dev-scripts", Some(&key))
             .await
             .unwrap();
+        let runner = GitRunner::discover().await.unwrap();
+        let there = RepoLocation::discover(&runner, &linked).await.unwrap();
+        there
+            .submodule_remove(&runner, "external/dev-scripts", true)
+            .await
+            .unwrap();
+    });
+
+    assert_eq!(
+        repo.git(["config", "coral.submodule.external/dev-scripts.sshKey"]),
+        key
+    );
+}
+
+/// A key pinned under a name stays when the submodule goes, and a submodule added by that name
+/// later, another repository, was handed it: added with none chosen, it uses this repository's.
+#[cfg(unix)]
+#[test]
+fn a_submodule_added_by_a_removed_ones_name_is_not_handed_its_key() {
+    let (repo, inner) = with_submodule();
+    let url = inner.path().to_str().unwrap().to_owned();
+    repo.git([
+        "config",
+        "coral.submodule.external/dev-scripts.sshKey",
+        "/keys/old",
+    ]);
+
+    let bin = tempfile::tempdir().unwrap();
+    run(async {
+        let (_, loc) = located(&repo).await;
+        let runner = cloning_files(bin.path()).await;
         loc.submodule_remove(&runner, "external/dev-scripts", true)
+            .await
+            .unwrap();
+        repo.git(["commit", "-q", "-m", "removed"]);
+        loc.submodule_add(&runner, &url, Some("external/dev-scripts"), None, None)
             .await
             .unwrap();
     });
@@ -1349,6 +1419,18 @@ fn removing_a_submodule_drops_the_key_pinned_to_it() {
         .output()
         .unwrap();
     assert_eq!(pinned.status.code(), Some(1), "{pinned:?}");
+    let handed = repo
+        .command([
+            "-C",
+            "external/dev-scripts",
+            "config",
+            "--local",
+            "--get",
+            "core.sshCommand",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(handed.status.code(), Some(1), "{handed:?}");
 }
 
 /// A gitlink `.gitmodules` no longer declares has no name to find its clone by; its path is the
@@ -1393,7 +1475,7 @@ fn removing_an_undeclared_submodule_leaves_the_clone_another_goes_by_its_path() 
 }
 
 /// With no submodule declared, the clone is the one the folder's own `.git` points into: by the
-/// path, another undeclared submodule's clone went, its unpushed commits and its key with it.
+/// path, another undeclared submodule's clone went, its unpushed commits with it.
 #[test]
 fn removing_a_submodule_none_declares_takes_the_clone_its_folder_points_into() {
     let inner = TestRepo::new().write("lib.txt", "v1").commit("inner one");
@@ -1419,8 +1501,6 @@ fn removing_a_submodule_none_declares_takes_the_clone_its_folder_points_into() {
     ]);
     repo.git(["rm", "-q", ".gitmodules"]);
     let repo = repo.commit("nothing declared");
-    repo.git(["config", "coral.submodule.x.sshKey", "/keys/x"]);
-    repo.git(["config", "coral.submodule.lib.sshKey", "/keys/lib"]);
 
     run(async {
         let (runner, loc) = located(&repo).await;
@@ -1432,15 +1512,6 @@ fn removing_a_submodule_none_declares_takes_the_clone_its_folder_points_into() {
         repo.git(["-C", "vendor/lib", "log", "-1", "--format=%s"]),
         "unpushed"
     );
-    assert_eq!(
-        repo.git(["config", "coral.submodule.lib.sshKey"]),
-        "/keys/lib"
-    );
-    let own = repo
-        .command(["config", "--get", "coral.submodule.x.sshKey"])
-        .output()
-        .unwrap();
-    assert_eq!(own.status.code(), Some(1), "{own:?}");
 }
 
 /// A copy of a submodule's folder, staged as a gitlink of its own, points into the original's

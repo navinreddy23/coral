@@ -853,13 +853,18 @@ the submodule (CVE-2024-32002): the clone it led to was another, the user's own,
 was replaced. Nor at a path `.gitmodules` names that the index holds no submodule at, which git
 does not take for one: the repository there is the user's own, and its command was replaced too.
 
-A submodule deleted takes its clone and the key pinned to it by its name, which a `git mv` or a
-`--name` given on adding makes other than its path: by the path, another submodule's clone went,
-its unpushed commits with it, and the key stayed to be handed to the next submodule added by
-that name, another repository signing in as the deleted one's account. One `.gitmodules` no
-longer declares has no name but the clone its folder's `.git` points into, and never one
-another submodule goes by: named by its path, an undeclared neighbour's clone went. A name that
-is no folder of its own, `.` say, names no clone: `.git/modules/.` is every submodule's.
+A submodule deleted takes its clone by its name, which a `git mv` or a `--name` given on adding
+makes other than its path: by the path, another submodule's clone went, its unpushed commits
+with it. One `.gitmodules` no longer declares has no name but the clone its folder's `.git`
+points into, and never one another submodule goes by: named by its path, an undeclared
+neighbour's clone went. A name that is
+no folder of its own, `.` say, names no clone: `.git/modules/.` is every submodule's.
+
+The key pinned to a submodule stays when it is deleted. It is in the configuration every working
+tree shares, and another working tree, or the branch switched back to, can still have the
+submodule: deleted in a linked working tree, the main one's lost its pin and signed in as
+another account. A submodule added with no key chosen clears one left under its name instead,
+which was the deleted one's: handed it, another repository signed in as that one's account.
 
 A repository that chose the agent over a key every other one is pinned to hands its submodules
 that choice too: a local `core.sshCommand` of plain `ssh`, which names no key. Handed nothing,
