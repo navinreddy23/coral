@@ -956,6 +956,7 @@ local changes itself and keeps the commits in `.git/modules`. A submodule the st
 out of the index keeps its folder. A file or link standing where the index has a submodule is
 no file git tracks, and `read-tree` writes a gitlink's path over without a look, so it refuses
 the step too. A file staged and in no commit is in neither tree a two-way `read-tree` reads,
+nor is an edit staged to a file the step had, which it drops the same way,
 and it is replaced without a word where the step puts a file at a folder it is in, deletes a
 file named as that folder, or adds one beneath it once it is gone from the disk; an undo or
 redo that carries what is staged across such a step is refused until it is committed or

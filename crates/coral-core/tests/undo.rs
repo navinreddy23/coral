@@ -4493,6 +4493,38 @@ async fn undoing_a_reset_keeps_a_staged_file_where_it_puts_a_folder_or_a_file() 
     }
 }
 
+/// A staged edit, not only a staged file, is in no commit: inside the folder `lib` where the
+/// undone reset puts the file `lib` back, `read-tree` dropped it without a word, whether its
+/// working copy matched it or was gone.
+#[tokio::test]
+async fn undoing_a_reset_keeps_a_staged_edit_in_a_folder_where_it_puts_a_file() {
+    for copy_kept in [true, false] {
+        let repo = TestRepo::new()
+            .write("a", "a\n")
+            .write("lib/x", "x\n")
+            .commit("c0");
+        repo.git(["rm", "-rq", "lib"]);
+        let repo = repo.write("lib", "file\n").commit("c1");
+        let (runner, loc) = open(&repo).await;
+        step(
+            &repo,
+            &loc,
+            &runner,
+            "reset",
+            &["reset", "-q", "--hard", "HEAD~1"],
+        )
+        .await;
+        stage_new(&repo, "lib/x", "my edit\n");
+        if !copy_kept {
+            std::fs::remove_file(repo.path().join("lib/x")).unwrap();
+        }
+
+        assert!(loc.undo_step(&runner, true).await.is_err(), "{copy_kept}");
+
+        assert_eq!(repo.git(["show", ":lib/x"]), "my edit");
+    }
+}
+
 /// The commit a soft reset took away turned the file `d` into the folder `d`, so `d/x` stays
 /// staged and in no commit; undoing the reset puts back that very file, which `read-tree`
 /// keeps as it is. Refused as a staged file in the way, with an edit elsewhere to carry.

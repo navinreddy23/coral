@@ -1882,7 +1882,8 @@ impl RepoLocation {
     // A file staged and in no commit where the step puts a folder, or inside a folder of the
     // name of a file it puts or takes away: `read-tree` takes the entry for up to date and
     // drops it, or swaps it for the step's, without a word, as `git checkout` does, and its
-    // only copies go with it. One at the step's own path is `read-tree`'s to refuse, or to keep
+    // only copies go with it. An edit staged to a file the step had is as much in no commit,
+    // and goes the same way. One at the step's own path is `read-tree`'s to refuse, or to keep
     // where the two agree. What the step leaves as it was, `read-tree` leaves too, and one the
     // step puts as it stands is kept: counted, the step's own file turned it away.
     async fn staged_in_the_way(
@@ -1894,8 +1895,10 @@ impl RepoLocation {
         let Some(to) = to else {
             return Ok(false);
         };
-        let added = self.staged_against(runner, from, "--diff-filter=A").await?;
-        if added.is_empty() {
+        let changed = self
+            .staged_against(runner, from, "--diff-filter=AMT")
+            .await?;
+        if changed.is_empty() {
             return Ok(false);
         }
         let unlike: HashSet<Vec<u8>> = self
@@ -1903,7 +1906,7 @@ impl RepoLocation {
             .await?
             .into_iter()
             .collect();
-        let staged: Vec<Vec<u8>> = added.into_iter().filter(|p| unlike.contains(p)).collect();
+        let staged: Vec<Vec<u8>> = changed.into_iter().filter(|p| unlike.contains(p)).collect();
         if staged.is_empty() {
             return Ok(false);
         }
