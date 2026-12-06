@@ -49,7 +49,7 @@ export class ActionsState {
   async run(
     path: string,
     action: Action,
-    askable: () => boolean = () => true,
+    askable: () => boolean | Promise<boolean> = () => true,
   ): Promise<ActionOutcome | null> {
     if (this.busy) return null;
     this.busy = true;
@@ -69,7 +69,7 @@ export class ActionsState {
         outcome = await runAction(path, action);
       } catch (e) {
         // Not asked once the repository has been put away: Trust ran it again there.
-        const ask: AskTrust = async (key) => askable() && (await this.#askTrust(key));
+        const ask: AskTrust = async (key) => (await askable()) && (await this.#askTrust(key));
         outcome = await retryAfterTrust(e, () => runAction(path, action), ask);
       }
       // The same wording as the toast, from the module that owns it. Phrased here as well,

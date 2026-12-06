@@ -55,6 +55,42 @@ describe('a repository whose last known tab closed', () => {
     expect(away.count('/repo')).toBe(1);
   });
 
+  it('is put away once a tab it waited on turns out to show none', () => {
+    // A tab on a folder gone shows no repository, and waited on, it never answered.
+    const { away } = counted();
+    away.lost('/repo', ['/gone']);
+    away.found('/gone', null);
+    expect(away.count('/repo')).toBe(1);
+  });
+
+  it('is settled at once while it waits on nothing', async () => {
+    const { away } = counted();
+    let settled = false;
+    void away.settled('/repo').then(() => (settled = true));
+    await Promise.resolve();
+    expect(settled).toBe(true);
+  });
+
+  it('is settled when its wait ends, and counted by then', async () => {
+    // A question asked meanwhile waits for this: asked at once, it went over another tab for a
+    // repository that, the wait done, had been put away all along.
+    for (const end of [
+      (away: PutAway) => away.found('/a', '/a'),
+      (away: PutAway) => away.kept(new Set()),
+      (away: PutAway) => away.found('/a', '/repo'),
+    ]) {
+      const { away } = counted();
+      away.lost('/repo', ['/a']);
+      let count = -1;
+      const settled = away.settled('/repo').then(() => (count = away.count('/repo')));
+      await Promise.resolve();
+      expect(count).toBe(-1);
+      end(away);
+      await settled;
+      expect(count).toBe(away.count('/repo'));
+    }
+  });
+
   it('counts each time it is put away', () => {
     const { away } = counted();
     away.lost('/repo', []);

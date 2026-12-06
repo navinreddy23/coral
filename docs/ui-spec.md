@@ -500,8 +500,10 @@ under its own name. Asked who the user is after a refused commit or merge step, 
 written into, and the step tried again in, only the repository it was asked for, while it is
 still in front. A repository opened through a link, or by its `.git`, is put away by the same
 rule as by its own path, and one still open in a tab not yet shown, through a link, by its
-`.git` or a subfolder, is not put away until that tab turns out to show another repository or
-closes; opened again in a tab of its own first, it was. The palette
+`.git` or a subfolder, is not put away until that tab turns out to show another repository,
+none, or closes; opened again in a tab of its own first, it was. What such a tab holds is asked
+of the engine as soon as a repository waits on it, and a host question for that repository
+waits for the answer: asked at once, it went over another tab for a repository put away. The palette
 offers only what acts on the window there, and Recover is not among it. That page has no
 toolbar or status bar of the closed repository, and Preferences there leaves out the panes about
 one repository. An item chosen from a menu once a dialog has come up beneath it runs nothing;

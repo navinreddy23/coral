@@ -6,12 +6,14 @@
  * there only once it is shown: through a link, on its `.git` folder or a subfolder, a
  * repository still open in such a tab was counted put away as its other tab closed, and a push
  * begun there lost its question. So its going waits on those tabs: one shown as it, it never
- * went; every one shown as another, or closed, it went. Opened again in a tab of its own
- * first, it went, which is how it was counted before.
+ * went; every one shown as another, or none, or closed, it went. Opened again in a tab of its
+ * own first, it went, which is how it was counted before. The window asks the engine what each
+ * such tab holds at once, and a question for the repository waits until it is settled.
  */
 export class PutAway {
   readonly #counts = new Map<string, number>();
   readonly #waiting = new Map<string, Set<string>>();
+  readonly #settling = new Map<string, { done: Promise<void>; end: () => void }>();
   readonly #onAway: (path: string) => void;
 
   constructor(onAway: (path: string) => void) {
@@ -33,17 +35,30 @@ export class PutAway {
     this.#waiting.set(path, waiting);
   }
 
-  /** A tab holding `tab` was shown, and git found the repository there at `repo`. */
-  found(tab: string, repo: string): void {
+  /** git found the repository a tab holding `tab` shows at `repo`, or none there. */
+  found(tab: string, repo: string | null): void {
     for (const [path, waiting] of this.#waiting) {
       if (path === repo) {
-        this.#waiting.delete(path);
         if (!waiting.has(tab)) this.#away(path);
+        this.#end(path);
       } else if (waiting.delete(tab) && waiting.size === 0) {
-        this.#waiting.delete(path);
         this.#away(path);
+        this.#end(path);
       }
     }
+  }
+
+  /** Once `path` waits on no tab, put away or not. */
+  settled(path: string): Promise<void> {
+    if (!this.#waiting.has(path)) return Promise.resolve();
+    let settling = this.#settling.get(path);
+    if (settling === undefined) {
+      let end = () => undefined as void;
+      const done = new Promise<void>((resolve) => (end = resolve));
+      settling = { done, end };
+      this.#settling.set(path, settling);
+    }
+    return settling.done;
   }
 
   /** The tabs open now hold `open`. */
@@ -51,10 +66,16 @@ export class PutAway {
     for (const [path, waiting] of this.#waiting) {
       for (const tab of waiting) if (!open.has(tab)) waiting.delete(tab);
       if (waiting.size === 0) {
-        this.#waiting.delete(path);
         this.#away(path);
+        this.#end(path);
       }
     }
+  }
+
+  #end(path: string): void {
+    this.#waiting.delete(path);
+    this.#settling.get(path)?.end();
+    this.#settling.delete(path);
   }
 
   #away(path: string): void {

@@ -2666,3 +2666,169 @@ describe('an interactive rebase stopping while another tab is in front', () => {
     });
   }
 });
+
+describe('a push answering after its repository closed beside tabs not yet shown', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  const UNKNOWN_HOST = {
+    code: 'unknown_host_key',
+    message: 'Host key verification failed.',
+    hostKey: { host: 'git.example.invalid', kind: 'ED25519', fingerprint: 'SHA256:abc' },
+  };
+
+  for (const third of [false, true]) {
+    it(`asks nothing, ${third ? 'with' : 'without'} a third tab of another repository not yet shown`, async () => {
+      let fail: (e: unknown) => void = () => undefined;
+      let pushes = 0;
+      const repo_action = (args: { path: string; action: { kind: string } }) => {
+        if (args.action.kind !== 'push') return Promise.resolve({ what: args.action.kind, conflicted: false, stopped: false, message: '' });
+        pushes += 1;
+        if (pushes === 1) return new Promise((_, reject) => { fail = reject; });
+        return Promise.resolve({ what: 'push', conflicted: false, stopped: false, message: 'pushed' });
+      };
+      const initial = third
+        ? [{ id: 1, path: REPO }, { id: 2, path: OTHER }, { id: 3, path: '/third' }]
+        : [{ id: 1, path: REPO }, { id: 2, path: OTHER }];
+      const { view, active } = tabsOf(initial, 1, (p) => p, { repo_action, ssh_trust_host_key: null });
+      const { container } = view;
+      await rowsUp(container);
+      await pushFromToolbar(container);
+      await closeActive('repo');
+      await waitFor(() => {
+        if (opensOf(OTHER) < 1) throw new Error('other not in front');
+      });
+      await rowsUp(container);
+      await new Promise((r) => setTimeout(r, 100));
+      fail(UNKNOWN_HOST);
+      await new Promise((r) => setTimeout(r, 150));
+      const asked = document.body.textContent?.includes('Trust git.example.invalid?') ? 'asked' : 'not asked';
+      if (asked === 'asked') {
+        const trust = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === 'Trust');
+        if (trust) await fireEvent.click(trust);
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      const pushedAt = invoke.mock.calls.filter(([c, a]) => c === 'repo_action' && (a as { action: { kind: string } }).action.kind === 'push').map(([, a]) => (a as { path: string }).path);
+      const trusted = invoke.mock.calls.filter(([c]) => c === 'ssh_trust_host_key').length;
+      // Then the third tab is shown: it holds another repository, so REPO was put away all along.
+      if (third) {
+        await fireEvent.click(pick(container, 1));
+        await waitFor(() => {
+          if (opensOf('/third') < 1) throw new Error('third not shown');
+        });
+      }
+      expect({ asked, trusted, pushes: pushedAt.length }).toEqual({ asked: 'not asked', trusted: 0, pushes: 1 });
+      const told = [...document.querySelectorAll('.toast')].map((t) => t.textContent ?? '');
+      // And the run ended, saying so: waited on for ever, every action after it was refused.
+      expect(told.some((t) => t.includes('Host key verification failed.')), told.join(' | ')).toBe(true);
+    });
+  }
+});
+
+describe('a push answering after its repository closed beside a tab on a folder gone', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('asks nothing once REPO closed beside OTHER and the gone one, both shown before', async () => {
+    let fail: (e: unknown) => void = () => undefined;
+    let pushes = 0;
+    const repo_action = (args: { path: string; action: { kind: string } }) => {
+      if (args.action.kind !== 'push') return Promise.resolve({ what: args.action.kind, conflicted: false, stopped: false, message: '' });
+      pushes += 1;
+      if (pushes === 1) return new Promise((_, reject) => { fail = reject; });
+      return Promise.resolve({ what: 'push', conflicted: false, stopped: false, message: 'pushed' });
+    };
+    const open_repo = (a: { path: string }) => {
+      if (a.path === '/gone') throw { code: 'not_a_repository', message: 'not a git repository: /gone' };
+      return { path: a.path, gitDir: `${a.path}/.git`, gitVersion: '2.43.0', head: { kind: 'branch', name: 'master' }, state: 'clean', commitGraph: true };
+    };
+    const { view, active } = tabsOf([{ id: 1, path: REPO }, { id: 2, path: OTHER }, { id: 3, path: '/gone' }], 1, (p) => p, { repo_action, open_repo, ssh_trust_host_key: null });
+    const { container } = view;
+    await rowsUp(container);
+    // Every tab shown once: OTHER, then the gone one, then back to REPO.
+    await fireEvent.click(pick(container, 1));
+    await waitFor(() => {
+      if (opensOf(OTHER) < 1) throw new Error('other not shown');
+    });
+    await rowsUp(container);
+    await fireEvent.click(pick(container, 2));
+    await waitFor(() => {
+      if (opensOf('/gone') < 1) throw new Error('gone not shown');
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    await fireEvent.click(pick(container, 0));
+    await waitFor(() => {
+      if (opensOf(REPO) < 2) throw new Error('repo not back');
+    });
+    await rowsUp(container);
+    await pushFromToolbar(container);
+    await closeActive('repo');
+    await waitFor(() => {
+      if (opensOf(OTHER) < 2) throw new Error('other not in front');
+    });
+    await rowsUp(container);
+    await new Promise((r) => setTimeout(r, 100));
+    fail({ code: 'unknown_host_key', message: 'Host key verification failed.', hostKey: { host: 'git.example.invalid', kind: 'ED25519', fingerprint: 'SHA256:abc' } });
+    await new Promise((r) => setTimeout(r, 150));
+    const asked = document.body.textContent?.includes('Trust git.example.invalid?') ? 'asked' : 'not asked';
+    if (asked === 'asked') {
+      const trust = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === 'Trust');
+      if (trust) await fireEvent.click(trust);
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    const pushedAt = invoke.mock.calls.filter(([c, a]) => c === 'repo_action' && (a as { action: { kind: string } }).action.kind === 'push').map(([, a]) => (a as { path: string }).path);
+    expect({ asked, pushes: pushedAt.length }).toEqual({ asked: 'not asked', pushes: 1 });
+    const told = [...document.querySelectorAll('.toast')].map((t) => t.textContent ?? '');
+    // And the run ended, saying so: waited on for ever, every action after it was refused.
+    expect(told.some((t) => t.includes('Host key verification failed.')), told.join(' | ')).toBe(true);
+  });
+});
+
+describe('a push answering while the engine is still asked what a tab not yet shown holds', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('asks nothing once the tab turns out to hold another repository', async () => {
+    let fail: (e: unknown) => void = () => undefined;
+    let pushes = 0;
+    const repo_action = (args: { path: string; action: { kind: string } }) => {
+      if (args.action.kind !== 'push') return Promise.resolve({ what: args.action.kind, conflicted: false, stopped: false, message: '' });
+      pushes += 1;
+      if (pushes === 1) return new Promise((_, reject) => { fail = reject; });
+      return Promise.resolve({ what: 'push', conflicted: false, stopped: false, message: 'pushed' });
+    };
+    let answerThird: () => void = () => undefined;
+    const open_repo = (a: { path: string }) => {
+      const info = { path: a.path, gitDir: `${a.path}/.git`, gitVersion: '2.43.0', head: { kind: 'branch', name: 'master' }, state: 'clean', commitGraph: true };
+      if (a.path !== '/third') return info;
+      return new Promise((resolve) => (answerThird = () => resolve(info)));
+    };
+    const initial = [{ id: 1, path: REPO }, { id: 2, path: OTHER }, { id: 3, path: '/third' }];
+    const { view } = tabsOf(initial, 1, (p) => p, { repo_action, open_repo, ssh_trust_host_key: null });
+    const { container } = view;
+    await rowsUp(container);
+    await pushFromToolbar(container);
+    await closeActive('repo');
+    await waitFor(() => {
+      if (opensOf(OTHER) < 1) throw new Error('other not in front');
+    });
+    await rowsUp(container);
+
+    fail({ code: 'unknown_host_key', message: 'Host key verification failed.', hostKey: { host: 'git.example.invalid', kind: 'ED25519', fingerprint: 'SHA256:abc' } });
+    await new Promise((r) => setTimeout(r, 100));
+    answerThird();
+    await new Promise((r) => setTimeout(r, 150));
+
+    expect(document.body.textContent).not.toContain('Trust git.example.invalid?');
+    expect(pushes).toBe(1);
+    const told = [...document.querySelectorAll('.toast')].map((t) => t.textContent ?? '');
+    // And the run ended, saying so: waited on for ever, every action after it was refused.
+    expect(told.some((t) => t.includes('Host key verification failed.')), told.join(' | ')).toBe(true);
+  });
+});

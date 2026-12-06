@@ -1816,8 +1816,12 @@
     const visit = visitOf(path);
     const before = refSignature();
     failure = null;
-    // Asked over another tab, which names the host; not once the repository is put away.
-    const outcome = await actions.run(path, action, () => visit === visitOf(path));
+    // Asked over another tab, which names the host; not once the repository is put away, which
+    // a tab not yet shown can leave unsettled for a moment.
+    const outcome = await actions.run(path, action, async () => {
+      await closedAway.settled(path);
+      return visit === visitOf(path);
+    });
     // Another tab came to the front while this ran. Its toast says how it went and names the
     // repository; the rest is left alone. Reading this repository again put its branches and
     // files into the window showing the other one, and a follow-up offered here — merge or
@@ -5920,8 +5924,28 @@
     closedAway.kept(held);
     const unknown = [...held].filter((p) => !foundAt.has(p));
     for (const path of gone) closedAway.lost(path, unknown);
+    if (gone.size > 0) for (const tab of unknown) void locate(tab);
     shownBy = now;
   });
+
+  // What a tab not yet shown holds, asked of the engine once a repository's going waits on it:
+  // left until the user happened to show it, the repository read as still open, and a push
+  // there asked its question over another tab and ran again; a tab on a folder gone never
+  // answered at all.
+  const locating = new Set<string>();
+  async function locate(tab: string) {
+    if (locating.has(tab)) return;
+    locating.add(tab);
+    try {
+      const at = (await open(tab)).path;
+      foundAt.set(tab, at);
+      closedAway.found(tab, at);
+    } catch {
+      closedAway.found(tab, null);
+    } finally {
+      locating.delete(tab);
+    }
+  }
 
   // Switching tabs loads that repository, and closing the last one puts it away; nothing else
   // in the shell needs to know.
