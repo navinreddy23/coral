@@ -632,47 +632,46 @@ is open, to reach another repository through it, is the user's own doing in a wa
 the timer is not. A branch following two upstreams has none planned: git's own push refuses
 it, "multiple upstream branches", while `@{push}` still names the first. An empty
 `branch.<name>.merge` counts as one of the two, as git counts it: left out, the window forced
-where git's own push refused. Nor has a repository
-with a remote defined by a file of its own in `.git/remotes` or `.git/branches`, which git
-reads where the configuration names no URL and which no `config` lists: a fork there, filing
-into `origin/*`, went unseen beside origin. The CLI has
-no refusal line either, and a remote and branch named on its command line went unchecked, so
-`coral push origin feature --force-with-lease` replaced a teammate's `feature` where git's
-push of it went to `alice/feature`. It asks git itself, with `git push --dry-run`, where the
-push would send the branch, and forces only when that is its own name. What the user names
-goes after `--end-of-options`: `coral push origin -- --force` reached git as `--force` and
-replaced a teammate's commit with no lease at all. So does every name the command line hands
-on: a branch or tag named `-f` moved the one named as where it goes, `coral checkout -- -f`
-and a soft reset to `--hard` threw an edit away, a fetch from `--prune-tags` deleted the tags
-only here, and asking a remote named `--upload-pack=…` for a tag ran the command. So does a
+where git's own push refused. Nor has a repository with a remote defined by a file of its own in
+`.git/remotes` or `.git/branches`, which git reads where the configuration names no URL and
+which no `config` lists: a fork there, filing into `origin/*`, went unseen beside origin. The
+CLI has no refusal line either, and a remote and branch named on its command line went
+unchecked, so `coral push origin feature --force-with-lease` replaced a teammate's `feature`
+where git's push of it went to `alice/feature`. It asks git itself, with `git push --dry-run`,
+where the push would send the branch, and forces only when that is its own name. The window does
+not: the dry run is another connection, and another credential prompt, for an answer its refusal
+line already gave.
+
+What the user names goes after `--end-of-options`: `coral push origin -- --force` reached git as
+`--force` and replaced a teammate's commit with no lease at all. So does every name the command
+line hands on: a branch or tag named `-f` moved the one named as where it goes, `coral checkout
+-- -f` and a soft reset to `--hard` threw an edit away, a fetch from `--prune-tags` deleted the
+tags only here, and asking a remote named `--upload-pack=…` for a tag ran the command. So does a
 revision handed to a rebase, cherry-pick, revert, merge, log, line history, comparison or code
 search: `coral rebase -- --skip` while a rebase was stopped dropped the commit and the
 resolution staged for it, `--output=<file>` wrote over the file, and the code search's
 `--open-files-in-pager=<command>` ran the command. So does a revision written to patches or
 listed for an interactive rebase, and a working tree's path and commit: `--output=<file>`
-emptied the file there too. A patch file named `-` is applied as `./-`, since `am` and
-`apply` read `-` as their input even after `--`. Two branch names are past the reach of any
-of this: `git checkout` reads `@` as HEAD and `-` as the branch checked out before, wherever
-they stand, so an undo or redo that would go back to a branch of either name is refused
-before anything moves, and so is the window's checkout of one: a branch named `@` "checked
-out" left HEAD where it was, and the reset to `origin/@` that follows moved the branch HEAD was
-on. The window otherwise names a ref by its full name wherever a branch need not be switched
-to, since git reads a short one as the first ref it finds: `v1` merged a tag where the branch
-`v1` was meant, the tag's Checkout switched to the branch, and `origin/foo` reset to a local
-branch of that name. A name is a name and never a path: `coral checkout docs`, with no
-branch of that name, restored the folder from the index over its edits, `coral reset docs`
-unstaged it, and a file named for the commit an undo resets to made the reset read the name as
-both, so all three end in `--`. A detached HEAD is gone back to as `<oid>^{commit}`, and a full
-commit id given to checkout goes as one, since git checks out a branch named for the commit
-first, at that branch's commit; full for the repository's own hash, since a 64-digit name in a
-SHA-1 repository can only be a branch. `--` itself is refused as a name to check out, reset to
-or go back to: git reads it as the end of the revisions even past `--end-of-options`. Two
-cannot take it where the name goes, and
-a name starting with `-` is refused there: past `--end-of-options`, `blame` reads the `--`
-that keeps its path a path as one more revision, and `pull` hands the remote on to `fetch`
-without it, where `--upload-pack=…` still ran. The window does not:
-the dry run is another connection, and another credential prompt, for an answer its refusal
-line already gave.
+emptied the file there too. A patch file named `-` is applied as `./-`, since `am` and `apply`
+read `-` as their input even after `--`. Two branch names are past the reach of any of this:
+`git checkout` reads `@` as HEAD and `-` as the branch checked out before, wherever they stand,
+so an undo or redo that would go back to a branch of either name is refused before anything
+moves, and so is the window's checkout of one: a branch named `@` "checked out" left HEAD where
+it was, and the reset to `origin/@` that follows moved the branch HEAD was on. The window
+otherwise names a ref by its full name wherever a branch need not be switched to, since git
+reads a short one as the first ref it finds: `v1` merged a tag where the branch `v1` was meant,
+the tag's Checkout switched to the branch, and `origin/foo` reset to a local branch of that
+name. A name is a name and never a path: `coral checkout docs`, with no branch of that name,
+restored the folder from the index over its edits, `coral reset docs` unstaged it, and a file
+named for the commit an undo resets to made the reset read the name as both, so all three end in
+`--`. A detached HEAD is gone back to as `<oid>^{commit}`, and a full commit id given to
+checkout goes as one, since git checks out a branch named for the commit first, at that branch's
+commit; full for the repository's own hash, since a 64-digit name in a SHA-1 repository can only
+be a branch. `--` itself is refused as a name to check out, reset to or go back to: git reads it
+as the end of the revisions even past `--end-of-options`. Two cannot take it where the name
+goes, and a name starting with `-` is refused there: past `--end-of-options`, `blame` reads the
+`--` that keeps its path a path as one more revision, and `pull` hands the remote on to `fetch`
+without it, where `--upload-pack=…` still ran.
 
 Whether Force leads the refusal is a separate question, asked so that a branch rebased after
 it was pushed is not answered with a pull, which brings the old commits back beside their
