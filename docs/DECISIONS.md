@@ -958,7 +958,10 @@ a lock or a branch another tree has checked out, the refs go back while HEAD is 
 was; a branch HEAD would go back to that another tree has is refused before anything moves.
 A branch HEAD leaves for another commit is deleted once HEAD has left it: gone first, the
 checkout began from a HEAD naming nothing, where git reads every file the index holds as a
-change, and a branch made at another commit and checked out could never be undone. A rename
+change, and a branch made at another commit and checked out could never be undone. One that
+moves goes once HEAD has left it too: moved first, the checkout began from its other commit with
+this one's files staged, git refused over every file the two differ in, and a branch forced to a
+request's commit and checked out in one step could never be undone either. A rename
 still deletes first, since its new name may stand where the old one's directory goes, and its
 files are the same either way. Another tree part way through a rebase or a bisect is read from
 its own git directory under `worktrees/`, not opened at the path git lists for it: a tree moved

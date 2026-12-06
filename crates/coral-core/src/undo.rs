@@ -1102,15 +1102,22 @@ impl RepoLocation {
         let mut moves = from.diff(target);
         // The branch HEAD leaves for another commit goes once HEAD has left it. Gone first, the
         // checkout began from a HEAD naming nothing, where git reads every file the index holds
-        // as a change. Not for a rename, whose new name may stand where the old one's
-        // directory has to go, and whose files are the same before and after.
+        // as a change; moved first, from its other commit with this one's files staged, which
+        // git refused over every file the two differ in. Not for a rename, whose new name may
+        // stand where the old one's directory has to go, and whose files are the same before
+        // and after.
         let left = match (&files, &from.head_branch) {
             (Some(_), Some(branch)) => {
                 let name = format!("refs/heads/{branch}");
+                let leaves = target.head_branch.as_ref() != Some(branch);
                 moves
                     .iter()
                     .position(|(n, now, then)| {
-                        *n == name && then.is_none() && *now != target.head_oid
+                        *n == name
+                            && match then {
+                                None => *now != target.head_oid,
+                                Some(_) => leaves,
+                            }
                     })
                     .map(|at| moves.remove(at))
             }

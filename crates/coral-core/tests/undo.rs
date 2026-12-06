@@ -4751,3 +4751,40 @@ async fn undoing_a_checkout_from_a_branch_named_dashdash_is_refused() {
     assert_eq!(repo.git(["rev-parse", "refs/heads/main"]).trim(), main);
     assert!(repo.path().join("b.txt").exists());
 }
+
+/// A step that moved a branch and checked it out, as checking out a request whose branch is
+/// here and behind does, is undone with HEAD back first: the branch moved back before the
+/// checkout began from its old commit with the new one's files staged, and git refused every
+/// time over changes nobody had made.
+#[tokio::test]
+async fn undoes_a_branch_moved_and_checked_out_in_one_step() {
+    let repo = TestRepo::new().write("x.rs", "base\n").commit("base");
+    let base = repo.git(["rev-parse", "HEAD"]);
+    repo.git(["checkout", "--quiet", "-b", "pr"]);
+    let repo = repo.write("x.rs", "request\n").commit("request");
+    let request = repo.git(["rev-parse", "HEAD"]);
+    repo.git(["checkout", "--quiet", "main"]);
+    repo.git(["branch", "--force", "pr", &base]);
+    let repo = repo.write("x.rs", "main\n").commit("main");
+    let (runner, loc) = open(&repo).await;
+    let before = loc.snapshot_refs(&runner).await.unwrap();
+    repo.git(["branch", "--force", "pr", &request]);
+    repo.git(["checkout", "--quiet", "pr"]);
+    let after = loc.snapshot_refs(&runner).await.unwrap();
+
+    loc.restore_refs(&runner, &before, &after, Restore::Worktree, "undo")
+        .await
+        .unwrap();
+
+    assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(repo.git(["rev-parse", "pr"]), base);
+    assert_eq!(repo.git(["status", "--porcelain"]), "");
+
+    loc.restore_refs(&runner, &after, &before, Restore::Worktree, "redo")
+        .await
+        .unwrap();
+
+    assert_eq!(repo.git(["symbolic-ref", "--short", "HEAD"]), "pr");
+    assert_eq!(repo.git(["rev-parse", "pr"]), request);
+    assert_eq!(repo.git(["status", "--porcelain"]), "");
+}
