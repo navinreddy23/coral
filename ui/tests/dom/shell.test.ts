@@ -6654,6 +6654,127 @@ describe('keys pressed on the start page', () => {
   });
 });
 
+describe('once the last tab has closed', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  async function palette(command: string) {
+    (document.activeElement as HTMLElement | null)?.blur();
+    await fireEvent.keyDown(document.body, { key: 'p', code: 'KeyP', ctrlKey: true });
+    const field = await waitFor(() => {
+      const found = document.querySelector<HTMLInputElement>('input[aria-label="Command palette"]');
+      if (!found) throw new Error('no palette');
+      return found;
+    });
+    await fireEvent.input(field, { target: { value: command } });
+    await fireEvent.keyDown(field, { key: 'Enter' });
+  }
+
+  async function closeTheLastTab(container: HTMLElement) {
+    (document.activeElement as HTMLElement | null)?.blur();
+    await fireEvent.keyDown(document.body, { key: 'w', code: 'KeyW', ctrlKey: true });
+    await waitFor(() => {
+      if (!container.querySelector('.start')) throw new Error('no start page yet');
+    });
+  }
+
+  it('takes down a sheet about its repository', async () => {
+    // Recover stayed up over the start page, and its Check out checked out in the
+    // repository whose tab had closed.
+    const { container } = await shell({
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      ssh_keys: [],
+      tab_close: { tabs: [], active: null, groups: [] },
+      repo_reflog: [
+        { oid: 'd'.repeat(40), index: 1, action: 'reset: moving to HEAD~1', summary: 'lost one', time: 1_756_000_000, lost: true },
+      ],
+    });
+    await palette('Recover lost work');
+    await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[aria-label="Recover lost work"]');
+      if (!found?.textContent?.includes('lost one')) throw new Error('no recover yet');
+    });
+    const close = [...document.querySelectorAll<HTMLElement>('button')].find((b) =>
+      /^Close .* \(Ctrl W\)$/u.test(b.getAttribute('aria-label') ?? ''),
+    );
+    if (!close) throw new Error('no tab to close');
+
+    await fireEvent.click(close);
+    await waitFor(() => {
+      if (!container.querySelector('.start')) throw new Error('no start page yet');
+    });
+
+    expect(document.querySelector('[aria-label="Recover lost work"]')).toBeNull();
+  });
+
+  it('asks nothing about an operation that ends once it has closed', async () => {
+    // A pull still running when the tab closed failed as diverged, and its question came up
+    // over the start page: Pull, merging pulled in the closed repository.
+    let fail: (e: unknown) => void = () => undefined;
+    const { container } = await shell({
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      ssh_keys: [],
+      tab_close: { tabs: [], active: null, groups: [] },
+      unpushed_merges: false,
+      repo_action: () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    });
+    const pull = container.querySelector<HTMLButtonElement>('[aria-label="Pull"]');
+    if (!pull) throw new Error('no Pull');
+    await fireEvent.click(pull);
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'repo_action')).toBe(true));
+    await closeTheLastTab(container);
+
+    fail(new Error("git pull exited with 128: hint: Diverging branches can't be fast-forwarded, you need to either:"));
+    await new Promise((r) => setTimeout(r, 100));
+
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('stops watching its repository', async () => {
+    // Left loaded, the closed repository was still watched behind the start page.
+    const { container } = await shell({
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      ssh_keys: [],
+      tab_close: { tabs: [], active: null, groups: [] },
+    });
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'watch_repo')).toBe(true));
+    invoke.mockClear();
+
+    await closeTheLastTab(container);
+
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'unwatch_repo')).toBe(true));
+  });
+
+  it('opens no sheet that was still being read for its repository', async () => {
+    // Clean up branches answered after the tab closed and opened over the start page, and
+    // its Delete deleted in the closed repository.
+    let answer: (v: string[]) => void = () => undefined;
+    const { container } = await shell({
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      ssh_keys: [],
+      tab_close: { tabs: [], active: null, groups: [] },
+      repo_refs: masterFollowsOrigin(),
+      branches_merged: () =>
+        new Promise((r) => {
+          answer = r;
+        }),
+    });
+    await palette('Clean up branches');
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'branches_merged')).toBe(true));
+    await closeTheLastTab(container);
+
+    answer(['feature-x']);
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(document.querySelector('[aria-labelledby="cleanup-title"]')).toBeNull();
+  });
+});
+
 describe('keys typed in the terminal', () => {
   beforeEach(() => {
     invoke.mockReset();

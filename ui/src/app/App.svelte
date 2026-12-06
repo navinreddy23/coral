@@ -5699,22 +5699,32 @@
     adoptWorkspace(answer.session);
   }
 
-  /** Puts the current repository away and takes up whatever the incoming profile had open. */
-  function adoptWorkspace(session: Session) {
-    // Nothing is in front until the incoming profile's tab is read, so a load of the outgoing
-    // repository still walking cannot fill the incoming one's panels when it ends.
+  /**
+   * Puts the repository in front away with nothing to take its place, as when the last tab
+   * closes or another profile is taken up. Nothing is in front from here on, so whatever was
+   * waiting on it answers to no one: left in front, a pull's question, a sheet still being
+   * read and Recover left up acted on the closed repository from over the start page.
+   */
+  function putTheRepositoryAway() {
     front.set('');
-    // The effect below only puts the last repository away when there was one; with the path
-    // cleared here it never sees one, and a question asked about it would be answered there.
     leaveTheRepository();
     forgetTheLastRepository();
     signing.clear();
     ssh.clear();
     graph.forget();
-    terminal.open = false;
     info = null;
     identity = null;
     loadedPath = '';
+  }
+
+  /** Puts the current repository away and takes up whatever the incoming profile had open. */
+  function adoptWorkspace(session: Session) {
+    // Nothing is in front until the incoming profile's tab is read, so a load of the outgoing
+    // repository still walking cannot fill the incoming one's panels when it ends. The effect
+    // below only puts the last repository away when there was one; with the path cleared here
+    // it never sees one, and a question asked about it would be answered there.
+    putTheRepositoryAway();
+    terminal.open = false;
     tabs.session = session;
     startPage.form = 'none';
     showStart = session.tabs.length === 0;
@@ -5755,7 +5765,8 @@
     void setZoom(views.current.zoom);
   });
 
-  // Switching tabs loads that repository; nothing else in the shell needs to know.
+  // Switching tabs loads that repository, and closing the last one puts it away; nothing else
+  // in the shell needs to know.
   let loadedPath = $state('');
   $effect(() => {
     // What the tab is showing, which is the submodule when one is open inside it.
@@ -5764,6 +5775,8 @@
       if (loadedPath !== '') untrack(leaveTheRepository);
       loadedPath = path;
       void load(path);
+    } else if (tabs.session.tabs.length === 0 && loadedPath !== '') {
+      untrack(putTheRepositoryAway);
     }
   });
 

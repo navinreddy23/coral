@@ -477,9 +477,10 @@ the repository's actions: Ctrl+Shift+S there is the shell's, not Stage all. Ctrl
 go to the tab of that number there too, as everywhere else, not to the shell as a control
 character. Committing and staging or unstaging everything answer a field only in the commit
 box: Ctrl+Enter in the code search committed the half-written message. With the start page up,
-no action on the repository beneath it runs from a key, Undo and Redo included, nor on the one
-whose tab closed last, which is still read behind the page; the palette offers only what acts
-on the window there, and Recover is not among it. That page has no toolbar or status bar of the
+no action on the repository beneath it runs from a key, Undo and Redo included. Closing the last
+tab puts its repository away: a sheet about it closes with it, and nothing still being read or
+run there opens a sheet or asks a question over the page. The palette offers only what acts on
+the window there, and Recover is not among it. That page has no toolbar or status bar of the
 closed repository, and Preferences there leaves out the panes about one repository.
 
 ## Profiles
