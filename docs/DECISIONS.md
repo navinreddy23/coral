@@ -666,7 +666,12 @@ and the branch a tag or another branch is fast-forwarded to; a branch is dropped
 branch. So does a branch's upstream, and a commit with no ref goes by its whole id: abbreviated,
 a branch named like it was merged instead. A merge hands git the shortest name that still means
 the ref, which git writes into the message as it would one typed: by the full name, history kept
-`Merge branch 'refs/heads/x'` for good. A remote branch with no local one of its name is checked
+`Merge branch 'refs/heads/x'` for good. Where git reads that short name as something else it
+stays full: `@` merged HEAD into itself, a full commit id merged that commit, `-` the branch
+checked out before, and `FETCH_HEAD` the file a fetch leaves. A branch dropped onto a remote
+branch brings nothing in, and says why: only a push moves a remote branch, which is its own
+branch dropped onto it. Checked out first, the remote branch detached HEAD and the merge into it
+was refused, and a local branch called like it, checked out, took the merge. A remote branch with no local one of its name is checked
 out by making that branch from it, as git's guess does and with the tracking the guess sets: by
 the name alone git guesses only where nothing else answers to it, and a tag `foo` was checked
 out detached instead. A name is a name and never a path: `coral checkout docs`, with no branch

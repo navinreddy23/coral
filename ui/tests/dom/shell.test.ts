@@ -3201,7 +3201,7 @@ describe('the shell', () => {
       );
       await drag(container, 'wip/login', 'origin/login');
 
-      await waitFor(() => expect(container.textContent).toContain('Bring wip/login into origin/login?'));
+      await waitFor(() => expect(container.textContent).toContain('Nothing brought into origin/login'));
       expect(sent()).toEqual([]);
     });
 
@@ -8247,6 +8247,26 @@ describe('a ref dropped onto a branch, beside another of its short name', () => 
     await waitFor(() => expect(sentActions()).toEqual([{ kind: 'merge', rev: 'refs/heads/v1', mode: 'auto', into: 'main' }]));
   });
 
+  it('checks out the branch dropped on by its short name, which switches to it, before merging', async () => {
+    // By its full name, `git checkout refs/heads/dev` detached HEAD at dev, and the merge into
+    // dev was then refused.
+    const { container } = await shell({
+      ...onMain(),
+      repo_refs: [
+        bref('refs/heads/feature', 'feature', { kind: 'local_branch' }, 0),
+        bref('refs/heads/dev', 'dev', { kind: 'local_branch' }, 1),
+        bref('refs/heads/main', 'main', { kind: 'local_branch' }, 2),
+      ],
+    });
+    await dropAndMerge(container, 'refs/heads/feature', 'refs/heads/dev', 'Bring feature into dev?');
+    await waitFor(() =>
+      expect(sentActions()).toEqual([
+        { kind: 'checkout', rev: 'dev' },
+        { kind: 'merge', rev: 'refs/heads/feature', mode: 'auto', into: 'dev' },
+      ]),
+    );
+  });
+
   it('merges the remote branch dropped, not a local branch called like it', async () => {
     // `git merge origin/foo` takes refs/heads/origin/foo first.
     const { container } = await shell({
@@ -8263,20 +8283,29 @@ describe('a ref dropped onto a branch, beside another of its short name', () => 
     );
   });
 
-  it('lands on the remote branch dropped on, not a local branch called like it', async () => {
-    // `git checkout origin/foo` switched to the local branch of that name, which the merge then
-    // went into: a branch nobody dropped anything on.
-    const { container } = await shell({
-      ...onMain(),
-      repo_refs: [
-        bref('refs/heads/feature', 'feature', { kind: 'local_branch' }, 0),
-        bref('refs/remotes/origin/foo', 'origin/foo', { kind: 'remote_branch', remote: 'origin' }, 1),
-        bref('refs/heads/origin/foo', 'origin/foo', { kind: 'local_branch' }, 2),
-        bref('refs/heads/main', 'main', { kind: 'local_branch' }, 3),
-      ],
-    });
-    await dropAndMerge(container, 'refs/heads/feature', 'refs/remotes/origin/foo', 'Bring feature into origin/foo?');
-    await waitFor(() => expect(sentActions()[0]).toEqual({ kind: 'checkout', rev: 'refs/remotes/origin/foo' }));
+  it('brings nothing into a remote branch, which only a push moves, nor into a local one called like it', async () => {
+    // Checked out by its full name, the remote branch detached HEAD and the merge was refused;
+    // by its short name, a local branch called `origin/foo` was checked out and took the merge.
+    for (const head of ['main', 'origin/foo']) {
+      invoke.mockReset();
+      const { container, unmount } = await shell({
+        ...onMain(),
+        repo_head: { name: head, detached: false },
+        repo_refs: [
+          bref('refs/heads/feature', 'feature', { kind: 'local_branch' }, 0),
+          bref('refs/remotes/origin/foo', 'origin/foo', { kind: 'remote_branch', remote: 'origin' }, 1),
+          bref('refs/heads/origin/foo', 'origin/foo', { kind: 'local_branch' }, 2),
+          bref('refs/heads/main', 'main', { kind: 'local_branch' }, 3),
+        ],
+      });
+      await fireEvent.dragStart(await pill(container, 'refs/heads/feature'), { dataTransfer: transfer });
+      await fireEvent.drop(await pill(container, 'refs/remotes/origin/foo'), { dataTransfer: transfer });
+
+      await waitFor(() => expect(container.textContent).toContain('Nothing brought into origin/foo'), { timeout: 2000 });
+      expect([...container.querySelectorAll('[role="dialog"]')].some((d) => d.textContent?.includes('Bring'))).toBe(false);
+      expect(sentActions(), head).toEqual([]);
+      unmount();
+    }
   });
 
   it('asks nothing and does nothing for a branch dropped on a tag, and marks only the branch as checked out', async () => {

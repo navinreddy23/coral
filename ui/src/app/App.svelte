@@ -5251,11 +5251,22 @@
       await act({ kind: 'pull', remote: from.remote, mode: 'ffOnly', into: target }, at);
       return;
     }
+    // A remote branch moves only by a push, which is the drop of its own branch above. Merged
+    // into, it was checked out detached and the merge refused, which left HEAD off its branch
+    // with nothing merged; and a local branch called like it, checked out, took the merge.
+    if (onto !== null) {
+      toasts.push(
+        'info',
+        `Nothing brought into ${target}`,
+        `${target} is a branch on ${onto.remote}, which only a push moves. Drop ${source} onto a branch here, or drop ${onto.branch} onto ${target} to push it.`,
+        at,
+      );
+      return;
+    }
 
     // Opening a request is only offered where there is a host signed in to talk to, and only
     // for two local branches: a tracking branch is already on the host.
-    const canPropose =
-      hosting.available && from === null && onto === null;
+    const canPropose = hosting.available && from === null;
     const choices = [
       { id: 'merge', label: 'Merge', primary: true },
       { id: 'rebase', label: 'Rebase' },
@@ -5279,11 +5290,9 @@
       return;
     }
     // Only onto the branch the checkout confirmed: merged into whatever HEAD was left on when
-    // it failed is the very thing checking it out first is for.
-    // A local branch by its short name, which switches to it; a remote one by its full name,
-    // which a local branch called `origin/foo` cannot stand in for.
-    const landing = onto === null ? target : on.name;
-    if (target !== head && !(await act({ kind: 'checkout', rev: landing }, at))) return;
+    // it failed is the very thing checking it out first is for. By its short name, which
+    // switches to the branch.
+    if (target !== head && !(await act({ kind: 'checkout', rev: target }, at))) return;
     // Named: one checked out in the terminal meanwhile is refused by the app, where it took the
     // merge or rebase the question asked of `target`. The one dropped by its full name, which
     // git cannot read as a tag of the same name, or as a local branch called like a remote one.

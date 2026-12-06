@@ -292,7 +292,8 @@ same three numbers reach the stylesheet and the canvas metrics, which cannot rea
 - The WIP row appears at the top when the worktree is dirty, showing `+added ~modified
   -deleted` and a diff-stat sparkline. Selecting it opens the staging panel.
 - Drag and drop: local pill onto local pill opens merge / rebase / create PR; local onto its
-  own tracking branch pushes that branch to that remote; remote onto local pulls. Drop targets
+  own tracking branch pushes that branch to that remote; remote onto local pulls; another
+  branch onto a remote one brings nothing in and says only a push moves it. Drop targets
   highlight. The merge, rebase or pull goes into the branch dropped on and no other: one
   checked out in a terminal while the question was open is refused, not merged into.
 - Right-click a commit: checkout, create branch here, create tag here, cherry-pick, revert,
