@@ -173,3 +173,84 @@ async fn clone_can_leave_the_file_contents_on_the_server() {
         "history is whole; only the blobs are absent"
     );
 }
+
+// `at` as a path from the folder the tests run in, as a user types one.
+fn from_here(at: &std::path::Path) -> std::path::PathBuf {
+    let here = std::env::current_dir().unwrap();
+    let up = here.components().skip(1).map(|_| "..");
+    up.chain(
+        at.components()
+            .skip(1)
+            .map(|c| c.as_os_str().to_str().unwrap()),
+    )
+    .collect()
+}
+
+/// git runs the clone in the folder it clones into, and was handed the clone's folder as typed
+/// from the one before: given `--repo work`, it landed in `work/work/lib`, and the path said was
+/// one where nothing was.
+#[tokio::test]
+async fn clone_into_a_folder_named_relative_lands_in_it() {
+    let source = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let dir = tempfile::tempdir().unwrap();
+    // Deeper than the folder the tests run in, so its `..` stop short of the root, where any
+    // number more lands in the same place.
+    let mut work = dir.path().to_path_buf();
+    for _ in std::env::current_dir().unwrap().components() {
+        work.push("d");
+    }
+    work.push("work");
+    std::fs::create_dir_all(&work).unwrap();
+
+    let out = coral_cli::run(argv(&[
+        "--json",
+        "--repo",
+        from_here(&work).to_str().unwrap(),
+        "clone",
+        source.path().to_str().unwrap(),
+        "--name",
+        "lib",
+        "--quiet",
+    ]))
+    .await;
+
+    assert_eq!(out.json["ok"], true, "{}", out.json);
+    assert!(work.join("lib/a.txt").exists());
+    let said = out.json["result"]["path"].as_str().unwrap();
+    assert!(std::path::Path::new(said).join("a.txt").exists(), "{said}");
+}
+
+/// `--repo` naming a `.git` is the repository holding it, as every other command reads it: a
+/// repository made from there went inside `.git`.
+#[tokio::test]
+async fn init_or_clone_from_a_git_folder_lands_beside_it() {
+    let project = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let source = TestRepo::new().write("b.txt", "1\n").commit("base");
+    let dot_git = project.path().join(".git");
+
+    let made = coral_cli::run(argv(&[
+        "--json",
+        "--repo",
+        dot_git.to_str().unwrap(),
+        "init",
+        "fresh",
+    ]))
+    .await;
+    let cloned = coral_cli::run(argv(&[
+        "--json",
+        "--repo",
+        dot_git.to_str().unwrap(),
+        "clone",
+        source.path().to_str().unwrap(),
+        "--name",
+        "lib",
+        "--quiet",
+    ]))
+    .await;
+
+    assert_eq!(made.json["ok"], true, "{}", made.json);
+    assert_eq!(cloned.json["ok"], true, "{}", cloned.json);
+    assert!(project.path().join("fresh/.git").is_dir());
+    assert!(project.path().join("lib/b.txt").exists());
+    assert!(!dot_git.join("fresh").exists() && !dot_git.join("lib").exists());
+}

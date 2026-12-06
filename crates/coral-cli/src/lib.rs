@@ -3,7 +3,7 @@ pub mod output;
 mod typed_path;
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -798,9 +798,13 @@ async fn dispatch(command: Command, repo: &std::path::Path) -> output::Rendered 
     match command {
         Command::Open => output::render(&commands::open::run(repo).await),
         // Neither of these operates on an existing repository, so `--repo` is only where a
-        // relative destination is resolved from.
+        // relative destination is resolved from: a `.git` named there is the repository holding
+        // it, and the new one went inside `.git`. Whole, as git runs a clone in the folder it
+        // clones into: handed the folder relative to the one before, it cloned a second time
+        // further down.
         Command::Init { path, branch, lfs } => {
-            output::render(&commands::create::init(&repo.join(path), branch, lfs).await)
+            let at = typed_path::on_disk(repo, &path);
+            output::render(&commands::create::init(&at, branch, lfs).await)
         }
         Command::Clone {
             url,
@@ -814,7 +818,7 @@ async fn dispatch(command: Command, repo: &std::path::Path) -> output::Rendered 
         } => {
             let what = coral_core::create::Cloned {
                 url: typed_path::clone_source(repo, &url),
-                parent: into.map_or_else(|| repo.to_path_buf(), |dir| repo.join(dir)),
+                parent: typed_path::on_disk(repo, into.as_deref().unwrap_or(Path::new("."))),
                 // Named after the source as typed, as git names it: after the folder `.` is, it
                 // was cloned inside itself where git refuses.
                 name: name
