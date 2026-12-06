@@ -3090,3 +3090,83 @@ describe('a submodule deleted while another submodule panel is opened on the sam
     expect({ panelUp: still !== null, typed: still?.value ?? null }).toEqual({ panelUp: true, typed: 'https://example.invalid/vendor-moved.git' });
   });
 });
+
+describe('a submodule deletion refused while a panel is opened meanwhile', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  for (const which of ['vendor', 'lib', 'none'] as const) {
+    it(`${which === 'none' ? 'no panel opened meanwhile: lib\'s own kept up, saying why' : `${which}'s panel opened meanwhile: kept up, its typed URL kept, and no word of lib's refusal in it`}`, async () => {
+      let refuse: (e: unknown) => void = () => undefined;
+      const subs = [
+        { name: 'lib', path: 'lib', url: '/srv/lib.git', pinned: '0'.repeat(40), initialised: true },
+        { name: 'vendor', path: 'vendor', url: '/srv/vendor.git', pinned: '1'.repeat(40), initialised: true },
+      ];
+      const { container } = twoTabs({
+        repo_submodules: (a: { path: string }) => (a.path === REPO ? subs : []),
+        submodule_revision: null,
+        submodule_ssh: { key: null, fallback: { kind: 'appLevel' } },
+        ssh_read_app: { useAgent: true, privateKey: '', publicKey: '', command: null, credentialHelper: '' },
+        repo_action: (a: { path: string; action: { kind: string } }) => {
+          if (a.action.kind === 'submoduleRemove') return new Promise((_, r) => { refuse = r; });
+          return { what: a.action.kind, conflicted: false, stopped: false, message: '' };
+        },
+      });
+      await rowsUp(container);
+      const menuOn = async (i: number, label: RegExp) => {
+        const rows = await waitFor(() => {
+          const found = [...container.querySelectorAll('[data-section="submodules"] li .row')];
+          if (found.length < 2) throw new Error('no submodules listed');
+          return found;
+        });
+        await fireEvent.click((rows[i] as HTMLElement).querySelector('.dots') as HTMLElement);
+        await fireEvent.click(await waitFor(() => {
+          const found = [...document.querySelectorAll('.menu button')].find((e) => label.test(e.textContent ?? ''));
+          if (!found) throw new Error(`no item ${label}`);
+          return found as HTMLElement;
+        }));
+      };
+      await menuOn(0, /Delete this submodule/u);
+      const go = await waitFor(() => {
+        const b = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((x) => x.textContent?.trim() === 'Delete it');
+        if (!b) throw new Error('no question');
+        return b;
+      });
+      await fireEvent.click(go);
+      await waitFor(() => expect(sentActions().map((a) => a.kind)).toContain('submoduleRemove'));
+      if (which === 'none') {
+        refuse({ code: 'git_failed', message: "fatal: could not remove submodule 'lib': it has a lock" });
+        await new Promise((r) => setTimeout(r, 250));
+        const own = document.querySelector('[aria-label="Edit submodule"]');
+        expect(own?.querySelector('.error')?.textContent ?? '').toContain('it has a lock');
+        return;
+      }
+      const close = document.querySelector<HTMLElement>('[aria-label="Edit submodule"] [aria-label="Close (Esc)"]');
+      if (close) await fireEvent.click(close);
+      await waitFor(() => {
+        if (document.querySelector('[aria-label="Edit submodule"]')) throw new Error('panel still up');
+      });
+      await menuOn(which === 'vendor' ? 1 : 0, /Edit this submodule/u);
+      const want = which === 'vendor' ? '/srv/vendor.git' : '/srv/lib.git';
+      const url = await waitFor(() => {
+        const i = document.querySelector<HTMLInputElement>('[aria-label="Edit submodule"] input');
+        if (!i || i.value !== want) throw new Error(`no ${which} panel`);
+        return i;
+      });
+      await fireEvent.input(url, { target: { value: `https://example.invalid/${which}-moved.git` } });
+      refuse({ code: 'git_failed', message: "fatal: could not remove submodule 'lib': it has a lock" });
+      await new Promise((r) => setTimeout(r, 250));
+      const panel = document.querySelector('[aria-label="Edit submodule"]');
+      const still = panel?.querySelector<HTMLInputElement>('input') ?? null;
+      const said = panel?.querySelector('.error')?.textContent ?? null;
+      const toasts = [...document.querySelectorAll('.toast')].map((t) => t.textContent ?? '');
+      expect({ panelUp: panel !== null, typed: still?.value ?? null, errorInPanel: said }).toEqual({
+        panelUp: true,
+        typed: `https://example.invalid/${which}-moved.git`,
+        errorInPanel: null,
+      });
+    });
+  }
+});

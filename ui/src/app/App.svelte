@@ -780,6 +780,8 @@
   let submoduleAt = $state<SubmoduleRevision | null>(null);
   /** Which key that submodule is reached with, once that has been read. */
   let submoduleKey = $state<SubmoduleSsh | null>(null);
+  /** How many times the submodule panel has been opened, so an answer closes only its own. */
+  let submodulePanel = 0;
   /** The form that adds a submodule is open. */
   let showNewSubmodule = $state(false);
   /** How many times that form has been opened, so an add closes only the one it came from. */
@@ -6608,6 +6610,7 @@
 
   /** Opens the submodule panel and reads the commit it is pinned at and the key it uses. */
   async function openSubmodulePanel(submodule: Submodule, onKey = false) {
+    submodulePanel += 1;
     showSubmodule = submodule;
     submoduleAt = null;
     submoduleKey = null;
@@ -6666,12 +6669,17 @@
       choices: [{ id: 'go', label: 'Delete it', danger: true }],
     });
     if (choice === null) return;
+    const panel = submodulePanel;
     // Forced: a submodule with local edits refuses otherwise, and the user has just been told
     // exactly what is being removed.
-    await act({ kind: 'submoduleRemove', path: submodule.path, force: true }, repo);
+    const done = await act({ kind: 'submoduleRemove', path: submodule.path, force: true }, repo);
     if (info?.path !== repo) return;
-    // Only its own panel: another submodule's opened meanwhile went, with what was typed in it.
-    if (showSubmodule?.path === submodule.path) {
+    // Only the panel it was asked from, and once it went: one opened since, its own again or
+    // another's, went with what was typed in it, and a refusal there read as that one's. The
+    // toast names the submodule refused.
+    if (panel !== submodulePanel) {
+      if (!done) failure = null;
+    } else if (done) {
       showSubmodule = null;
       submoduleAt = null;
       submoduleKey = null;
