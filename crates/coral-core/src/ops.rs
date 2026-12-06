@@ -871,12 +871,18 @@ impl RepoLocation {
             OpState::Rebase => "rebase",
             OpState::CherryPick => "cherry-pick",
             OpState::Revert => "revert",
-            OpState::Bisect | OpState::Clean => {
-                return Err(CoralError::Refused {
-                    label: "continue",
-                    detail: "no merge, rebase, cherry-pick or revert is in progress".to_owned(),
-                });
-            }
+            // A run that stopped on something other than a conflict, a merge picked with no
+            // mainline, leaves only `sequencer/todo`: git still reads it as under way, as undo
+            // does, and nothing else could end it.
+            OpState::Bisect | OpState::Clean => match self.run_left() {
+                Some(subcommand) => subcommand,
+                None => {
+                    return Err(CoralError::Refused {
+                        label: verb.trim_start_matches('-'),
+                        detail: "no merge, rebase, cherry-pick or revert is in progress".to_owned(),
+                    });
+                }
+            },
         };
 
         // An interactive rebase can owe a new message to the commit it is stopped on. Written

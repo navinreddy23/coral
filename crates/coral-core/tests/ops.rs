@@ -1676,6 +1676,36 @@ async fn a_full_commit_id_checks_out_that_commit() {
     );
 }
 
+/// A cherry-pick of several commits that stopped on a merge given without a mainline leaves
+/// only `sequencer/todo`. git still reads that as under way, as undo does, and the abort
+/// refused with nothing in progress, so nothing in Coral could end it.
+#[tokio::test]
+async fn a_cherry_pick_left_with_only_its_todo_can_be_aborted() {
+    let repo = TestRepo::new().write("a", "a\n").commit("base");
+    repo.git(["checkout", "--quiet", "-b", "f"]);
+    let repo = repo.write("f", "f\n").commit("f1");
+    let first = repo.git(["rev-parse", "HEAD"]);
+    repo.git(["checkout", "--quiet", "-b", "g", "HEAD~1"]);
+    let repo = repo.write("g", "g\n").commit("g1");
+    repo.git(["checkout", "--quiet", "f"]);
+    repo.git(["merge", "--quiet", "--no-ff", "-m", "merge", "g"]);
+    let merge = repo.git(["rev-parse", "HEAD"]);
+    repo.git(["checkout", "--quiet", "main"]);
+    let base = repo.git(["rev-parse", "HEAD"]);
+    let (runner, loc) = open(&repo).await;
+    assert!(
+        loc.cherry_pick(&runner, &[&first, &merge], true, None)
+            .await
+            .is_err()
+    );
+    assert!(repo.path().join(".git/sequencer/todo").exists());
+
+    loc.op(&runner, OpAction::Abort).await.unwrap();
+
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), base);
+    assert!(!repo.path().join(".git/sequencer").exists());
+}
+
 /// `--` as the name to check out: git reads it as the end of the revisions even after
 /// `--end-of-options`, and restored a file named `--` from the index over its edits.
 #[tokio::test]

@@ -259,7 +259,7 @@ impl RepoLocation {
     // that removes CHERRY_PICK_HEAD and leaves the rest of the run in `sequencer/todo`, which
     // git still reads as under way and `--continue` picks onto whatever an undo left. Its
     // first word is what the run does, as `git status` reads it.
-    fn run_left(&self) -> Option<&'static str> {
+    pub(crate) fn run_left(&self) -> Option<&'static str> {
         let todo = std::fs::read(self.git_path("sequencer/todo")).ok()?;
         let word = todo.split(u8::is_ascii_whitespace).next()?;
         match word {
