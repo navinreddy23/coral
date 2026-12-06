@@ -37,6 +37,16 @@ export function repoOverrides(
   };
 }
 
+/**
+ * The form as Save sends it. A program shown as the switched-to format's own goes as read, which
+ * the core takes for no change: sent as shown, a program the repository inherits for that format
+ * became an override of its own.
+ */
+export function asSent(filled: SigningConfig, draft: SigningConfig, own: string): SigningConfig {
+  const left = draft.format !== filled.format && draft.program === own;
+  return left ? { ...draft, program: filled.program } : draft;
+}
+
 /** Which level the settings screen is editing. */
 export type Level = 'app' | 'repo';
 
@@ -120,6 +130,16 @@ export class SigningState {
     return this.level === 'app' ? scopes.global : scopes.effective;
   }
 
+  /**
+   * The program a form switched to `format` shows: that format's own at the level edited, since
+   * git keeps one per format.
+   */
+  programFor(format: SigningFormat): string {
+    const programs =
+      this.level === 'app' ? this.scopes?.globalPrograms : this.scopes?.effectivePrograms;
+    return programs?.[format] ?? '';
+  }
+
   /** Which form is up, so an answer meant for one lands in no other. */
   formOf(): string {
     return `${this.level}\n${this.#path}`;
@@ -186,21 +206,19 @@ export class SigningState {
   }
 
   /** Saves what this repository overrides, as `saveApp` does. A null field clears that override. */
-  /** Resolves true when the save took. */
   async saveRepo(
     overrides: SigningOverrides,
     shown: SigningFormat,
     read = this.scopes?.local ?? null,
-  ): Promise<boolean> {
-    return this.#run('Saved for this repository', () =>
+  ): Promise<void> {
+    await this.#run('Saved for this repository', () =>
       signingSetRepo(this.#path, overrides, read, shown),
     );
   }
 
   /** Drops every override so the repository follows the app level again. */
   async inherit(): Promise<void> {
-    const path = this.#path;
-    const took = await this.saveRepo(
+    await this.saveRepo(
       {
         format: null,
         program: null,
@@ -211,12 +229,6 @@ export class SigningState {
       this.scopes?.effective.format ?? 'openpgp',
       null,
     );
-    // The form now shows the app level's format, and the list was still the repository's own.
-    // Refused, the form still shows the format picked, and relisted for the one saved it offered
-    // the other format's keys.
-    if (took && this.#path === path && this.scopes !== null) {
-      await this.refreshKeys(this.#shownAt(this.scopes));
-    }
   }
 
   /** Creates a key and selects it at the level being edited. */
@@ -278,8 +290,8 @@ export class SigningState {
   }
 
   /** Saves, and shows what came back only while the repository saved for is still open. */
-  async #run(what: string, action: () => Promise<SigningScopes>): Promise<boolean> {
-    if (this.scopes === null) return false;
+  async #run(what: string, action: () => Promise<SigningScopes>): Promise<void> {
+    if (this.scopes === null) return;
     const path = this.#path;
     const current = () => this.#path === path && front.admits(path);
     this.busy = true;
@@ -287,13 +299,15 @@ export class SigningState {
     this.done = null;
     try {
       const scopes = await action();
-      if (!current()) return false;
+      if (!current()) return;
       this.scopes = scopes;
       this.done = what;
-      return true;
+      // The form is filled again from what was saved, and the list was of the form before: the
+      // repository's own format after an inherit, or a format picked while the save answered.
+      // Refused, the form still shows the format picked, and its list stays.
+      await this.refreshKeys(this.#shownAt(scopes), current);
     } catch (e) {
       if (current()) this.error = message(e);
-      return false;
     } finally {
       if (current()) this.busy = false;
     }

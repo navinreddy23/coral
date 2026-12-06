@@ -3,7 +3,7 @@
   import Icon from './Icon.svelte';
   import { openInBrowser, pickProgram } from '../ipc/commands';
   import type { SigningConfig, SigningFormat } from '../ipc/types';
-  import { defaultProgram, repoOverrides, type SigningState } from '../state/signing.svelte';
+  import { asSent, defaultProgram, repoOverrides, type SigningState } from '../state/signing.svelte';
 
   const { signing }: { signing: SigningState } = $props();
 
@@ -61,13 +61,27 @@
   }
 
   function save() {
-    if (!draft) return;
+    if (!draft || !filled) return;
+    const sent = asSent(filled, draft, signing.programFor(draft.format));
     if (signing.level === 'app') {
-      void signing.saveApp(draft);
-    } else if (signing.scopes && filled) {
+      void signing.saveApp(sent);
+    } else if (signing.scopes) {
       // Clearing every override is "Inherit from app settings", which says so.
-      void signing.saveRepo(repoOverrides(signing.scopes.local, filled, draft), filled.format);
+      void signing.saveRepo(repoOverrides(signing.scopes.local, filled, sent), filled.format);
     }
+  }
+
+  /**
+   * git keeps a program per format: the old format's, kept, listed its own keys for this one,
+   * made a key with it, and was left to the old format on Save. One typed is the one asked for.
+   */
+  function switchFormat(format: SigningFormat) {
+    if (!draft) return;
+    if (draft.program === signing.programFor(draft.format)) {
+      draft.program = signing.programFor(format);
+    }
+    draft.format = format;
+    void signing.refreshKeys(draft);
   }
 </script>
 
@@ -104,10 +118,7 @@
         <select
           id="fmt"
           value={draft.format}
-          onchange={(e) => {
-            if (draft) draft.format = e.currentTarget.value as SigningFormat;
-            void signing.refreshKeys(draft);
-          }}
+          onchange={(e) => switchFormat(e.currentTarget.value as SigningFormat)}
         >
           {#each FORMATS as f (f.value)}
             <option value={f.value}>{f.label}</option>

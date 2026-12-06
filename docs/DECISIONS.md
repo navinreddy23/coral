@@ -504,7 +504,11 @@ below weighs the two names as one setting: an include or a working tree's file n
 older way lost it to a program written under the newer. The program is kept per format and the
 form shows the one of the format it read, so a program left as read is no change, whatever
 the format: changed alone, the format wrote the old format's program under the new one's name,
-or cleared the new one's program the form had never shown.
+or cleared the new one's program the form had never shown. A format picked shows that format's
+own program, read at both levels for each format, and the keys it lists: kept, the old one
+listed gpg's keys for X.509 and made an OpenPGP key with `op-ssh-sign`. One typed before the
+switch stays, as asked for. Whatever a save leaves the form showing is listed again, a format
+picked while it answered included.
 
 Where in its file a level's value goes decides what an include does to it, conditional or not,
 and a conditional include that is not this repository's is not seen from it at all. A key new

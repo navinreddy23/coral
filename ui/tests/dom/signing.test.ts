@@ -879,3 +879,179 @@ describe('keys listed for the form shown, whatever answers late', () => {
     expect(container.querySelector<HTMLInputElement>('#prog')?.value).toBe('');
   });
 });
+
+describe('the program of the format the form is switched to', () => {
+  const X509_KEYS: SigningKey[] = [{ id: 'CN=Ada', label: 'CN=Ada (x509)', expires: null, expired: false }];
+  const settle = () => new Promise((r) => setTimeout(r, 30));
+  const offered = (container: HTMLElement) =>
+    [...container.querySelectorAll<HTMLOptionElement>('#key option')].map((o) => o.textContent?.trim());
+  const button = (container: HTMLElement, text: string) => {
+    const found = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes(text),
+    );
+    if (!found) throw new Error(`no ${text} button`);
+    return found;
+  };
+  const pick = async (container: HTMLElement, format: string) => {
+    const select = container.querySelector<HTMLSelectElement>('#fmt') as HTMLSelectElement;
+    select.value = format;
+    await fireEvent.change(select);
+  };
+  const keysFor = (args: Record<string, unknown>) =>
+    args['format'] === 'ssh' ? SSH_KEYS : args['format'] === 'x509' ? X509_KEYS : GPG_KEYS;
+
+  beforeEach(() => {
+    invoke.mockReset();
+  });
+
+  it('is that format’s own, which lists its keys and is left to it on Save', async () => {
+    // The form kept gpg as the program for X.509: gpg's keys were offered, one picked was saved
+    // as the X.509 key, and the save left gpg to OpenPGP while saying nothing of it.
+    const app = { format: 'openpgp' as const, program: '/opt/homebrew/bin/gpg', key: '', signCommits: false, signTags: false };
+    const programs = { openpgp: '/opt/homebrew/bin/gpg', x509: '/opt/gpgsm', ssh: '' };
+    const read: SigningScopes = {
+      ...scopes({ effective: app, global: app }),
+      // This repository's own X.509 program, which is not the one every repository has.
+      effectivePrograms: { ...programs, x509: '/work/repo/gpgsm' },
+      globalPrograms: programs,
+    };
+    const sent: unknown[] = [];
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === 'signing_read') return read;
+      if (cmd === 'signing_set_app') {
+        sent.push(args['config']);
+        return read;
+      }
+      if (cmd === 'signing_keys') return keysFor(args);
+      throw new Error(`unstubbed ${cmd}`);
+    });
+    const signing = new SigningState();
+    await signing.load('/work/repo');
+    const { container } = render(CommitSigning, { props: { signing } });
+    await fireEvent.click(button(container, 'All repositories'));
+    await settle();
+
+    await pick(container, 'x509');
+    await settle();
+
+    expect(container.querySelector<HTMLInputElement>('#prog')?.value).toBe('/opt/gpgsm');
+    expect(invoke).toHaveBeenLastCalledWith('signing_keys', { format: 'x509', program: '/opt/gpgsm' });
+    expect(offered(container)).toContain('CN=Ada (x509)');
+    expect(offered(container)).not.toContain(GPG_KEYS[0]?.label);
+
+    await fireEvent.click(button(container, 'Save'));
+    await settle();
+    // As read: the core takes a program left as read for no change, so X.509 keeps its own.
+    expect(sent).toEqual([{ ...app, format: 'x509' }]);
+  });
+
+  it('is the one a key is made with, not the one the old format signed with', async () => {
+    // op-ssh-sign, kept for ssh, was run as gpg to make an OpenPGP key.
+    const ssh = { format: 'ssh' as const, program: '/opt/1Password/op-ssh-sign', key: '', signCommits: false, signTags: false };
+    const read: SigningScopes = {
+      ...scopes({ effective: ssh, global: ssh }),
+      effectivePrograms: { openpgp: '', x509: '', ssh: '/opt/1Password/op-ssh-sign' },
+      globalPrograms: { openpgp: '', x509: '', ssh: '/opt/1Password/op-ssh-sign' },
+    };
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === 'signing_read') return read;
+      if (cmd === 'signing_keys') return keysFor(args);
+      if (cmd === 'signing_generate') return new Promise<SigningKey>(() => undefined);
+      throw new Error(`unstubbed ${cmd}`);
+    });
+    const signing = new SigningState();
+    await signing.load('/work/repo');
+    const { container } = render(CommitSigning, { props: { signing } });
+    await settle();
+
+    await pick(container, 'openpgp');
+    await settle();
+    expect(invoke).toHaveBeenLastCalledWith('signing_keys', { format: 'openpgp', program: '' });
+    await fireEvent.click(button(container, 'Generate'));
+    await settle();
+
+    expect(invoke).toHaveBeenCalledWith('signing_generate', expect.objectContaining({ program: '' }));
+  });
+
+  it('keeps a program typed before the switch, which is the one asked for', async () => {
+    const signing = new SigningState();
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === 'signing_read') return scopes();
+      if (cmd === 'signing_keys') return keysFor(args);
+      throw new Error(`unstubbed ${cmd}`);
+    });
+    await signing.load('/work/repo');
+    const { container } = render(CommitSigning, { props: { signing } });
+    await settle();
+    const program = container.querySelector<HTMLInputElement>('#prog') as HTMLInputElement;
+    program.value = '/opt/ssh-keygen';
+    await fireEvent.input(program);
+
+    await pick(container, 'ssh');
+    await settle();
+
+    expect(program.value).toBe('/opt/ssh-keygen');
+    expect(invoke).toHaveBeenLastCalledWith('signing_keys', { format: 'ssh', program: '/opt/ssh-keygen' });
+  });
+
+  it('sends a program typed in place of the repository’s own, where another is the one git runs', async () => {
+    // An include after the repository's file names /opt/included/gpg, which git runs; the form
+    // shows the repository's own, and typing the included one in is asking for it here.
+    const local = { format: null, program: '/work/repo/gpg', key: null, signCommits: null, signTags: null };
+    const read: SigningScopes = {
+      ...scopes({ local }),
+      effectivePrograms: { openpgp: '/opt/included/gpg', x509: '', ssh: '' },
+    };
+    const sent: unknown[] = [];
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === 'signing_read') return read;
+      if (cmd === 'signing_set_repo') {
+        sent.push(args['overrides']);
+        return read;
+      }
+      if (cmd === 'signing_keys') return keysFor(args);
+      throw new Error(`unstubbed ${cmd}`);
+    });
+    const signing = new SigningState();
+    await signing.load('/work/repo');
+    const { container } = render(CommitSigning, { props: { signing } });
+    await settle();
+    const program = container.querySelector<HTMLInputElement>('#prog') as HTMLInputElement;
+    program.value = '/opt/included/gpg';
+    await fireEvent.input(program);
+
+    await fireEvent.click(button(container, 'Save'));
+    await settle();
+
+    expect(sent).toEqual([{ ...local, program: '/opt/included/gpg' }]);
+  });
+
+  it('lists the saved format’s keys when another is picked while the save answers', async () => {
+    // The form went back to the format saved, and kept offering the one picked meanwhile.
+    const ssh = { format: 'ssh' as const, program: '', key: '', signCommits: false, signTags: false };
+    let answer: (scopes: SigningScopes) => void = () => undefined;
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === 'signing_read') return scopes();
+      if (cmd === 'signing_set_repo') return new Promise<SigningScopes>((r) => (answer = r));
+      if (cmd === 'signing_keys') return keysFor(args);
+      throw new Error(`unstubbed ${cmd}`);
+    });
+    const signing = new SigningState();
+    await signing.load('/work/repo');
+    const { container } = render(CommitSigning, { props: { signing } });
+    await settle();
+    await pick(container, 'ssh');
+    await settle();
+    await fireEvent.click(button(container, 'Save'));
+    await pick(container, 'x509');
+    await settle();
+
+    answer(scopes({ effective: ssh, local: { format: 'ssh', program: null, key: null, signCommits: null, signTags: null } }));
+    await settle();
+    await settle();
+
+    expect(container.querySelector<HTMLSelectElement>('#fmt')?.value).toBe('ssh');
+    expect(offered(container)).toContain(SSH_KEYS[0]?.label);
+    expect(offered(container)).not.toContain('CN=Ada (x509)');
+  });
+});
