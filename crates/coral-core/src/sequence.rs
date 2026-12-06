@@ -245,7 +245,13 @@ impl crate::repo::RepoLocation {
         let out = runner
             .output(
                 crate::process::GitCommand::read("rev-list", self.display_path())
-                    .args(["rev-list", "--reverse", "--no-merges", "--format=%H %s"])
+                    .args([
+                        "rev-list",
+                        "--reverse",
+                        "--no-merges",
+                        "--format=%H %s",
+                        "--end-of-options",
+                    ])
                     .arg(format!("{onto}..HEAD")),
             )
             .await?;

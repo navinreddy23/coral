@@ -257,6 +257,53 @@ fn a_working_tree_with_a_newline_in_its_path_is_listed_where_it_is() {
     });
 }
 
+/// A revision the command line passed on reached format-patch as an option: `--output=<file>`
+/// emptied that file, or `<file>..HEAD` for a range, before git refused to write it.
+#[test]
+fn a_patch_revision_spelled_like_an_option_is_not_read_as_one() {
+    let repo = two_commits();
+    let out = tempfile::tempdir().unwrap();
+    let kept = out.path().join("kept.txt");
+    let ranged = out.path().join("kept.txt..HEAD");
+    std::fs::write(&kept, "precious\n").unwrap();
+    std::fs::write(&ranged, "precious\n").unwrap();
+    let option = format!("--output={}", kept.display());
+
+    let (one, range, count) = run(async {
+        let (runner, loc) = located(&repo).await;
+        (
+            loc.format_patch(&runner, &option, out.path()).await,
+            loc.format_patch_range(&runner, &option, "HEAD", out.path())
+                .await,
+            loc.count_range(&runner, &option, "HEAD").await,
+        )
+    });
+
+    assert!(
+        one.is_err() && range.is_err() && count.is_err(),
+        "{one:?} {range:?} {count:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "precious\n");
+    assert_eq!(std::fs::read_to_string(&ranged).unwrap(), "precious\n");
+}
+
+/// A revision reached `worktree add` as an option: `--no-checkout` made a working tree with
+/// nothing in it, said to be detached at the option.
+#[test]
+fn a_working_tree_revision_spelled_like_an_option_is_not_read_as_one() {
+    let repo = two_commits();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let at = under(&elsewhere, "scratch");
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        let added = loc.worktree_add(&runner, &at, "--no-checkout", None).await;
+
+        assert!(added.is_err(), "{added:?}");
+        assert_eq!(loc.worktrees(&runner).await.unwrap().len(), 1);
+    });
+}
+
 #[test]
 fn a_path_that_ends_in_a_space_keeps_it() {
     let list = parse_list(b"worktree /a \0HEAD abc\0branch refs/heads/main\0\0");

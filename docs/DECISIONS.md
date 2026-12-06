@@ -648,7 +648,10 @@ only here, and asking a remote named `--upload-pack=…` for a tag ran the comma
 revision handed to a rebase, cherry-pick, revert, merge, log, line history, comparison or code
 search: `coral rebase -- --skip` while a rebase was stopped dropped the commit and the
 resolution staged for it, `--output=<file>` wrote over the file, and the code search's
-`--open-files-in-pager=<command>` ran the command. Two branch names are past the reach of any
+`--open-files-in-pager=<command>` ran the command. So does a revision written to patches or
+listed for an interactive rebase, and a working tree's path and commit: `--output=<file>`
+emptied the file there too. A patch file named `-` is applied as `./-`, since `am` and
+`apply` read `-` as their input even after `--`. Two branch names are past the reach of any
 of this: `git checkout` reads `@` as HEAD and `-` as the branch checked out before, wherever
 they stand, so an undo or redo that would go back to a branch of either name is refused
 before anything moves. Two cannot take it where the name goes, and

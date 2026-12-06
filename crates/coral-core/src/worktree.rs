@@ -168,7 +168,7 @@ impl RepoLocation {
             Some(name) => cmd = cmd.args(["-b", name]),
             None => cmd = cmd.arg("--detach"),
         }
-        cmd = cmd.arg(path).arg(rev);
+        cmd = cmd.arg("--end-of-options").arg(path).arg(rev);
         runner.output(cmd).await?;
         Ok(path.to_path_buf())
     }

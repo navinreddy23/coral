@@ -37,7 +37,7 @@ impl RepoLocation {
         rev: &str,
         directory: &Path,
     ) -> Result<Vec<PathBuf>, CoralError> {
-        self.write_patches(runner, &["-1".to_owned(), rev.to_owned()], directory)
+        self.write_patches(runner, &["-1"], &[rev.to_owned()], directory)
             .await
     }
 
@@ -56,7 +56,7 @@ impl RepoLocation {
         to: &str,
         directory: &Path,
     ) -> Result<Vec<PathBuf>, CoralError> {
-        self.write_patches(runner, &[format!("{from}..{to}")], directory)
+        self.write_patches(runner, &[], &[format!("{from}..{to}")], directory)
             .await
     }
 
@@ -78,7 +78,7 @@ impl RepoLocation {
         let out = runner
             .output(
                 GitCommand::read("rev-list", self.display_path())
-                    .args(["rev-list", "--count"])
+                    .args(["rev-list", "--count", "--end-of-options"])
                     .arg(format!("{from}..{to}")),
             )
             .await?;
@@ -91,6 +91,7 @@ impl RepoLocation {
     async fn write_patches(
         &self,
         runner: &GitRunner,
+        options: &[&str],
         revs: &[String],
         directory: &Path,
     ) -> Result<Vec<PathBuf>, CoralError> {
@@ -99,6 +100,8 @@ impl RepoLocation {
                 GitCommand::write("format-patch", self.display_path())
                     .args(["format-patch", "--output-directory"])
                     .arg(directory)
+                    .args(options.iter().copied())
+                    .arg("--end-of-options")
                     .args(revs.iter().map(String::as_str)),
             )
             .await?;
@@ -148,10 +151,10 @@ impl RepoLocation {
             // asks, in the middle of a series, with no way for the window to answer.
             PatchLanding::Commit => GitCommand::write("am", self.display_path())
                 .args(["am", "--3way", "--empty=drop", "--"])
-                .args(files.iter().map(|f| f.as_os_str())),
+                .args(files.iter().map(|f| not_stdin(f).as_os_str())),
             PatchLanding::WorkingTree => GitCommand::write("apply", self.display_path())
                 .args(["apply", "--3way", "--"])
-                .args(files.iter().map(|f| f.as_os_str())),
+                .args(files.iter().map(|f| not_stdin(f).as_os_str())),
         };
         let before = self.landing_print(runner).await;
         let mut outcome = self.run_stoppable(runner, cmd).await?;
@@ -185,3 +188,13 @@ impl RepoLocation {
 
 /// What an apply that changed nothing reports, worded so the window can recognise it.
 pub const ALREADY_APPLIED: &str = "Already applied: nothing changed.";
+
+// git reads a patch named `-` as its standard input, after `--` as well; spelled as a path in
+// the folder it is the file.
+fn not_stdin(file: &Path) -> &Path {
+    if file.as_os_str() == "-" {
+        Path::new("./-")
+    } else {
+        file
+    }
+}
