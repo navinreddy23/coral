@@ -502,3 +502,26 @@ fn an_absolute_path_through_a_link_to_the_repository_is_inside_it() {
     assert_eq!(read(&repo, "docs/README.md"), "docs two\n");
     assert_eq!(read(&repo, "README.md"), "top edit\n");
 }
+
+/// `--file` alone selects no hunk: it staged every change in the repository.
+#[test]
+fn a_file_without_a_hunk_is_refused() {
+    let repo = one_name_in_two_folders();
+    repo.git(["add", "docs/README.md"]);
+
+    for verb in ["stage", "unstage", "discard"] {
+        let out = coral_in(repo.path(), &[verb, "--file", "README.md"]);
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.status.success(), "{verb}");
+        assert!(said.contains("--hunk"), "{verb}: {said}");
+    }
+    assert_eq!(
+        repo.git(["diff", "--cached", "--name-only"]),
+        "docs/README.md"
+    );
+    assert_eq!(read(&repo, "README.md"), "top edit\n");
+}

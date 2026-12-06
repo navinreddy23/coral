@@ -299,7 +299,8 @@ pub enum Command {
         #[arg(long, requires = "file")]
         hunk: Option<usize>,
         /// The file a --hunk or --lines selection applies to.
-        #[arg(long)]
+        // Alone it selected nothing, and the whole tree was staged in place of one hunk.
+        #[arg(long, requires = "hunk")]
         file: Option<String>,
         /// Stage only these line indices within --hunk.
         #[arg(long, requires = "hunk", value_delimiter = ',')]
@@ -315,7 +316,7 @@ pub enum Command {
         paths: Vec<String>,
         #[arg(long, requires = "file")]
         hunk: Option<usize>,
-        #[arg(long)]
+        #[arg(long, requires = "hunk")]
         file: Option<String>,
         #[arg(long, requires = "hunk", value_delimiter = ',')]
         lines: Option<Vec<usize>>,
@@ -339,7 +340,7 @@ pub enum Command {
         #[arg(long, requires = "file")]
         hunk: Option<usize>,
         /// The file a --hunk or --lines selection applies to.
-        #[arg(long)]
+        #[arg(long, requires = "hunk")]
         file: Option<String>,
         /// Throw away only these line indices within --hunk.
         #[arg(long, requires = "hunk", value_delimiter = ',')]
