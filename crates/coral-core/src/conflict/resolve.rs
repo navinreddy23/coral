@@ -270,6 +270,8 @@ impl RepoLocation {
         path: &str,
         resolution: &Resolution,
     ) -> Result<(), CoralError> {
+        self.refuse_unless_conflicted(runner, path, resolution)
+            .await?;
         match resolution {
             Resolution::Delete => {
                 runner
@@ -304,6 +306,28 @@ impl RepoLocation {
             .await?;
         self.checkout_form(runner, path).await;
         Ok(())
+    }
+
+    // Deleted, a mistyped path took a file nobody asked about with its edits, and written over
+    // or staged, so did what it held. Kept may name a folder, as `git add` does.
+    async fn refuse_unless_conflicted(
+        &self,
+        runner: &GitRunner,
+        path: &str,
+        resolution: &Resolution,
+    ) -> Result<(), CoralError> {
+        let held = self.unmerged(runner, &[path.to_owned()]).await?;
+        let conflicted = match resolution {
+            Resolution::Kept => !held.is_empty(),
+            _ => held.contains_key(path),
+        };
+        if conflicted {
+            return Ok(());
+        }
+        Err(CoralError::Refused {
+            label: "resolve",
+            detail: format!("{path} is not conflicted"),
+        })
     }
 
     /// Settles a conflicted path on one whole side.

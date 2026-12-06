@@ -206,6 +206,48 @@ async fn taking_an_absent_side_is_refused() {
     assert!(err.to_string().contains("delete it instead"));
 }
 
+/// A path with no conflict is refused whatever the resolution: deleted, a mistyped name took a
+/// file nobody asked about with its edits, and written over or staged, so did what it held.
+#[tokio::test]
+async fn a_path_with_no_conflict_is_refused_and_left_as_it_is() {
+    let repo = conflicted();
+    std::fs::write(repo.path().join("notes.txt"), "kept\n").unwrap();
+    repo.git(["add", "notes.txt"]);
+    std::fs::write(repo.path().join("notes.txt"), "unsaved edit\n").unwrap();
+    let (runner, loc) = open(&repo).await;
+
+    for resolution in [
+        Resolution::Delete,
+        Resolution::Content("written over\n".into()),
+        Resolution::Kept,
+        Resolution::TakeOurs,
+    ] {
+        let err = loc
+            .resolve(&runner, "notes.txt", &resolution)
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.code(), "refused", "{resolution:?}");
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("notes.txt")).unwrap(),
+            "unsaved edit\n",
+            "{resolution:?}"
+        );
+        assert_eq!(
+            repo.git(["diff", "--cached", "--name-status", "--", "notes.txt"]),
+            "A\tnotes.txt",
+            "{resolution:?}"
+        );
+    }
+    // A folder holding conflicts is not one: deleted, it took every file in it.
+    let err = loc
+        .resolve(&runner, ".", &Resolution::Delete)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "refused");
+    assert!(repo.path().join("notes.txt").exists());
+}
+
 #[tokio::test]
 async fn resolving_every_file_lets_the_operation_continue() {
     let repo = conflicted();
