@@ -13,7 +13,7 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
 
 import CommitSigning from '../../src/app/CommitSigning.svelte';
-import { SigningState } from '../../src/state/signing.svelte';
+import { repoForm, SigningState } from '../../src/state/signing.svelte';
 import type { SigningKey, SigningScopes } from '../../src/ipc/types';
 import { open } from '@tauri-apps/plugin-dialog';
 
@@ -996,9 +996,9 @@ describe('the program of the format the form is switched to', () => {
     expect(invoke).toHaveBeenLastCalledWith('signing_keys', { format: 'ssh', program: '/opt/ssh-keygen' });
   });
 
-  it('sends a program typed in place of the repository’s own, where another is the one git runs', async () => {
-    // An include after the repository's file names /opt/included/gpg, which git runs; the form
-    // shows the repository's own, and typing the included one in is asking for it here.
+  it('shows the program git runs where an include names it, and sends one typed over it', async () => {
+    // An include after the repository's file names /opt/included/gpg, which git runs: shown the
+    // repository's own, its keys were listed and generated with another program than git's.
     const local = { format: null, program: '/work/repo/gpg', key: null, signCommits: null, signTags: null };
     const read: SigningScopes = {
       ...scopes({ local }),
@@ -1019,18 +1019,19 @@ describe('the program of the format the form is switched to', () => {
     const { container } = render(CommitSigning, { props: { signing } });
     await settle();
     const program = container.querySelector<HTMLInputElement>('#prog') as HTMLInputElement;
-    program.value = '/opt/included/gpg';
+    expect(program.value).toBe('/opt/included/gpg');
+    program.value = '/opt/other/gpg';
     await fireEvent.input(program);
 
     await fireEvent.click(button(container, 'Save'));
     await settle();
 
-    expect(sent).toEqual([{ ...local, program: '/opt/included/gpg' }]);
+    expect(sent).toEqual([{ ...local, program: '/opt/other/gpg' }]);
   });
 
   describe('where the repository’s own program is not the one git runs', () => {
     // .git/config names gpg-own, and config.worktree, read after it, gpg-wt: the form shows the
-    // repository's own, and the program shown for OpenPGP is the one git runs.
+    // one git runs, and a program left alone is still sent as the repository's own.
     const local = { format: null, program: 'gpg-own', key: null, signCommits: null, signTags: null };
     const read: SigningScopes = {
       ...scopes({
@@ -1072,13 +1073,13 @@ describe('the program of the format the form is switched to', () => {
       expect(sent).toEqual([{ overrides: { ...local, format: 'ssh' }, read: local }]);
     });
 
-    it('shows the repository’s own again when switched back, and changes nothing', async () => {
+    it('shows the one git runs again when switched back, and changes nothing', async () => {
       const sent = await saved(async (container) => {
         await pick(container, 'ssh');
         await settle();
         await pick(container, 'openpgp');
         await settle();
-        expect(container.querySelector<HTMLInputElement>('#prog')?.value).toBe('gpg-own');
+        expect(container.querySelector<HTMLInputElement>('#prog')?.value).toBe('gpg-wt');
       });
 
       expect(sent).toEqual([{ overrides: local, read: local }]);
@@ -1391,5 +1392,54 @@ describe('a repository whose format is set after its own file', () => {
     await settle();
 
     expect(signing.error).toContain('config.worktree');
+  });
+});
+
+describe('a repository whose working tree sets the program it signs with', () => {
+  // config.worktree sets OpenPGP and /wt/gpg over the repository's file, which names /repo/gpg:
+  // the form showed /repo/gpg while its keys were listed with /wt/gpg, Look for keys again
+  // listed /repo/gpg's, and Generate made a key with /repo/gpg that git handed to /wt/gpg.
+  const read: SigningScopes = {
+    effective: { format: 'openpgp', program: '/wt/gpg', key: 'WTKEY', signCommits: false, signTags: false },
+    global: { format: 'openpgp', program: '', key: '', signCommits: false, signTags: false },
+    local: { format: 'x509', program: '/repo/gpg', key: 'REPOKEY', signCommits: null, signTags: null },
+    effectivePrograms: { openpgp: '/wt/gpg', x509: '', ssh: '' },
+    globalPrograms: { openpgp: '', x509: '', ssh: '' },
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 30));
+
+  it('shows, lists and generates with the program and key git signs with', async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'signing_read' || cmd === 'signing_set_repo') return read;
+      if (cmd === 'signing_keys') return [];
+      if (cmd === 'signing_generate') return { id: 'NEWKEY', label: 'New', expires: null, expired: false };
+      throw new Error(`unstubbed ${cmd}`);
+    });
+    const signing = new SigningState();
+    await signing.load('/work/repo');
+    const { container } = render(CommitSigning, { props: { signing } });
+    await settle();
+    const programs = (name: string) =>
+      invoke.mock.calls
+        .filter(([c]) => c === name)
+        .map(([, a]) => (a as { program?: string }).program);
+
+    expect(container.querySelector<HTMLInputElement>('#prog')?.value).toBe('/wt/gpg');
+    expect(repoForm(read)).toEqual({
+      format: 'openpgp',
+      program: '/wt/gpg',
+      key: 'WTKEY',
+      signCommits: false,
+      signTags: false,
+    });
+    await fireEvent.click(
+      container.querySelector('button[title="Look for keys again"]') as HTMLButtonElement,
+    );
+    await settle();
+    await signing.generate(container.querySelector<HTMLInputElement>('#prog')?.value ?? '', '');
+
+    expect(programs('signing_keys').length).toBeGreaterThan(1);
+    expect([...new Set(programs('signing_keys'))]).toEqual(['/wt/gpg']);
+    expect(programs('signing_generate')).toEqual(['/wt/gpg']);
   });
 });

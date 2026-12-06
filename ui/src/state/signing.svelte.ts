@@ -37,20 +37,20 @@ export function repoOverrides(
 }
 
 /**
- * What a repository's form is filled with: what the repository sets itself, and what applies
- * there for the rest. The format is the one git signs with, and the program that format's:
- * where the working tree's own `config.worktree` sets another format than the repository's
- * file, the form showed the file's, with the program and keys of the one in force, and a key
- * generated or picked there was saved for a format git did not use.
+ * What a repository's form is filled with: what git uses there, the repository's own values
+ * where nothing is read over them. Filled with the file's own, a format or program its working
+ * tree's `config.worktree` sets otherwise was shown while keys were listed, generated and
+ * signed with the one in force, and a key picked there was saved for one git did not use. A
+ * field left alone is still sent as the repository's own.
  */
 export function repoForm(scopes: SigningScopes): SigningConfig {
-  const { local, effective } = scopes;
+  const { effective } = scopes;
   return {
     format: effective.format,
-    program: local.program ?? scopes.effectivePrograms[effective.format],
-    key: local.key ?? effective.key,
-    signCommits: local.signCommits ?? effective.signCommits,
-    signTags: local.signTags ?? effective.signTags,
+    program: scopes.effectivePrograms[effective.format],
+    key: effective.key,
+    signCommits: effective.signCommits,
+    signTags: effective.signTags,
   };
 }
 

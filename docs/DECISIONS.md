@@ -438,13 +438,12 @@ Sent back as read and compared with what was there, a command written since unse
 save of the helper, and a key pinned since went back to the one read. The signing pane saves
 the same way: the app level alone reads `commit.gpgsign` from an `includeIf` as unset, and the
 `false` sent back for it, written after the include, turned signing off for every repository
-the include was for. A repository's signing form shows what applies there, its own values and
-otherwise the effective ones, the format the one git signs with and the program that format's,
-and sends its own value for each field left alone, with the format it shows. Where the working
-tree's own `config.worktree` sets another format than the repository's file, the form showed
-the file's, with the program and keys of the one in force: a key generated or picked there was
-saved as no change of format, git handed it to the other program, and every signed commit
-failed. A save, or a key generated, for another format than that file sets is refused, naming
+the include was for. A repository's signing form shows what git uses there, its own values
+where nothing reads over them, and sends its own value for each field left alone, with the
+format it shows. Where the working tree's own `config.worktree` sets another format or program
+than the repository's file, the form showed the file's, with the keys of the one in force: a
+key generated or picked there was saved as no change, git handed it to the other program, and
+every signed commit failed. A save, or a key generated, for another format than that file sets is refused, naming
 it. A switch of format compares the program with the one the form was
 filled with for its format: compared with the one in force, a program of the repository's own
 that `config.worktree` overrides was taken for one typed, and saved as the next format's. Filled from
