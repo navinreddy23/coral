@@ -707,6 +707,39 @@ fn a_local_repository_named_like_a_host_and_a_path_is_cloned_from_there() {
     );
 }
 
+/// A clone of `x/.git` is named `x`, and one of a bundle file after it without `.bundle`, as git
+/// names them: the first was named nothing, and cloned into the folder it was typed in.
+#[test]
+fn a_clone_is_named_as_git_names_it() {
+    let place = tempfile::tempdir().unwrap();
+    let work = place.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let source = TestRepo::new().write("who", "source\n").commit("source");
+    source.git([
+        "clone",
+        "--quiet",
+        ".",
+        place.path().join("src").to_str().unwrap(),
+    ]);
+    source.git([
+        "bundle",
+        "create",
+        "--quiet",
+        work.join("b.bundle").to_str().unwrap(),
+        "--all",
+    ]);
+
+    for (typed, named) in [("../src/.git", "src"), ("b.bundle", "b")] {
+        succeeded(&coral_in(&work, &["clone", typed]));
+
+        assert_eq!(
+            std::fs::read_to_string(work.join(named).join("who")).unwrap(),
+            "source\n",
+            "{typed}"
+        );
+    }
+}
+
 /// git names the clone of `.` after it, which is there already, and refuses: named after the
 /// folder it is, the repository was cloned inside itself.
 #[test]

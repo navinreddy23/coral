@@ -1298,7 +1298,10 @@ a `..` last, which climbs back out of a name: `foo/x/..` is `foo/`. `--file` tak
 alone it staged the whole tree. A clone's local source is read from the folder it was typed in
 rather than the one cloned into, and so is a repository there whose name reads as `host:path`,
 which git takes first: `x:y` went to an ssh host `x`. The clone is named after the source as
-typed, so `.` is refused as git refuses it rather than cloned inside itself. A submodule URL
+typed, so `.` is refused as git refuses it rather than cloned inside itself, and by git's own
+rule (dir.c, `git_url_basename`): `x/.git` is `x`, where it was named nothing and cloned into
+the folder it was typed in, and a bundle file loses `.bundle` rather than `.git`. The window's
+form shows the same name before it clones. A submodule URL
 relative to the remote, `../lib`, is refused outside the top, as git refuses it, and a
 submodule named with a trailing `/`, as a shell completes it, is that submodule. A conflict is
 resolved only on a path with one: by delete, a mistyped name took a file nobody asked about

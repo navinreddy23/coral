@@ -4,7 +4,9 @@
 //! exercises the same command and the same destination rule without depending on a host being
 //! up.
 
-use coral_core::create::{Cloned, NewRepo, clone, init, name_from_url};
+use std::path::Path;
+
+use coral_core::create::{Cloned, NewRepo, clone, init, is_bundle_file, name_from_url};
 use coral_core::process::GitRunner;
 use coral_core::repo::RepoLocation;
 use coral_core::testutil::TestRepo;
@@ -144,7 +146,10 @@ async fn clones_into_the_directory_git_would_have_chosen() {
         sparse: false,
     };
     // The caller is told where it will land before it lands, so it can say so.
-    assert_eq!(what.destination(), dir.path().join(name_from_url(&url)));
+    assert_eq!(
+        what.destination(),
+        dir.path().join(name_from_url(&url, false))
+    );
 
     let made = clone(&runner, &what, |_| {}).await.unwrap().at;
     assert_eq!(made, what.destination());
@@ -536,4 +541,47 @@ async fn a_blobless_clone_keeps_the_whole_history() {
     // The promise that makes it partial rather than merely smaller.
     let config = std::fs::read_to_string(made.join(".git/config")).unwrap();
     assert!(config.contains("partialclonefilter"), "{config}");
+}
+
+/// A bundle is a file git finds at the name or with `.bundle`; a repository, or a file naming
+/// one as a worktree's `.git` does, is not.
+#[test]
+fn a_bundle_file_is_told_from_a_repository() {
+    let source = TestRepo::new().write("a.txt", "a\n").commit("first");
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = dir.path().join("b.bundle");
+    source.git([
+        "bundle",
+        "create",
+        "--quiet",
+        bundle.to_str().unwrap(),
+        "--all",
+    ]);
+    let linked = dir.path().join("linked");
+    source.git([
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        "w",
+        linked.to_str().unwrap(),
+    ]);
+
+    assert!(is_bundle_file(&bundle));
+    assert!(is_bundle_file(&dir.path().join("b")));
+    assert!(!is_bundle_file(source.path()));
+    assert!(!is_bundle_file(&linked.join(".git")));
+    assert!(!is_bundle_file(Path::new(
+        "https://example.invalid/x.bundle"
+    )));
+    let what = Cloned {
+        url: bundle.to_str().unwrap().to_owned(),
+        parent: dir.path().join("into"),
+        name: None,
+        ssh_key: None,
+        depth: None,
+        blobless: false,
+        sparse: false,
+    };
+    assert_eq!(what.destination(), dir.path().join("into/b"));
 }

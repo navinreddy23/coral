@@ -66,6 +66,13 @@ pub(crate) fn clone_source(repo: &Path, url: &str) -> String {
         .unwrap_or_else(|_| url.to_owned())
 }
 
+// The folder git names a clone after: a bundle file's, read from the folder it was typed in,
+// loses `.bundle`.
+pub(crate) fn clone_name(repo: &Path, url: &str) -> String {
+    let bundle = coral_core::create::is_bundle_file(&folder(repo).join(url));
+    coral_core::create::name_from_url(url, bundle)
+}
+
 // Where git finds a clone's source before reading it as a URL (clone.c, `get_repo_path_1`): a
 // repository or a file naming one at the path, with `/.git`, `.git/.git` or `.git`, or a bundle.
 fn names_a_repository(at: &Path) -> bool {

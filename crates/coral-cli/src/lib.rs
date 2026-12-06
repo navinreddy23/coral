@@ -819,7 +819,7 @@ async fn dispatch(command: Command, repo: &std::path::Path) -> output::Rendered 
                 // was cloned inside itself where git refuses.
                 name: name
                     .filter(|n| !n.trim().is_empty())
-                    .or_else(|| Some(coral_core::create::name_from_url(&url))),
+                    .or_else(|| Some(typed_path::clone_name(repo, &url))),
                 ssh_key: ssh_key
                     .filter(|k| !k.trim().is_empty())
                     .map(|k| typed_path::key_file(repo, &k)),
