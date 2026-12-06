@@ -140,44 +140,23 @@ pub async fn take(
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
     let paths = crate::typed_path::from_top(&loc, path, paths)?;
-    for (source, files) in by_source(&loc, &runner, rev, stash, &paths).await? {
-        loc.restore_from(&runner, &source, &files).await?;
+    let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+    // Every path in one restore, for git to check them all before it writes one: one at a time,
+    // a path was written over the edit kept in it before the next was refused.
+    match (stash, rev) {
+        (Some(index), _) => loc.restore_from_stash(&runner, index, &refs).await?,
+        (None, Some(rev)) => loc.restore_from(&runner, rev, &refs).await?,
+        (None, None) => {
+            return Err(CoralError::Refused {
+                label: "take files",
+                detail: "name a commit or a stash to take them from".to_owned(),
+            });
+        }
     }
     Ok(Staged {
         paths,
         direction: "taken",
     })
-}
-
-// Each source with every path taken from it, for git to check them all before it writes one:
-// one at a time, a path was written over the edit kept in it before the next was refused. A
-// stash's own part first, which a path in neither part is taken from and refused in.
-async fn by_source<'p>(
-    loc: &RepoLocation,
-    runner: &GitRunner,
-    rev: Option<&str>,
-    stash: Option<usize>,
-    paths: &'p [String],
-) -> Result<Vec<(String, Vec<&'p str>)>, CoralError> {
-    let mut sources: Vec<(String, Vec<&str>)> = Vec::new();
-    for file in paths {
-        let source = match (stash, rev) {
-            (Some(index), _) => loc.stash_source(runner, index, file).await?,
-            (None, Some(rev)) => rev.to_owned(),
-            (None, None) => {
-                return Err(CoralError::Refused {
-                    label: "take files",
-                    detail: "name a commit or a stash to take them from".to_owned(),
-                });
-            }
-        };
-        match sources.iter_mut().find(|(known, _)| *known == source) {
-            Some((_, files)) => files.push(file),
-            None => sources.push((source, vec![file])),
-        }
-    }
-    sources.sort_by_key(|(source, _)| source.ends_with("^3"));
-    Ok(sources)
 }
 
 /// Throws away worktree changes.

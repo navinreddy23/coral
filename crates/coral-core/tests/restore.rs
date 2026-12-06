@@ -4,6 +4,7 @@
 //! operation in the client that destroys work — passing for the wrong reason here means a user
 //! loses something.
 
+use coral_core::CoralError;
 use coral_core::process::GitRunner;
 use coral_core::repo::RepoLocation;
 use coral_core::testutil::TestRepo;
@@ -175,19 +176,10 @@ async fn a_stashed_file_comes_from_the_entry_or_from_its_untracked_part() {
     repo.git(["stash", "push", "--quiet", "--include-untracked"]);
     let (runner, loc) = open(&repo).await;
 
-    assert_eq!(
-        loc.stash_source(&runner, 0, "a.txt").await.unwrap(),
-        "stash@{0}"
-    );
-    assert_eq!(
-        loc.stash_source(&runner, 0, "new.txt").await.unwrap(),
-        "stash@{0}^3"
-    );
+    loc.restore_from_stash(&runner, 0, &["a.txt", "new.txt"])
+        .await
+        .unwrap();
 
-    for path in ["a.txt", "new.txt"] {
-        let source = loc.stash_source(&runner, 0, path).await.unwrap();
-        loc.restore_from(&runner, &source, &[path]).await.unwrap();
-    }
     assert_eq!(
         std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
         "stashed edit\n"
@@ -199,6 +191,36 @@ async fn a_stashed_file_comes_from_the_entry_or_from_its_untracked_part() {
     assert!(
         !repo.git(["stash", "list"]).trim().is_empty(),
         "the stash itself is kept"
+    );
+}
+
+/// A file the stash deleted is taken as the stash has it, gone, as one a commit deleted is; a
+/// file it never had, committed since, is refused and kept with its edits.
+#[tokio::test]
+async fn a_file_the_stash_deleted_is_taken_as_gone_and_one_it_never_had_is_refused() {
+    let repo = TestRepo::new()
+        .write("gone.txt", "base\n")
+        .write("kept.txt", "base\n")
+        .commit("base");
+    std::fs::remove_file(repo.path().join("gone.txt")).unwrap();
+    repo.git(["stash", "push", "--quiet"]);
+    let repo = repo.write("later.txt", "committed\n").commit("later");
+    let repo = repo.write("later.txt", "edit\n");
+    let (runner, loc) = open(&repo).await;
+
+    loc.restore_from_stash(&runner, 0, &["gone.txt"])
+        .await
+        .unwrap();
+    let never = loc.restore_from_stash(&runner, 0, &["later.txt"]).await;
+
+    assert!(!repo.path().join("gone.txt").exists());
+    assert!(
+        matches!(never, Err(CoralError::Refused { .. })),
+        "{never:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("later.txt")).unwrap(),
+        "edit\n"
     );
 }
 

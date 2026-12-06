@@ -450,14 +450,11 @@ pub async fn take_paths(
         coral_core::repo::RepoLocation::discover(&runner, std::path::Path::new(&path)).await?;
     let logged = crate::activity::started(&path, &format!("take {} file(s)", files.len()));
     let done = async {
-        for file in &files {
-            let source = match &from {
-                TakeFrom::Commit { rev } => rev.clone(),
-                TakeFrom::Stash { index } => loc.stash_source(&runner, *index, file).await?,
-            };
-            loc.restore_from(&runner, &source, &[file.as_str()]).await?;
+        let paths: Vec<&str> = files.iter().map(String::as_str).collect();
+        match &from {
+            TakeFrom::Commit { rev } => loc.restore_from(&runner, rev, &paths).await,
+            TakeFrom::Stash { index } => loc.restore_from_stash(&runner, *index, &paths).await,
         }
-        Ok::<(), coral_core::CoralError>(())
     }
     .await;
     match done {

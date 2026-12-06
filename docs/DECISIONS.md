@@ -1043,6 +1043,13 @@ therefore leave `refs/stash` out, as they leave out symbolic refs, and a step re
 older journal is read without it. A stash on its own records nothing: it is taken back by
 popping it, and Undo after one names the step before it.
 
+A file is taken from a stash as the stash has it, the way one is from a commit: from the entry
+what was tracked, from the untracked part `git stash -u` keeps in a commit of its own what was
+new, and a folder from both. The untracked part is laid over what is there, since it holds only
+what was new: restored as a whole folder, every tracked file beside those went. A file the stash
+deleted is removed, as one a commit deleted is; one it never had is refused before anything is
+written, where restored from the entry, a file committed since went with its edits.
+
 A conflict left deleted is removed by `git rm` without `-f`. git checks no conflicted path for
 edits except a submodule checked out with work of its own in it (rm.c, `check_local_mod`), and
 that one it refuses, where `-f` took the folder and the work in it.

@@ -1156,37 +1156,79 @@ impl RepoLocation {
         runner.output(cmd).await.map(|_| ())
     }
 
-    /// Where a stash keeps `path`: the entry itself for a tracked file, its third parent for
-    /// one that was untracked when it was stashed.
+    /// Writes `paths` into the working tree as stash `index` has them, leaving the index alone:
+    /// from the entry what was tracked when it was stashed, from its untracked part what was
+    /// new, and a folder from both. A file the stash deleted is removed, as one a commit
+    /// deleted is.
     ///
     /// `git stash -u` records untracked files in a commit of their own, so a file that was new
-    /// is nowhere in the entry's tree and restoring it from there would delete it instead.
+    /// is nowhere in the entry's tree, and restored from there it would be deleted instead; so
+    /// would a path the stash never had, a file committed since with its edits.
     ///
     /// # Errors
-    /// Propagates git failures.
-    pub async fn stash_source(
+    /// [`CoralError::Refused`] for a path the stash never had, before anything is written;
+    /// otherwise propagates git failures.
+    pub async fn restore_from_stash(
         &self,
         runner: &GitRunner,
         index: usize,
-        path: &str,
-    ) -> Result<String, CoralError> {
+        paths: &[&str],
+    ) -> Result<(), CoralError> {
         let entry = format!("stash@{{{index}}}");
-        let has = |rev: String| {
-            GitCommand::read("cat-file", self.display_path())
-                .args(["cat-file", "-e"])
-                .arg(format!("{rev}:{path}"))
-        };
-        let tracked = runner
-            .output_allowing(has(entry.clone()), &[1, 128])
-            .await?;
-        if tracked.code == 0 {
-            return Ok(entry);
-        }
         let untracked = format!("{entry}^3");
-        let found = runner
-            .output_allowing(has(untracked.clone()), &[1, 128])
-            .await?;
-        Ok(if found.code == 0 { untracked } else { entry })
+        let mut tracked_part = Vec::new();
+        let mut untracked_part = Vec::new();
+        for &path in paths {
+            let in_entry = self.has_path(runner, &entry, path).await?;
+            let in_untracked = self.has_path(runner, &untracked, path).await?;
+            let deleted = !(in_entry || in_untracked)
+                && self.has_path(runner, &format!("{entry}^1"), path).await?;
+            if !(in_entry || in_untracked || deleted) {
+                return Err(CoralError::Refused {
+                    label: "take files",
+                    detail: format!("{entry} never had {path}"),
+                });
+            }
+            if in_entry || deleted {
+                tracked_part.push(path);
+            }
+            if in_untracked {
+                untracked_part.push(path);
+            }
+        }
+        self.restore_from(runner, &entry, &tracked_part).await?;
+        self.overlay_from(runner, &untracked, &untracked_part).await
+    }
+
+    async fn has_path(
+        &self,
+        runner: &GitRunner,
+        rev: &str,
+        path: &str,
+    ) -> Result<bool, CoralError> {
+        let has = GitCommand::read("cat-file", self.display_path())
+            .args(["cat-file", "-e"])
+            .arg(format!("{rev}:{path}"));
+        Ok(runner.output_allowing(has, &[1, 128]).await?.code == 0)
+    }
+
+    // Overlaid: a stash's untracked part holds only what was new, and restored as a whole folder
+    // without, every tracked file beside those went.
+    async fn overlay_from(
+        &self,
+        runner: &GitRunner,
+        rev: &str,
+        paths: &[&str],
+    ) -> Result<(), CoralError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let cmd = GitCommand::write("restore", self.display_path())
+            .arg("restore")
+            .arg(format!("--source={rev}"))
+            .args(["--worktree", "--overlay"])
+            .literal_paths(paths);
+        runner.output(cmd).await.map(|_| ())
     }
 
     /// Removes tracked `paths` from the working tree, staging the deletion.
