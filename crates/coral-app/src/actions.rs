@@ -370,6 +370,12 @@ fn bare_ref(name: &str) -> &str {
 /// of an object id and cuts `origin/dummy-branch` down to `origin/d`. What follows the id is
 /// kept, because `<oid>~1` is a place people recognise and `~1` alone is not.
 fn named(rev: &str) -> std::borrow::Cow<'_, str> {
+    // The window sends a ref by its full name, which git cannot read as another; the journal
+    // says it as the window shows it.
+    let rev = ["refs/heads/", "refs/remotes/", "refs/tags/"]
+        .iter()
+        .find_map(|prefix| rev.strip_prefix(prefix))
+        .unwrap_or(rev);
     let id = rev
         .split(|c: char| !c.is_ascii_hexdigit())
         .next()
@@ -1374,6 +1380,9 @@ mod tests {
         // the journal read "rebase onto d38081e90dcfd1183977998a03aed3fe8e324949~1".
         assert_eq!(named(&format!("{}~1", "b".repeat(40))), "bbbbbbbb~1");
         assert_eq!(named(&format!("{}^2", "c".repeat(40))), "cccccccc^2");
+        assert_eq!(named("refs/heads/v1"), "v1");
+        assert_eq!(named("refs/remotes/origin/foo"), "origin/foo");
+        assert_eq!(named("refs/tags/v1"), "v1");
     }
 
     /// The journal is read to find out what happened, and "push" and "force push" are not the

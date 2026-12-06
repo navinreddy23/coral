@@ -73,7 +73,9 @@ export function checkoutItems(
         label: `Checkout ${ref.short}`,
         hint: 'detaches HEAD',
         worktree: true,
-        run: () => on.checkout(ref.short),
+        // By its full name, which detaches at the tag: by its short one, a branch of the same
+        // name was checked out instead.
+        run: () => on.checkout(ref.name),
       });
     }
   }
@@ -101,6 +103,7 @@ export function combineItems(
   // Merging what the branch already holds does nothing, and a plain rebase onto it flattens
   // every merge made since into replayed commits.
   const held = where === 'behind';
+  const target = fullName(ref, rev);
   return [
     fastForwardItem(ref, rev, head, where, on),
     {
@@ -109,7 +112,7 @@ export function combineItems(
       hint: held ? 'already in it' : undefined,
       disabled: on.busy || held,
       worktree: true,
-      run: () => on.merge(rev, false),
+      run: () => on.merge(target, false),
     },
     {
       kind: 'item',
@@ -117,16 +120,24 @@ export function combineItems(
       hint: held ? 'already in it' : undefined,
       disabled: on.busy || held,
       worktree: true,
-      run: () => on.rebase(rev),
+      run: () => on.rebase(target),
     },
     {
       kind: 'item',
       label: `Rebase ${head} onto ${rev}, interactively`,
       disabled: on.busy,
       worktree: true,
-      run: () => on.rebaseInteractively(rev),
+      run: () => on.rebaseInteractively(target),
     },
   ];
+}
+
+/**
+ * The ref by its full name, which git cannot read as another: `v1` named a tag where a branch
+ * `v1` was meant, and `origin/foo` a local branch of that name where the remote's was.
+ */
+function fullName(ref: PlacedRef | null, rev: string): string {
+  return ref?.name ?? rev;
 }
 
 /**
@@ -155,7 +166,7 @@ function fastForwardItem(
       hint: 'never a merge commit',
       disabled: on.busy,
       worktree: true,
-      run: () => on.merge(rev, true),
+      run: () => on.merge(fullName(ref, rev), true),
     };
   }
   if (where === 'behind' && ref?.kind.kind === 'local_branch') {

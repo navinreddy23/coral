@@ -6,7 +6,12 @@ import type { Ancestry } from '../src/ipc/types';
 
 function ref(short: string, kind: PlacedRef['kind']): PlacedRef {
   return {
-    name: kind.kind === 'remote_branch' ? `refs/remotes/${short}` : `refs/heads/${short}`,
+    name:
+      kind.kind === 'remote_branch'
+        ? `refs/remotes/${short}`
+        : kind.kind === 'tag'
+          ? `refs/tags/${short}`
+          : `refs/heads/${short}`,
     short,
     kind,
     target: 'a'.repeat(40),
@@ -83,7 +88,8 @@ describe('checking out what is on a row', () => {
     press(items, 'Checkout topic');
     press(items, 'Checkout v1');
     expect(on.goTo).toHaveBeenCalledTimes(1);
-    expect(on.checkout.mock.calls).toEqual([['v1']]);
+    // By its full name, which detaches at the tag where a branch `v1` would be checked out.
+    expect(on.checkout.mock.calls).toEqual([['refs/tags/v1']]);
   });
 });
 
@@ -106,7 +112,7 @@ describe('bringing a revision into the branch', () => {
     const items = combineItems(local('topic'), 'topic', 'master', 'ahead', on);
     press(items, 'Fast-forward master to topic');
     expect(on.merge.mock.calls, 'a merge git will only take as a fast-forward').toEqual([
-      ['topic', true],
+      ['refs/heads/topic', true],
     ]);
   });
 
@@ -164,7 +170,7 @@ describe('bringing a revision into the branch', () => {
     const on = spies();
     const items = combineItems(tag('v1.0.0'), 'v1.0.0', 'master', 'behind', on);
     press(items, 'Rebase master onto v1.0.0, interactively');
-    expect(on.rebaseInteractively.mock.calls).toEqual([['v1.0.0']]);
+    expect(on.rebaseInteractively.mock.calls).toEqual([['refs/tags/v1.0.0']]);
   });
 });
 

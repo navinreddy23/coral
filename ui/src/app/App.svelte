@@ -2902,7 +2902,8 @@
     // other way, or running it regardless, resets whatever HEAD was left on when the checkout
     // failed — which is the one outcome nobody asked for.
     if (!(await act({ kind: 'checkout', rev: name }, at)) || choice !== 'reset') return;
-    await act({ kind: 'reset', rev: ref.short, mode: 'hard' }, at);
+    // The remote's by its full name: a local branch named `origin/foo` was reset to instead.
+    await act({ kind: 'reset', rev: ref.name, mode: 'hard' }, at);
   }
 
   /** How the local branch and its remote differ, in the words the reset dialog needs. */
@@ -5121,15 +5122,17 @@
     for (const r of refs.groups.local) {
       if (r.short === headName) continue;
       out.push({ id: `co:${r.name}`, label: `Checkout ${r.short}`, group: 'Branch', run: () => void act({ kind: 'checkout', rev: r.short }) });
-      out.push({ id: `merge:${r.name}`, label: `Merge ${r.short} into ${headName ?? 'HEAD'}`, group: 'Branch', run: () => void act({ kind: 'merge', rev: r.short, mode: 'auto' }) });
-      out.push({ id: `rebase:${r.name}`, label: `Rebase onto ${r.short}`, group: 'Branch', run: () => void act({ kind: 'rebase', onto: r.short }) });
-      out.push({ id: `irebase:${r.name}`, label: `Rebase onto ${r.short}, interactively`, group: 'Branch', run: () => info && void rebase.load(info.path, r.short) });
+      // A branch is checked out by its short name, which switches to it; merged and rebased
+      // onto by its full one, which git cannot read as a tag of the same name.
+      out.push({ id: `merge:${r.name}`, label: `Merge ${r.short} into ${headName ?? 'HEAD'}`, group: 'Branch', run: () => void act({ kind: 'merge', rev: r.name, mode: 'auto' }) });
+      out.push({ id: `rebase:${r.name}`, label: `Rebase onto ${r.short}`, group: 'Branch', run: () => void act({ kind: 'rebase', onto: r.name }) });
+      out.push({ id: `irebase:${r.name}`, label: `Rebase onto ${r.short}, interactively`, group: 'Branch', run: () => info && void rebase.load(info.path, r.name) });
     }
     // Every tag, not the first few hundred. The palette scores the whole list and shows the
     // best sixty, so a capped list is not a shorter list — it is a tag that cannot be found at
     // all, and the kernel carries five thousand of them.
     for (const r of refs.groups.tags) {
-      out.push({ id: `co:${r.name}`, label: `Checkout tag ${r.short}`, group: 'Tag', run: () => void act({ kind: 'checkout', rev: r.short }) });
+      out.push({ id: `co:${r.name}`, label: `Checkout tag ${r.short}`, group: 'Tag', run: () => void act({ kind: 'checkout', rev: r.name }) });
     }
     if (hosting.available) {
       out.push({ id: 'issue-branch', label: 'Create a branch from an issue…', group: 'Branch', run: () => void branchFromIssue() });

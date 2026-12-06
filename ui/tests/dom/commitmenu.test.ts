@@ -1294,7 +1294,37 @@ describe('the branch and tag menu', () => {
 
     await refMenu(container, 'topic');
     await fireEvent.click(itemNamed(container, 'Merge topic into master'));
-    expect(lastAction()).toEqual({ kind: 'merge', rev: 'topic', mode: 'auto' });
+    expect(lastAction()).toEqual({ kind: 'merge', rev: 'refs/heads/topic', mode: 'auto' });
+  });
+
+  it('merges and checks out from the palette by the full name, which git cannot read as another', async () => {
+    // A tag and a branch of one name: merged by `v1`, git took the tag; checked out by `v1`, the
+    // branch where the tag was asked for.
+    const { container } = await shell(
+      {
+        repo_refs: [on('v1', { kind: 'local_branch' }), on('v1', { kind: 'tag', annotated: false })],
+      },
+      true,
+    );
+    const run = async (command: string) => {
+      await fireEvent.keyDown(window, { key: 'p', ctrlKey: true });
+      const box = await waitFor(() => {
+        const found = container.querySelector('input[aria-label="Command palette"]');
+        if (!found) throw new Error('no palette');
+        return found as HTMLInputElement;
+      });
+      await fireEvent.input(box, { target: { value: command } });
+      await fireEvent.keyDown(box, { key: 'Enter' });
+    };
+
+    await run('Merge v1 into master');
+    await waitFor(() => {
+      expect(lastAction()).toEqual({ kind: 'merge', rev: 'refs/heads/v1', mode: 'auto' });
+    });
+    await run('Checkout tag v1');
+    await waitFor(() => {
+      expect(lastAction()).toEqual({ kind: 'checkout', rev: 'refs/tags/v1' });
+    });
   });
 
   it('rebases onto the ref that was asked about', async () => {
@@ -1305,7 +1335,7 @@ describe('the branch and tag menu', () => {
 
     await refMenu(container, 'topic');
     await fireEvent.click(itemNamed(container, 'Rebase master onto topic'));
-    expect(lastAction()).toEqual({ kind: 'rebase', onto: 'topic' });
+    expect(lastAction()).toEqual({ kind: 'rebase', onto: 'refs/heads/topic' });
   });
 });
 
@@ -1398,7 +1428,7 @@ describe('merging and rebasing from the graph', () => {
     await fireEvent.click(itemNamed(container, 'Fast-forward master to topic'));
 
     await waitFor(() => {
-      expect(lastAction()).toEqual({ kind: 'merge', rev: 'topic', mode: 'ffOnly' });
+      expect(lastAction()).toEqual({ kind: 'merge', rev: 'refs/heads/topic', mode: 'ffOnly' });
     });
   });
 
@@ -1411,7 +1441,7 @@ describe('merging and rebasing from the graph', () => {
     await fireEvent.click(itemNamed(container, 'Merge topic into master'));
 
     await waitFor(() => {
-      expect(lastAction()).toEqual({ kind: 'merge', rev: 'topic', mode: 'auto' });
+      expect(lastAction()).toEqual({ kind: 'merge', rev: 'refs/heads/topic', mode: 'auto' });
     });
   });
 
@@ -1424,7 +1454,7 @@ describe('merging and rebasing from the graph', () => {
     await fireEvent.click(itemNamed(container, 'Rebase master onto topic'));
 
     await waitFor(() => {
-      expect(lastAction()).toEqual({ kind: 'rebase', onto: 'topic' });
+      expect(lastAction()).toEqual({ kind: 'rebase', onto: 'refs/heads/topic' });
     });
   });
 
@@ -1562,7 +1592,7 @@ describe('a remote branch with a local of its own name', () => {
     });
     expect(actions()).toEqual([
       { kind: 'checkout', rev: 'topic' },
-      { kind: 'reset', rev: 'origin/topic', mode: 'hard' },
+      { kind: 'reset', rev: 'refs/remotes/origin/topic', mode: 'hard' },
     ]);
   });
 

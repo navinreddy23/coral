@@ -656,7 +656,10 @@ of this: `git checkout` reads `@` as HEAD and `-` as the branch checked out befo
 they stand, so an undo or redo that would go back to a branch of either name is refused
 before anything moves, and so is the window's checkout of one: a branch named `@` "checked
 out" left HEAD where it was, and the reset to `origin/@` that follows moved the branch HEAD was
-on. A name is a name and never a path: `coral checkout docs`, with no
+on. The window otherwise names a ref by its full name wherever a branch need not be switched
+to, since git reads a short one as the first ref it finds: `v1` merged a tag where the branch
+`v1` was meant, the tag's Checkout switched to the branch, and `origin/foo` reset to a local
+branch of that name. A name is a name and never a path: `coral checkout docs`, with no
 branch of that name, restored the folder from the index over its edits, `coral reset docs`
 unstaged it, and a file named for the commit an undo resets to made the reset read the name as
 both, so all three end in `--`. A detached HEAD is gone back to as `<oid>^{commit}`, and a full
