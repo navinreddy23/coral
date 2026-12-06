@@ -45,6 +45,7 @@
   let stop: (() => void) | null = null;
   /** What sends the keys typed here to the shell, taken away when that shell is. */
   let typing: { dispose(): void } | null = null;
+  let restarting = false;
   let ended = false;
   /**
    * Which start is the latest. A restart while the first start was still waiting got the same
@@ -258,20 +259,28 @@
    * the pane picks up a new setting.
    */
   async function restart() {
-    stop?.();
-    stop = null;
-    typing?.dispose();
-    typing = null;
-    id = null;
-    await session.stop(path);
-    // The pane went while the old shell ended, its tab closed: a shell started now would run
-    // with no tab to end it.
-    if (!term) return;
-    // A full reset written in turn, after whatever of the old shell is still queued, rather
-    // than reset(), which leaves the writes it was handed and the parser as they were: a flood
-    // was drawn over the new shell, and a string left open took its prompt.
-    term?.write('\x1bc');
-    await begin();
+    // A second press while the first is still ending the old shell started the new one at
+    // once, and the first then wrote its reset over the new shell's prompt.
+    if (restarting) return;
+    restarting = true;
+    try {
+      stop?.();
+      stop = null;
+      typing?.dispose();
+      typing = null;
+      id = null;
+      await session.stop(path);
+      // The pane went while the old shell ended, its tab closed: a shell started now would run
+      // with no tab to end it.
+      if (!term) return;
+      // A full reset written in turn, after whatever of the old shell is still queued, rather
+      // than reset(), which leaves the writes it was handed and the parser as they were: a
+      // flood was drawn over the new shell, and a string left open took its prompt.
+      term?.write('\x1bc');
+      await begin();
+    } finally {
+      restarting = false;
+    }
   }
 
   function copy() {

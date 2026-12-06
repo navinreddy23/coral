@@ -1000,6 +1000,58 @@ describe('restart after the old shell has written', () => {
     expect(text).toContain('NEW-SHELL-33$');
   });
 
+  it('shows the new prompt when Start the shell again is pressed twice', async () => {
+    // The second press started the new shell while the first was still closing the old one;
+    // the first then wrote its reset over the new shell's prompt, which was not sent again.
+    let opened = 0;
+    let closed: () => void = () => undefined;
+    const closing = new Promise<void>((r) => {
+      closed = r;
+    });
+    const prompted = new Set<number>();
+    const { container } = await shell(async (cmd, args) => {
+      if (cmd === 'terminal_open') {
+        opened += 1;
+        return { id: opened === 1 ? 11 : 33, shell: '/bin/sh' };
+      }
+      if (cmd === 'terminal_close' && args['id'] === 11) {
+        await closing;
+        return null;
+      }
+      // As the engine does: what a shell wrote before anyone listened goes out once, when the
+      // window first listens.
+      if (cmd === 'terminal_listening') {
+        const id = Number(args['id']);
+        if (!prompted.has(id)) {
+          prompted.add(id);
+          setTimeout(() => listeners.get(`terminal://${id}`)?.({ payload: `PROMPT-${id}$ ` }), 0);
+        }
+        return null;
+      }
+      return undefined;
+    });
+    const again = await waitFor(() => {
+      const found = container.querySelector<HTMLButtonElement>('[aria-label="Start the shell again"]');
+      if (!found) throw new Error('no pane yet');
+      return found;
+    });
+    await waitFor(() => {
+      if (!prompted.has(11)) throw new Error('11 not listened to yet');
+    });
+
+    await fireEvent.click(again);
+    await fireEvent.click(again);
+    await new Promise((r) => setTimeout(r, 50));
+    closed();
+    await waitFor(() => {
+      if (!prompted.has(33)) throw new Error('33 not listened to yet');
+    });
+    await new Promise((r) => setTimeout(r, 600));
+
+    const text = [...container.querySelectorAll('.term .xterm-rows > div')].map((r) => r.textContent ?? '').join(' ');
+    expect(text).toContain('PROMPT-33$');
+  });
+
   it('sends nothing typed under the exit to the shell that has gone', async () => {
     // Each key went to the closed shell, whose refusal nobody caught.
     const { container } = await shell(async (cmd) =>
