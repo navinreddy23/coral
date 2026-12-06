@@ -857,7 +857,8 @@ A submodule deleted takes its clone by its name, which a `git mv` or a `--name` 
 makes other than its path: by the path, another submodule's clone went, its unpushed commits
 with it. One `.gitmodules` no longer declares has no name but the clone its folder's `.git`
 points into, and never one another submodule goes by: named by its path, an undeclared
-neighbour's clone went. A name that is
+neighbour's clone went. Nor one whose `core.worktree` names another folder, as a copy of a
+submodule's folder points into the clone the first still works in, and took it. A name that is
 no folder of its own, `.` say, names no clone: `.git/modules/.` is every submodule's.
 
 The key pinned to a submodule stays when it is deleted. It is in the configuration every working

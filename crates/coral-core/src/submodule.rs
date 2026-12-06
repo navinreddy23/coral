@@ -523,9 +523,29 @@ impl RepoLocation {
         if let Some(own) = declared.iter().find(|s| s.path == path) {
             return Ok(Some(own.name.clone()));
         }
-        Ok(self
+        let Some(name) = self
             .clone_pointed_to(path)
-            .filter(|name| !declared.iter().any(|s| &s.name == name)))
+            .filter(|name| !declared.iter().any(|s| &s.name == name))
+        else {
+            return Ok(None);
+        };
+        Ok(self.works_in(runner, path).await?.then_some(name))
+    }
+
+    // A copy of a submodule's folder points into the same clone, whose `core.worktree` still
+    // names the first: git reads that one as the top of the copy, and only the first is the
+    // clone's own.
+    async fn works_in(&self, runner: &GitRunner, path: &str) -> Result<bool, CoralError> {
+        let folder = self.display_path().join(path);
+        let top = GitCommand::read("submodule-top", folder.clone()).args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+        ]);
+        let out = runner.output_allowing(top, &[128]).await?;
+        let shown = String::from_utf8_lossy(&out.stdout);
+        let shown = Path::new(shown.trim_end_matches(['\n', '\r']));
+        Ok(out.code == 0 && same_folder(shown, &folder))
     }
 
     // The name of the clone under `.git/modules` that the folder's `.git` file points into, or
@@ -1062,6 +1082,11 @@ fn through_a_link(top: &Path, path: &str) -> bool {
         at.symlink_metadata()
             .is_ok_and(|meta| meta.file_type().is_symlink())
     })
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a.canonicalize()
+        .is_ok_and(|a| b.canonicalize().ok() == Some(a))
 }
 
 fn is_clone_at(loc: &RepoLocation, at: &Path) -> bool {

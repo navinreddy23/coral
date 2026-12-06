@@ -1550,3 +1550,57 @@ fn removing_a_copy_of_a_submodule_leaves_the_clone_it_shares() {
 
     assert!(clone.exists(), "the clone vendor/lib goes by stayed");
 }
+
+/// Two folders no `.gitmodules` declares, the second a copy of the first, point into one clone,
+/// which still names the first as its working tree: deleting the copy took it, and the first's
+/// unpushed commits with it.
+#[test]
+fn removing_a_copy_of_an_undeclared_submodule_leaves_the_clone_the_first_works_in() {
+    let inner = TestRepo::new().write("lib.txt", "v1").commit("inner one");
+    let url = inner.path().to_str().unwrap();
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    repo.git([
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "--name",
+        "x",
+        url,
+        "lib",
+    ]);
+    repo.git(["commit", "-q", "-m", "a submodule"]);
+    repo.git([
+        "-C",
+        "lib",
+        "commit",
+        "--allow-empty",
+        "-q",
+        "-m",
+        "unpushed",
+    ]);
+    repo.git(["rm", "-q", ".gitmodules"]);
+    repo.git(["commit", "-q", "-m", "nothing declared"]);
+    let copy = repo.path().join("old");
+    std::fs::create_dir(&copy).unwrap();
+    std::fs::copy(repo.path().join("lib/.git"), copy.join(".git")).unwrap();
+    let oid = repo.git(["-C", "lib", "rev-parse", "HEAD"]);
+    repo.git([
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{oid},old"),
+    ]);
+    let repo = repo.commit("a copy");
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_remove(&runner, "old", true).await.unwrap();
+    });
+
+    assert!(repo.path().join(".git/modules/x").exists());
+    assert_eq!(
+        repo.git(["-C", "lib", "log", "-1", "--format=%s"]),
+        "unpushed"
+    );
+}
