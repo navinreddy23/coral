@@ -1676,3 +1676,503 @@ describe('a commit refused by its hook after a switch to another tab', () => {
     expect(document.body.textContent).toContain('pre-commit hook: lint failed');
   });
 });
+
+function tabsOf(
+  initial: Array<{ id: number; path: string }>,
+  firstActive: number,
+  resolve: (p: string) => string,
+  over: Record<string, unknown> = {},
+) {
+  let tabsNow: Array<{ id: number; path: string; group: null; submodule: string | null }> = initial.map((t) => ({ ...t, group: null, submodule: null }));
+  let active = firstActive;
+  let next = 100;
+  const session = () => ({ tabs: tabsNow.map((t) => ({ ...t })), active, groups: [] });
+  const table = answers({
+    initial_repo: '.',
+    start_page: { recent: [], cloneDefault: '/home/me' },
+    recent_repos: initial.map((t) => ({ path: t.path, name: 'x', opened: 1_756_000_000, missing: false })),
+    ssh_keys: [],
+    session_get: () => session(),
+    tab_activate: (a: { id: number }) => {
+      active = Number(a.id);
+      return session();
+    },
+    tab_close: (a: { id: number }) => {
+      const id = Number(a.id);
+      tabsNow = tabsNow.filter((t) => t.id !== id);
+      if (active === id) active = tabsNow[0]?.id ?? 0;
+      return session();
+    },
+    tab_open: (a: { path: string }) => {
+      const there = tabsNow.find((t) => t.path === a.path);
+      if (there) {
+        there.submodule = null;
+        active = there.id;
+      } else {
+        tabsNow = [...tabsNow, { id: next, path: a.path, group: null, submodule: null }];
+        active = next;
+        next += 1;
+      }
+      return session();
+    },
+    // git names a repository by its own folder, links resolved, and a `.git` picked is its parent's.
+    open_repo: (a: { path: string }) => {
+      const p = resolve(a.path);
+      return { path: p, gitDir: `${p}/.git`, gitVersion: '2.43.0', head: { kind: 'branch', name: 'master' }, state: 'clean', commitGraph: true };
+    },
+    repo_refs: (a: { path: string }) =>
+      a.path === REPO
+        ? [bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0, 'origin/master'), bref('refs/remotes/origin/master', 'origin/master', { kind: 'remote_branch', remote: 'origin' }, 1)]
+        : [],
+    force_plan: MASTER_PLAN,
+    unpushed_merges: false,
+    ...over,
+  });
+  invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+    if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+    const answer = table[cmd];
+    if (answer instanceof Error) throw answer;
+    return typeof answer === 'function' ? (answer as (x: unknown) => unknown)(args) : answer;
+  });
+  return { view: render(App), tabs: () => tabsNow.map((t) => `${t.id}:${t.path}`), active: () => active };
+}
+
+const LINK = '/link/repo';
+const resolveLink = (p: string) => (p === LINK ? REPO : p === `${REPO}/.git` ? REPO : p);
+
+async function forceIfAsked(container: HTMLElement) {
+  const asked = refusalQuestion(container);
+  if (asked === 'asked') {
+    const force = [...container.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => /force/iu.test(b.textContent ?? ''));
+    if (force) {
+      await fireEvent.click(force);
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
+  const forcedAt = invoke.mock.calls.filter(([c, a]) => c === 'repo_action' && (a as { action: { kind: string } }).action.kind === 'forcePush').map(([, a]) => (a as { path: string }).path);
+  return { asked, forced: forcedAt.length };
+}
+
+describe('a repository whose tab path is not the path git names it by', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  for (const [tabPath, title] of [[REPO, 'repo'], [LINK, 'repo'], [`${REPO}/.git`, '.git']] as const) {
+    it(`asks nothing once its only tab (${tabPath}) closed beside OTHER and it was reopened`, async () => {
+      const push = heldPush();
+      const { view } = tabsOf([{ id: 1, path: tabPath }, { id: 2, path: OTHER }], 1, resolveLink, { repo_action: push.repo_action });
+      const { container } = view;
+      await rowsUp(container);
+      await pushFromToolbar(container);
+      await closeActive(title);
+      await new Promise((r) => setTimeout(r, 200));
+      await waitFor(() => {
+        if (opensOf(OTHER) < 1) throw new Error('other not in front');
+      });
+      await rowsUp(container);
+      await new Promise((r) => setTimeout(r, 50));
+      await reopenFromRecent(container, tabPath, opensOf(tabPath));
+      await new Promise((r) => setTimeout(r, 50));
+      push.release();
+      await new Promise((r) => setTimeout(r, 300));
+      expect(await forceIfAsked(container)).toEqual({ asked: 'not asked', forced: 0 });
+    });
+  }
+
+  for (const [front, closed] of [[LINK, REPO], [REPO, LINK]] as const) {
+    it(`still asks with ${front}'s tab in front all along, once the other tab on the same repository (${closed}) closed`, async () => {
+      const push = heldPush();
+      const { view, active } = tabsOf([{ id: 1, path: closed }, { id: 2, path: OTHER }, { id: 3, path: front }], 3, resolveLink, { repo_action: push.repo_action });
+      const { container } = view;
+      await rowsUp(container);
+      await pushFromToolbar(container);
+      await closeActive('repo'); // the first close button named repo: tab 1, which is not in front
+      await waitFor(() => {
+        if (invoke.mock.calls.filter(([c]) => c === 'tab_close').length < 1) throw new Error('not closed');
+      });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(active()).toBe(3);
+      push.release();
+      await new Promise((r) => setTimeout(r, 300));
+      expect(refusalQuestion(container)).toBe('asked');
+    });
+  }
+});
+
+const MERGING = { state: 'merge', labels: { ours: 'ours', theirs: 'theirs', swapped: false }, progress: null, headName: 'master', stoppedAt: null, interactive: false, resumable: true };
+const CLEAN = { state: 'clean', labels: { ours: 'ours', theirs: 'theirs', swapped: false }, progress: null, headName: null, stoppedAt: null, interactive: false, resumable: true };
+const WHO = { code: 'git_exit', message: 'Author identity unknown\n\n*** Please tell me who you are.\n\nfatal: unable to auto-detect email address' };
+
+/** Two profiles whose sessions are given, as the app keeps them. */
+function profilesOf(work: T[], personal: T[], over: Record<string, unknown> = {}) {
+  const sessions: Record<string, { tabs: T[]; active: number; next: number }> = {
+    work: { tabs: work, active: work[0]?.id ?? 0, next: 10 },
+    personal: { tabs: personal, active: personal[0]?.id ?? 0, next: 20 },
+  };
+  let profile = 'work';
+  const cur = () => sessions[profile] as { tabs: T[]; active: number; next: number };
+  const session = () => ({ tabs: cur().tabs.map((t) => ({ ...t })), active: cur().active, groups: [] });
+  const table = answers({
+    initial_repo: '.',
+    profile_list: () => registryOf(profile),
+    profile_switch: (a: { id: string }) => {
+      profile = a.id;
+      return { registry: registryOf(profile), session: session(), recents: [] };
+    },
+    start_page: { recent: [], cloneDefault: '/home/me' },
+    recent_repos: [{ path: REPO, name: 'repo', opened: 1_756_000_000, missing: false }],
+    ssh_keys: [],
+    session_get: () => session(),
+    tab_activate: (a: { id: number }) => {
+      cur().active = Number(a.id);
+      return session();
+    },
+    tab_close: (a: { id: number }) => {
+      cur().tabs = cur().tabs.filter((t) => t.id !== Number(a.id));
+      cur().active = cur().tabs[0]?.id ?? 0;
+      return session();
+    },
+    tab_open: (a: { path: string }) => {
+      const c = cur();
+      const there = c.tabs.find((t) => t.path === a.path);
+      if (there) c.active = there.id;
+      else {
+        c.tabs = [...c.tabs, { id: c.next, path: a.path, group: null, submodule: null }];
+        c.active = c.next;
+        c.next += 1;
+      }
+      return session();
+    },
+    open_repo: (a: { path: string }) => ({ path: a.path, gitDir: `${a.path}/.git`, gitVersion: '2.43.0', head: { kind: 'branch', name: 'master' }, state: 'clean', commitGraph: true }),
+    ...over,
+  });
+  invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+    if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+    const answer = table[cmd];
+    if (answer instanceof Error) throw answer;
+    return typeof answer === 'function' ? (answer as (x: unknown) => unknown)(args) : answer;
+  });
+  return { view: render(App), profile: () => profile };
+}
+
+async function switchProfile(container: HTMLElement, to: string) {
+  await fireEvent.click(container.querySelector('.strip .chip') as HTMLElement);
+  const item = await waitFor(() => {
+    const found = [...container.querySelectorAll('.menu button')].find((b) => b.textContent?.includes(to));
+    if (!found) throw new Error('no profile item');
+    return found as HTMLElement;
+  });
+  await fireEvent.click(item);
+  await waitFor(() => {
+    if (!container.querySelector('.strip .chip')?.textContent?.includes(to)) throw new Error('not switched');
+  });
+}
+
+async function clickContinue(container: HTMLElement) {
+  const go = await waitFor(() => {
+    const b = [...container.querySelectorAll<HTMLButtonElement>('button.primary')].find((x) => x.textContent?.trim() === 'Continue');
+    if (!b || b.disabled) throw new Error('no continue');
+    return b;
+  });
+  await fireEvent.click(go);
+}
+
+/** Answers the identity questions if they come, and says whether they came. */
+async function answerIdentity(): Promise<boolean> {
+  const asked = await waitFor(() => {
+    const d = [...document.querySelectorAll('[role="dialog"]')].find((x) => x.textContent?.includes('Git does not know who you are'));
+    if (!d) throw new Error('not asked');
+    return d as HTMLElement;
+  }).catch(() => null);
+  if (!asked) return false;
+  await fireEvent.input(asked.querySelector('input') as HTMLInputElement, { target: { value: 'Ada' } });
+  await fireEvent.click([...asked.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'OK') as HTMLElement);
+  const second = await waitFor(() => {
+    const d = [...document.querySelectorAll('[role="dialog"]')].find((x) => x.textContent?.includes('And an address'));
+    if (!d) throw new Error('no address question');
+    return d as HTMLElement;
+  });
+  await fireEvent.input(second.querySelector('input') as HTMLInputElement, { target: { value: 'ada@example.invalid' } });
+  await fireEvent.click([...second.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'OK') as HTMLElement);
+  await new Promise((r) => setTimeout(r, 200));
+  return true;
+}
+
+describe('a merge step refused for want of an identity, its repository put away and in front again', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  function stepping() {
+    let refuse: (e: unknown) => void = () => undefined;
+    const steps: string[] = [];
+    const settings: string[] = [];
+    const applied: string[] = [];
+    const over = {
+      profile_set_settings: (a: { id: string }) => {
+        settings.push(a.id);
+        return registryOf('work');
+      },
+      profile_apply_here: (a: { path: string }) => {
+        applied.push(a.path);
+        return null;
+      },
+      repo_operation: (a: { path: string }) => (a.path === REPO ? MERGING : CLEAN),
+      repo_conflicts: [],
+      operation_step: (a: { path: string; step: string }) => {
+        steps.push(`${a.step} ${a.path}`);
+        if (steps.length === 1) return new Promise((_, reject) => { refuse = reject; });
+        return { completed: true, state: 'clean', conflicts: [], message: '' };
+      },
+    };
+    return { over, refuse: (e: unknown) => refuse(e), steps, settings, applied };
+  }
+
+  it('closed beside OTHER and reopened: asks nothing, continues nothing', async () => {
+    const s = stepping();
+    const { view } = tabsOf([{ id: 1, path: REPO }, { id: 2, path: OTHER }], 1, (p) => p, { ...s.over, profile_list: registryOf('work') });
+    const { container } = view;
+    await rowsUp(container);
+    await clickContinue(container);
+    await waitFor(() => expect(s.steps.length).toBe(1));
+    await closeActive('repo');
+    await waitFor(() => {
+      if (opensOf(OTHER) < 1) throw new Error('other not in front');
+    });
+    await rowsUp(container);
+    await reopenFromRecent(container, REPO, opensOf(REPO));
+    await new Promise((r) => setTimeout(r, 100));
+    s.refuse(WHO);
+    const asked = await answerIdentity();
+    expect({ asked, steps: s.steps, settings: s.settings, applied: s.applied }).toEqual({ asked: false, steps: [`continue ${REPO}`], settings: [], applied: [] });
+  });
+
+  it('Work -> Personal, both on REPO: asks nothing under Personal, writes nothing into it, continues nothing', async () => {
+    const s = stepping();
+    const { view } = profilesOf(
+      [{ id: 1, path: REPO, group: null, submodule: null }],
+      [{ id: 1, path: REPO, group: null, submodule: null }],
+      s.over,
+    );
+    const { container } = view;
+    await rowsUp(container);
+    await waitFor(() => {
+      if (!container.querySelector('.strip .chip')?.textContent?.includes('Work')) throw new Error('chip not Work');
+    });
+    await clickContinue(container);
+    await waitFor(() => expect(s.steps.length).toBe(1));
+    await switchProfile(container, 'Personal');
+    await waitFor(() => {
+      if (opensOf(REPO) < 2) throw new Error('repo not reopened under Personal');
+    });
+    await rowsUp(container);
+    await new Promise((r) => setTimeout(r, 100));
+    s.refuse(WHO);
+    const asked = await answerIdentity();
+    expect({ asked, steps: s.steps, settings: s.settings, applied: s.applied }).toEqual({ asked: false, steps: [`continue ${REPO}`], settings: [], applied: [] });
+  });
+
+  it('control: a switch to OTHER and back still asks, and continues in REPO', async () => {
+    const s = stepping();
+    const { view } = tabsOf([{ id: 1, path: REPO }, { id: 2, path: OTHER }], 1, (p) => p, { ...s.over, profile_list: registryOf('work') });
+    const { container } = view;
+    await rowsUp(container);
+    await clickContinue(container);
+    await waitFor(() => expect(s.steps.length).toBe(1));
+    await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][1] as HTMLElement);
+    await waitFor(() => {
+      if (opensOf(OTHER) < 1) throw new Error('other not open');
+    });
+    await rowsUp(container);
+    await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][0] as HTMLElement);
+    await waitFor(() => {
+      if (opensOf(REPO) < 2) throw new Error('repo not back');
+    });
+    await rowsUp(container);
+    await new Promise((r) => setTimeout(r, 100));
+    s.refuse(WHO);
+    const asked = await answerIdentity();
+    expect({ asked, steps: s.steps }).toEqual({ asked: true, steps: [`continue ${REPO}`, `continue ${REPO}`] });
+  });
+});
+
+describe('stage all and commit, with another tab chosen while the staging ran', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  for (const amend of [false, true]) {
+    it(`commits nothing in OTHER${amend ? ' (amend ticked, OTHER with nothing staged)' : ''}`, async () => {
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((r) => { release = r; });
+      const commits: Array<{ path: string; message: string; amend: boolean }> = [];
+      const unstaged = { entries: [{ path: 'b.txt', staged: null, worktree: 'modified', conflict: null }], conflicted: [] };
+      const staged = (p: string) => ({ entries: [{ path: p, staged: 'modified', worktree: null, conflict: null }], conflicted: [] });
+      const { view } = tabsOf([{ id: 1, path: REPO }, { id: 2, path: OTHER }], 1, (p) => p, {
+        repo_status: (a: { path: string }) => (a.path === REPO ? unstaged : amend ? { entries: [], conflicted: [] } : staged('o.txt')),
+        stage_paths: async () => {
+          await held;
+          return staged('b.txt');
+        },
+        commit_staged: (a: { path: string; message: string; amend: boolean }) => {
+          commits.push({ path: a.path, message: a.message, amend: a.amend });
+          return { entries: [], conflicted: [] };
+        },
+        commit_template: null,
+        commit_detail: (a: { path: string }) => ({ commit: { oid: frameOids[0], parents: [], summary: `head of ${a.path}`, body: '', author: 'A', email: 'a@example.invalid', time: 1, committer: 'A', committerEmail: 'a@example.invalid', committerTime: 1, refs: [] }, files: [] }),
+      });
+      const { container } = view;
+      await rowsUp(container);
+      await waitFor(() => {
+        if (!container.querySelector('button.row.wip')) throw new Error('no working copy row yet');
+      });
+      await fireEvent.click(container.querySelector('button.row.wip') as HTMLButtonElement);
+      const summary = await waitFor(() => {
+        const s = container.querySelector<HTMLInputElement>('input.summary');
+        if (!s) throw new Error('no staging panel yet');
+        return s;
+      });
+      if (amend) {
+        const box = [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((b) => b.closest('label')?.textContent?.toLowerCase().includes('amend'));
+        if (!box) throw new Error('no amend box: ' + [...container.querySelectorAll('label')].map((l) => l.textContent?.trim()).join('|'));
+        await fireEvent.click(box);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      summary.value = 'Message written for REPO';
+      await fireEvent.input(summary);
+      await fireEvent.keyDown(summary, { key: 'Enter', ctrlKey: true, shiftKey: true });
+      await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'stage_paths')).toBe(true));
+      await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][1] as HTMLElement);
+      await waitFor(() => {
+        if (opensOf(OTHER) < 1) throw new Error('other not open');
+      });
+      await rowsUp(container);
+      await waitFor(() => {
+        if (!invoke.mock.calls.some(([c, a]) => c === 'repo_status' && (a as { path: string }).path === OTHER)) throw new Error('no status of OTHER');
+      });
+      await new Promise((r) => setTimeout(r, 100));
+      release();
+      await new Promise((r) => setTimeout(r, 300));
+      expect(commits.filter((c) => c.path === OTHER)).toEqual([]);
+    });
+  }
+});
+
+describe('a fixup refused by its hook after a switch to another tab', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  for (const away of [true, false]) {
+    it(`says the fixup was not made ${away ? '(OTHER chosen while it ran, then REPO again)' : '(control: REPO left in front)'}`, async () => {
+      let refuse: (e: unknown) => void = () => undefined;
+      const { view } = tabsOf([{ id: 1, path: REPO }, { id: 2, path: OTHER }], 1, (p) => p, {
+        repo_status: (a: { path: string }) => (a.path === REPO ? { entries: [{ path: 'a.txt', staged: 'modified', worktree: null, conflict: null }], conflicted: [] } : { entries: [], conflicted: [] }),
+        rev_ancestry: 'behind',
+        commit_staged: () => new Promise((_, reject) => { refuse = reject; }),
+        commit_note: null,
+        repo_notes: [],
+      });
+      const { container } = view;
+      await rowsUp(container);
+      await waitFor(() => {
+        if (!container.querySelector('button.row.wip')) throw new Error('no working copy row yet');
+      });
+      const row = container.querySelectorAll<HTMLElement>('li.row')[1] as HTMLElement;
+      await fireEvent.contextMenu(row);
+      const item = await waitFor(() => {
+        const found = [...document.querySelectorAll<HTMLButtonElement>('.menu button')].find((b) => b.textContent?.includes('Fix up with the staged changes'));
+        if (!found || found.disabled) throw new Error('no fixup item');
+        return found;
+      });
+      await fireEvent.click(item);
+      await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'commit_staged')).toBe(true));
+      if (away) {
+        await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][1] as HTMLElement);
+        await waitFor(() => {
+          if (opensOf(OTHER) < 1) throw new Error('other not open');
+        });
+        await rowsUp(container);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      refuse({ code: 'git_exit', message: 'git commit exited with 1: pre-commit hook: lint failed' });
+      await new Promise((r) => setTimeout(r, 200));
+      const saidInOther = document.body.textContent?.includes('lint failed') ?? false;
+      if (away) {
+        await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][0] as HTMLElement);
+        await waitFor(() => {
+          if (opensOf(REPO) < 2) throw new Error('repo not back');
+        });
+        await rowsUp(container);
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      const saidAnywhere = saidInOther || (document.body.textContent?.includes('lint failed') ?? false);
+      expect({ saidAnywhere }).toEqual({ saidAnywhere: true });
+    });
+  }
+});
+
+describe('a request opened in one repository answering while another has its own request form open', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it("leaves OTHER's form, and what is typed in it, up", async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    const created: string[] = [];
+    const topic = bref('refs/heads/topic', 'topic', { kind: 'local_branch' }, 2);
+    const theirs = bref('refs/remotes/origin/topic', 'origin/topic', { kind: 'remote_branch', remote: 'origin' }, 2);
+    const { view } = tabsOf([{ id: 1, path: REPO }, { id: 2, path: OTHER }], 1, (p) => p, {
+      hosting_status: { host: { kind: 'github', origin: 'https://github.com', owner: 'ada', repo: 'notes' }, detail: null, token: 'shared' },
+      repo_refs: () => [...masterFollowsOrigin(), topic, theirs],
+      hosting_create: (a: { path: string }) => {
+        created.push(a.path);
+        return new Promise((r) => { answer = r; });
+      },
+    });
+    const { container } = view;
+    async function openForm(at: string) {
+      await waitFor(() => expect(invoke.mock.calls.some(([cmd, a]) => cmd === 'hosting_status' && (a as { path: string }).path === at)).toBe(true));
+      await new Promise((r) => setTimeout(r, 30));
+      const dots = await waitFor(() => {
+        const found = container.querySelector('[title="What can be done with topic"]');
+        if (!found) throw new Error('no topic yet');
+        return found as HTMLElement;
+      });
+      await fireEvent.click(dots);
+      const open = await waitFor(() => {
+        const found = [...container.querySelectorAll('.menu .label')].find((e) => e.textContent?.trim() === 'Open a pull request from topic');
+        if (!found) throw new Error('no request item: ' + [...container.querySelectorAll('.menu .label')].map((e) => e.textContent?.trim()).join('|'));
+        return found.closest('button') as HTMLButtonElement;
+      });
+      await fireEvent.click(open);
+      return waitFor(() => {
+        const found = container.querySelector<HTMLButtonElement>('button.go');
+        if (!found) throw new Error('no form');
+        return found;
+      });
+    }
+    await rowsUp(container);
+    await fireEvent.click(await openForm(REPO));
+    await waitFor(() => expect(created).toEqual([REPO]));
+    await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][1] as HTMLElement);
+    await waitFor(() => {
+      if (opensOf(OTHER) < 1) throw new Error('other not open');
+    });
+    await rowsUp(container);
+    await openForm(OTHER);
+    const field = container.querySelector<HTMLInputElement>('[aria-label^="New pull request"] input') as HTMLInputElement;
+    field.value = 'Typed in OTHER, half done';
+    await fireEvent.input(field);
+    answer({ number: 7, title: 'topic', url: '', state: 'open', author: '', draft: false });
+    await new Promise((r) => setTimeout(r, 200));
+    const still = container.querySelector<HTMLInputElement>('[aria-label^="New pull request"] input');
+    expect({ formUp: still !== null, typed: still?.value ?? null }).toEqual({ formUp: true, typed: 'Typed in OTHER, half done' });
+  });
+});

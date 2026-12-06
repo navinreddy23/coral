@@ -13,6 +13,7 @@
     onRefused = async () => false,
     message = () => null,
     onMessageUsed = () => undefined,
+    standing = () => () => true,
     mergeTool = null,
     onMergeTool = () => undefined,
   }: {
@@ -34,15 +35,22 @@
      * it, such as asking who the user is, and the step is worth trying again.
      */
     onRefused?: (message: string) => Promise<boolean>;
+    /**
+     * Taken as a step begins, and asked as it answers: whether the repository it began in is
+     * still in front and was never put away since, as the window counts it.
+     */
+    standing?: () => () => boolean;
   } = $props();
 
   /** Runs a step, and runs it once more if what stopped it has been put right. */
   async function run(step: 'continue' | 'skip'): Promise<boolean> {
     const at = merge.path;
+    const stands = standing();
     if (await send(step, at)) return true;
-    // Refused once another repository is shown: put right there, the identity was written into
-    // that one and its own operation continued.
-    if (merge.path !== at) return false;
+    // Refused once another repository is shown, or this one put away and opened again, under
+    // this profile or another: put right there, the identity was written into that one and the
+    // step run again.
+    if (merge.path !== at || !stands()) return false;
     // git's refusal comes back as what the step stopped on, not as an error: it exited, and
     // said why.
     const refused = merge.error ?? (merge.stopped === '' ? null : merge.stopped);

@@ -4,7 +4,7 @@
   import { hostingCreate, type PullRequest } from '../ipc/commands';
   import { messageOf } from '../ipc/error';
 
-  const { repo, source, targets, label, pushTo, onPush, onClose, onOpened }: {
+  const { repo, source, targets, label, pushTo, onPush, onClose, onOpened, standing = () => () => true }: {
     repo: string;
     /** The branch being proposed, which is the one the menu was opened on. */
     source: string;
@@ -20,8 +20,13 @@
     /** Pushes the branch where the host does not have it yet; whether it is there now. */
     onPush: () => Promise<boolean>;
     onClose: () => void;
-    /** Handed the request the host created, so the window can offer to open it. */
-    onOpened: (request: PullRequest) => void;
+    /** Handed the request the host created, and the repository it was sent from. */
+    onOpened: (request: PullRequest, repo: string) => void;
+    /**
+     * Taken as the request is sent, and asked once the host answers: whether the repository it
+     * was sent from is still in front and was never put away since.
+     */
+    standing?: () => () => boolean;
   } = $props();
 
   // svelte-ignore state_referenced_locally
@@ -53,6 +58,7 @@
     // commit, and the remote it was meant for read as none; and the form's props follow the
     // tab in front, which by the time the push answers may be another repository's.
     const [to, path, from, onto] = [pushTo, repo, source, target];
+    const stands = standing();
     try {
       // Asked whatever `pushTo` said when the form opened: where the remote pushes is read
       // again there, and a push URL added since can make a branch filed as pushed one the host
@@ -62,8 +68,10 @@
         return;
       }
       const made = await hostingCreate(path, title.trim(), body.trim(), from, onto, draft);
-      onOpened(made);
-      onClose();
+      onOpened(made, path);
+      // Answered with another repository in front, this form is gone and the one up is that
+      // repository's: closed, what was typed in it went with it.
+      if (stands()) onClose();
     } catch (e) {
       error = messageOf(e);
     } finally {

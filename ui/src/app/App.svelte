@@ -1311,12 +1311,18 @@
    */
   async function recordCommit(stageEverything: boolean) {
     if (!info || worktree.busy) return;
-    if (stageEverything && worktree.unstaged.length > 0) {
-      await worktree.stage(worktree.unstaged.map((f) => f.path), true);
-    }
-    if (!commitDraft.ready(worktree)) return;
     const at = info.path;
     const visit = visitOf(at);
+    if (stageEverything && worktree.unstaged.length > 0) {
+      await worktree.stage(worktree.unstaged.map((f) => f.path), true);
+      // The panel and the work tree are the tab in front's: read after another tab came up,
+      // the message was committed there, and an amend rewrote that repository's last commit.
+      if (!inFront(at, visit)) {
+        toasts.push('info', 'Nothing committed', 'Everything was staged; another tab came to the front before the commit.', at);
+        return;
+      }
+    }
+    if (!commitDraft.ready(worktree)) return;
     const refused = await worktree.commit(
       commitDraft.message,
       commitDraft.amend,
@@ -3674,12 +3680,14 @@
     if (!info) return;
     const path = info.path;
     const visit = visitOf(path);
-    await worktree.fixup(oid);
-    if (!inFront(path, visit)) return;
-    if (worktree.error !== null) {
-      toasts.push('error', 'The fixup was not made', worktree.error);
+    const refused = await worktree.fixup(oid);
+    // Refused once another tab is in front, where the panel's error is not shown: said here,
+    // in the name of the repository it was for.
+    if (refused !== null) {
+      toasts.push('error', 'The fixup was not made', refused, path);
       return;
     }
+    if (!inFront(path, visit)) return;
     // Asked once the commit is made, past any hook it ran.
     const { choice } = await ask({
       arrived: true,
@@ -5889,11 +5897,15 @@
       seen.add(TabsState.workingPath(tab));
       now.set(tab.id, seen);
     }
-    const still = new Set([...now.values()].flatMap((seen) => [...seen]));
+    // Each by the path git names it by too, which a wait asks with: a tab opened through a link
+    // or on its `.git` folder closed beside another, and the repository reopened, still had
+    // its push's refusal asked and forced.
+    const named = (seen: Set<string>) => [...seen].flatMap((p) => [p, foundAt.get(p) ?? p]);
+    const still = new Set([...now.values()].flatMap(named));
     const gone = new Set<string>();
     for (const [id, seen] of shownBy) {
       if (now.has(id)) continue;
-      for (const path of seen) if (!still.has(path)) gone.add(path);
+      for (const path of named(seen)) if (!still.has(path)) gone.add(path);
     }
     for (const path of gone) {
       closedAway.set(path, (closedAway.get(path) ?? 0) + 1);
@@ -7142,9 +7154,14 @@
           return inFront(at, visit) && (landed || filedAsPushed(remote, branch));
         }}
         onClose={() => (proposing = null)}
-        onOpened={(made) => {
-          toasts.push('ok', `${requestWord} opened`, `${quoteRequest(hosting.view?.host?.kind, made.number)} ${made.title}`);
-          void hosting.load(info?.path ?? '');
+        standing={() => {
+          const at = info?.path;
+          const visit = visitOf(at);
+          return () => inFront(at, visit);
+        }}
+        onOpened={(made, at) => {
+          toasts.push('ok', `${requestWord} opened`, `${quoteRequest(hosting.view?.host?.kind, made.number)} ${made.title}`, at);
+          if (inFront(at)) void hosting.load(at);
         }}
       />
     {/if}
@@ -7165,6 +7182,11 @@
         onMergeTool={(file) => void launched(tools.mergeTool(file), 'merge tool')}
         onDone={reloadAll}
         onRefused={async (message) => needsIdentity(message) && (await sayWhoYouAre())}
+        standing={() => {
+          const at = info?.path;
+          const visit = visitOf(at);
+          return () => inFront(at, visit);
+        }}
         message={() => commitDraft.edited()}
         onMessageUsed={() => commitDraft.clear()}
       />

@@ -137,8 +137,8 @@ export class WorktreeState {
    * to fold in. No message: git writes `fixup! <its subject>`, and a fixup's own message is
    * thrown away when it is folded.
    */
-  async fixup(target: string): Promise<void> {
-    await this.#run(() => commitStaged(this.#path, '', false, { how: 'fixup', target }));
+  async fixup(target: string): Promise<string | null> {
+    return this.#run(() => commitStaged(this.#path, '', false, { how: 'fixup', target }));
   }
 
   /** Runs a change, and resolves to git's refusal of it, or null once it is made. */
