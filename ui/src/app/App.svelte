@@ -1236,8 +1236,8 @@
    * others stayed open: reopened, a push that answered there asked its question in the new tab.
    */
   const closedAway = new Map<string, number>();
-  /** What the tabs showed when last looked at, to tell which one no tab shows now. */
-  let shown = new Set<string>();
+  /** Every repository each open tab has shown, by tab, to tell when the last to show one closes. */
+  let shownBy = new Map<number, Set<string>>();
 
   /** The count a wait for `path` begins under; both only grow, so their sum moves with either. */
   function visitOf(path: string | undefined): number {
@@ -3599,6 +3599,8 @@
   async function placeHost() {
     const server = hosting.view?.unplaced;
     if (!server) return;
+    const at = info?.path;
+    const visit = visitOf(at);
     const { choice } = await ask({
       title: `What runs ${server}?`,
       detail:
@@ -3613,8 +3615,12 @@
       ],
     });
     if (choice !== 'gitea' && choice !== 'gitlab' && choice !== 'github') return;
+    if (!inFront(at, visit)) return;
     const before = openDialogs();
     await hosting.declare(choice);
+    // The sign-in is for this repository's server, in its own tab: over another, the token
+    // given went to that tab's host to be checked.
+    if (!inFront(at, visit)) return;
     if (hosting.error !== null) {
       toasts.push('error', `Could not remember what ${server} is`, hosting.error);
       return;
@@ -5736,12 +5742,16 @@
         'are not touched.',
     );
     if (!yes) return;
+    const before = profiles.currentId;
     const answer = await profiles.remove(id);
     if (answer === null) {
       toasts.push('error', profiles.error ?? 'Could not remove the profile');
       return;
     }
-    adoptWorkspace(answer.session);
+    // Only a removal of the profile in use moves to another. Another one removed changes
+    // nothing on screen, and taken up again regardless, the repository in front was put away
+    // with a push in it still waiting to ask about its refusal.
+    if (profiles.currentId !== before) adoptWorkspace(answer.session);
   }
 
   /**
@@ -5811,14 +5821,26 @@
     void setZoom(views.current.zoom);
   });
 
-  // A repository no tab shows any more is put away, as one is with the window's last tab: its
-  // count moves, so a wait begun there asks nothing once it is opened again.
+  // A repository is put away when the last tab to have shown it closes, as one is with the
+  // window's last tab: its count moves, so a wait begun there asks nothing once it is opened
+  // again. Stepping into a submodule and back in the same tab puts nothing away: counted by what
+  // tabs showed at the moment, a push's refusal there lost its question.
   $effect(() => {
-    const now = new Set(tabs.session.tabs.map((tab) => TabsState.workingPath(tab)));
-    for (const path of shown) {
-      if (!now.has(path)) closedAway.set(path, (closedAway.get(path) ?? 0) + 1);
+    const now = new Map<number, Set<string>>();
+    for (const tab of tabs.session.tabs) {
+      const seen = new Set(shownBy.get(tab.id));
+      seen.add(tab.path);
+      seen.add(TabsState.workingPath(tab));
+      now.set(tab.id, seen);
     }
-    shown = now;
+    const still = new Set([...now.values()].flatMap((seen) => [...seen]));
+    const gone = new Set<string>();
+    for (const [id, seen] of shownBy) {
+      if (now.has(id)) continue;
+      for (const path of seen) if (!still.has(path)) gone.add(path);
+    }
+    for (const path of gone) closedAway.set(path, (closedAway.get(path) ?? 0) + 1);
+    shownBy = now;
   });
 
   // Switching tabs loads that repository, and closing the last one puts it away; nothing else

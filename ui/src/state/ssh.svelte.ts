@@ -67,6 +67,12 @@ export class SshState {
   testing = $state(false);
 
   #path = '';
+  /**
+   * How many times the repository has been left. A test begun before the latest asks nothing:
+   * taken up again under another profile, the old test's host question was asked there and
+   * trusting it ran the old profile's key test again.
+   */
+  #left = 0;
   #askTrust: AskTrust;
 
   /** The repository read, which a save writes to. */
@@ -105,6 +111,7 @@ export class SshState {
       // Waiting on another repository's test or save, which keeps nothing here waiting.
       this.testing = false;
       this.busy = false;
+      this.#left += 1;
     }
     this.#path = path;
     this.error = null;
@@ -123,6 +130,7 @@ export class SshState {
 
   /** Forgets the settings read, for a repository being left: saving writes to the open one. */
   clear(): void {
+    this.#left += 1;
     this.#path = '';
     this.scopes = null;
     this.error = null;
@@ -141,7 +149,8 @@ export class SshState {
   async test(key: KeyToTry): Promise<void> {
     const path = this.#path;
     if (path === '' || !front.admits(path)) return;
-    const current = () => this.#path === path && front.admits(path);
+    const left = this.#left;
+    const current = () => this.#left === left && this.#path === path && front.admits(path);
     this.testing = true;
     this.error = null;
     this.tested = null;

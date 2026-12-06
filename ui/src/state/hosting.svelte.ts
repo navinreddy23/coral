@@ -67,12 +67,18 @@ export class HostingState {
    */
   async declare(kind: Exclude<HostView['host'], null>['kind']): Promise<void> {
     const server = this.view?.unplaced;
-    if (!server || this.#path === '') return;
+    const path = this.#path;
+    if (!server || path === '') return;
     try {
-      this.view = await hostingDeclare(this.#path, server, kind);
+      const view = await hostingDeclare(path, server, kind);
+      // Kept for the server whichever tab is in front now, but shown only in its own: written
+      // over another tab's view, that tab was offered this server's sign-in, and the token
+      // given there was sent to its own host.
+      if (this.#path !== path) return;
+      this.view = view;
       this.error = null;
     } catch (e) {
-      this.error = messageOf(e);
+      if (this.#path === path) this.error = messageOf(e);
       return;
     }
     if (this.available) await this.refresh();

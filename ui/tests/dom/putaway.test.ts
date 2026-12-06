@@ -1,0 +1,734 @@
+// @vitest-environment happy-dom
+import { cleanup, render, waitFor } from '@testing-library/svelte';
+import { fireEvent } from '@testing-library/dom';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushSync } from 'svelte';
+
+/**
+ * What the window does with an answer that arrives after its repository was put away, or after
+ * something that only looked like putting it away: a step into a submodule, removing another
+ * profile, a tab chosen while a server's kind was being kept.
+ */
+// Resolved from the working directory: under a DOM environment `import.meta.url` is an http
+// URL, which node:fs will not open.
+const frameBytes = readFileSync(resolve(process.cwd(), 'tests/fixtures/frame.bin'));
+
+/** The object ids the fixture frame actually holds, so the metadata stub is about those rows. */
+const frameOids = (() => {
+  const copy = frameBytes.buffer.slice(
+    frameBytes.byteOffset,
+    frameBytes.byteOffset + frameBytes.byteLength,
+  );
+  const frame = decodeFrame(copy);
+  return Array.from({ length: frame.rowCount }, (_, r) => oidOf(frame, r));
+})();
+
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock('@tauri-apps/api/core', () => ({ invoke }));
+vi.mock('../../src/ipc/invoke', () => ({ invoke, isPreview: () => false }));
+// The window subscribes to terminal output and to repository changes. Neither channel
+// exists without the Tauri shell, and the real `listen` throws rather than returning.
+// Handlers are kept so a test can deliver a repository change, which is the only way to
+// exercise what the window does when refs move underneath it.
+const listeners = vi.hoisted(() => new Map<string, (event: { payload: unknown }) => void>());
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: async (name: string, handler: (event: { payload: unknown }) => void) => {
+    listeners.set(name, handler);
+    return () => listeners.delete(name);
+  },
+}));
+vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
+
+import App from '../../src/app/App.svelte';
+
+// Each test mounts its own window. Without this the previous one is still in the document, and
+// a query for something every window has finds one per window.
+afterEach(cleanup);
+import { decodeFrame, oidOf } from '../../src/graph/frame';
+
+/** The same rows the window decodes, to compare what it put on screen against. */
+const frame = decodeFrame(
+  frameBytes.buffer.slice(frameBytes.byteOffset, frameBytes.byteOffset + frameBytes.byteLength),
+);
+
+const REPO = '/repo';
+
+function answers(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    initial_repo: REPO,
+    open_repo: {
+      path: REPO,
+      gitDir: `${REPO}/.git`,
+      gitVersion: '2.43.0',
+      head: { kind: 'branch', name: 'master' },
+      state: 'clean',
+      commitGraph: true,
+    },
+    // The same pattern the engine sends, so the transport check passes rather than putting a
+    // warning banner up in place of the graph.
+    binary_self_test: Uint8Array.from({ length: 4096 }, (_, i) => i % 251).buffer,
+    graph_frame: frameBytes.buffer.slice(
+      frameBytes.byteOffset,
+      frameBytes.byteOffset + frameBytes.byteLength,
+    ),
+    // Keyed by object id in the window, so a stub that invented ids would be answering about
+    // commits that are not on those rows.
+    row_metadata: frameOids.map((oid, i) => ({
+      oid,
+      author: 'Linus Torvalds',
+      email: 'torvalds@linux-foundation.org',
+      time: 1_756_000_000,
+      summary: `commit number ${i}`,
+      body: '',
+    })),
+    repo_refs: [],
+    repo_stashes: [],
+    graph_scope: { solo: null, hidden: [] },
+    set_graph_scope: { solo: null, hidden: [] },
+    graph_rewalk: null,
+    set_graph_order: null,
+    repo_submodules: [],
+    patch_range_size: 3,
+    compare_commits: [],
+    commit_detail: null,
+    repo_status: { entries: [], conflicted: [] },
+    repo_operation: {
+      state: 'clean',
+      labels: { ours: 'ours', theirs: 'theirs', swapped: false },
+      progress: null,
+      headName: null,
+      stoppedAt: null,
+      interactive: false,
+      resumable: true,
+    },
+    repo_conflicts: [],
+    // A remote, as nearly every repository has, so fetch, pull and push are offered.
+    remote_list: [
+      {
+        name: 'origin',
+        fetchUrl: '/srv/origin.git',
+        pushUrls: ['/srv/origin.git'],
+        pushesWhereItFetches: true,
+      },
+    ],
+    hosting_status: { host: null, detail: 'no remotes', token: 'none' },
+    hosting_pull_requests: [],
+    session_get: { tabs: [{ id: 1, path: REPO, group: null }], active: 1, groups: [] },
+    tab_open: { tabs: [{ id: 1, path: REPO, group: null }], active: 1, groups: [] },
+    tab_activate: { tabs: [{ id: 1, path: REPO, group: null }], active: 1, groups: [] },
+    // The commit box checks what is typed in it; nothing here is misspelt unless a test says so.
+    spelling_check: { summary: [], body: [] },
+    spelling_suggest: [],
+    spelling_learn: null,
+    ...over,
+  };
+}
+
+/** master following origin/master, as a clone's own branch does. */
+function masterFollowsOrigin() {
+  const ref = (name: string, short: string, kind: Record<string, string>, row: number) => ({
+    name,
+    short,
+    kind,
+    target: frameOids[row] ?? 'c'.repeat(40),
+    peeled: null,
+    upstream: null as string | null,
+    ahead: 0,
+    behind: 0,
+    row,
+  });
+  return [
+    { ...ref('refs/heads/master', 'master', { kind: 'local_branch' }, 0), upstream: 'origin/master' },
+    ref('refs/remotes/origin/master', 'origin/master', { kind: 'remote_branch', remote: 'origin' }, 1),
+  ];
+}
+
+/** What a force of master would stand on, which is also what says where its push went. */
+const MASTER_PLAN = {
+  lease: { remote: 'origin', branch: 'master', expect: 'a'.repeat(40), tip: 'b'.repeat(40), urls: ['/srv/origin.git'] },
+  replaces: { kind: 'unproven' },
+};
+
+/** Enough of an ssh answer for the pane to render. */
+function sshScopes() {
+  const blank = { useAgent: true, privateKey: '', publicKey: '', command: null, credentialHelper: '' };
+  const local = { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null };
+  return { effective: blank, global: blank, local };
+}
+
+/** The same for signing. */
+function signingScopes() {
+  const blank = { format: 'openpgp', program: '', key: '', signCommits: false, signTags: false };
+  return { effective: blank, global: blank, local: {} };
+}
+
+function wire(over: Record<string, unknown> = {}) {
+  const table = answers(over);
+  invoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+    if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+    // An answer that is an error is one the engine refuses to give, which is a case the window
+    // has to survive as much as any other.
+    const answer = table[cmd];
+    if (answer instanceof Error) throw answer;
+    // A function answers about what was asked, for a command whose reply has to differ per
+    // revision: one commit_detail for every commit would make two rows indistinguishable.
+    return typeof answer === 'function' ? answer(args) : answer;
+  });
+}
+
+async function shell(over: Record<string, unknown> = {}) {
+  wire(over);
+  const view = render(App);
+  await waitFor(() => {
+    if (view.container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+  });
+  return view;
+}
+
+/** The gear opens a menu; Settings is its first item. */
+async function openSettings(view: { getByLabelText: (label: string) => HTMLElement }) {
+  await fireEvent.click(view.getByLabelText('Settings'));
+  const item = await waitFor(() => {
+    const found = [...document.querySelectorAll('.menu button.row')].find((b) =>
+      b.textContent?.includes('Settings…'),
+    );
+    if (!found) throw new Error('no settings item yet');
+    return found as HTMLElement;
+  });
+  await fireEvent.click(item);
+}
+
+const sentActions = () =>
+  invoke.mock.calls
+    .filter(([cmd]) => cmd === 'repo_action')
+    .map(([, args]) => (args as { action: { kind: string } }).action);
+
+const bref = (name: string, short: string, kind: Record<string, string>, row: number, upstream: string | null = null) => ({
+  name,
+  short,
+  kind,
+  target: frameOids[row] ?? 'd'.repeat(40),
+  peeled: null,
+  upstream,
+  ahead: 0,
+  behind: 0,
+  row,
+});
+
+const OTHER = '/other';
+const REJECTED = 'refs/heads/master -> refs/heads/master [rejected] (non-fast-forward)';
+
+/** Two tabs, REPO and OTHER, with a session that closes, opens and steps into submodules. */
+function twoTabs(over: Record<string, unknown> = {}) {
+  let tabsNow: Array<{ id: number; path: string; group: null; submodule?: string | null }> = [
+    { id: 1, path: REPO, group: null, submodule: null },
+    { id: 2, path: OTHER, group: null, submodule: null },
+  ];
+  let active = 1;
+  let next = 3;
+  const session = () => ({ tabs: tabsNow.map((t) => ({ ...t })), active, groups: [] });
+  const table = answers({
+    start_page: { recent: [], cloneDefault: '/home/me' },
+    recent_repos: [{ path: REPO, name: 'repo', opened: 1_756_000_000, missing: false }],
+    ssh_keys: [],
+    session_get: () => session(),
+    tab_activate: (a: { id: number }) => {
+      active = Number(a.id);
+      return session();
+    },
+    tab_close: (a: { id: number }) => {
+      tabsNow = tabsNow.filter((t) => t.id !== Number(a.id));
+      active = tabsNow[0]?.id ?? 0;
+      return session();
+    },
+    tab_open: (a: { path: string }) => {
+      const there = tabsNow.find((t) => t.path === a.path);
+      if (there) {
+        there.submodule = null;
+        active = there.id;
+      } else {
+        tabsNow = [...tabsNow, { id: next, path: a.path, group: null, submodule: null }];
+        active = next;
+        next += 1;
+      }
+      return session();
+    },
+    tab_enter_submodule: (a: { id: number; path: string }) => {
+      const t = tabsNow.find((x) => x.id === Number(a.id));
+      if (t) t.submodule = a.path;
+      return session();
+    },
+    tab_leave_submodule: (a: { id: number }) => {
+      const t = tabsNow.find((x) => x.id === Number(a.id));
+      if (t) t.submodule = null;
+      return session();
+    },
+    open_repo: (a: { path: string }) => ({ path: a.path, gitDir: `${a.path}/.git`, gitVersion: '2.43.0', head: { kind: 'branch', name: 'master' }, state: 'clean', commitGraph: true }),
+    repo_refs: (a: { path: string }) =>
+      a.path === REPO
+        ? [bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0, 'origin/master'), bref('refs/remotes/origin/master', 'origin/master', { kind: 'remote_branch', remote: 'origin' }, 1)]
+        : [],
+    repo_submodules: (a: { path: string }) =>
+      a.path === REPO ? [{ name: 'lib', path: 'lib', url: '/srv/lib.git', pinned: '0'.repeat(40), initialised: true }] : [],
+    force_plan: { lease: { remote: 'origin', branch: 'master', expect: 'a'.repeat(40), tip: 'b'.repeat(40), urls: ['/srv/origin.git'] }, replaces: { kind: 'unproven' } },
+    unpushed_merges: false,
+    ...over,
+  });
+  invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+    if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+    const answer = table[cmd];
+    if (answer instanceof Error) throw answer;
+    return typeof answer === 'function' ? (answer as (x: unknown) => unknown)(args) : answer;
+  });
+  return render(App);
+}
+
+async function rowsUp(container: HTMLElement) {
+  await waitFor(() => {
+    if (container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+  });
+}
+
+const opensOf = (path: string) =>
+  invoke.mock.calls.filter(([cmd, a]) => cmd === 'open_repo' && (a as { path: string }).path === path).length;
+
+function heldPush() {
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const repo_action = async (args: { action: { kind: string } }) => {
+    if (args.action.kind !== 'push') return { what: args.action.kind, conflicted: false, stopped: false, message: '' };
+    await held;
+    return { what: 'push', conflicted: true, stopped: false, message: REJECTED };
+  };
+  return { release: () => release(), repo_action };
+}
+
+async function pushFromToolbar(container: HTMLElement) {
+  await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+  const push = [...container.querySelectorAll('.actions button')].find((b) => b.textContent?.trim() === 'Push') as HTMLButtonElement;
+  await fireEvent.click(push);
+  await waitFor(() => {
+    if (!sentActions().some((a) => a.kind === 'push')) throw new Error('no push yet');
+  });
+}
+
+function refusalQuestion(container: HTMLElement) {
+  const dialog = [...container.querySelectorAll('[role="dialog"]')].find((d) => d.textContent?.includes('The remote refused it'));
+  return dialog ? 'asked' : 'not asked';
+}
+
+describe('what puts a repository away, and what does not', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('a tab switch away and back still gets the refusal question', async () => {
+    const push = heldPush();
+    const { container } = twoTabs({ repo_action: push.repo_action });
+    await rowsUp(container);
+    await pushFromToolbar(container);
+    const tabs = [...container.querySelectorAll('nav.bar .tab .pick')];
+    await fireEvent.click(tabs[1] as HTMLElement);
+    await waitFor(() => {
+      if (opensOf(OTHER) < 1) throw new Error('other not open');
+    });
+    await rowsUp(container);
+    await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][0] as HTMLElement);
+    await waitFor(() => {
+      if (opensOf(REPO) < 2) throw new Error('repo not back');
+    });
+    await rowsUp(container);
+    await new Promise((r) => setTimeout(r, 50));
+    push.release();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(refusalQuestion(container)).toBe('asked');
+  });
+
+  it('a step into a submodule and back, in the same tab, still gets the refusal question', async () => {
+    const push = heldPush();
+    const { container } = twoTabs({ repo_action: push.repo_action });
+    await rowsUp(container);
+    await pushFromToolbar(container);
+    const row = await waitFor(() => {
+      const found = [...container.querySelectorAll('[data-section="submodules"] li .row')];
+      if (found.length === 0) throw new Error('no submodules listed');
+      return found[0] as HTMLElement;
+    });
+    await fireEvent.click(row.querySelector('.dots') as HTMLElement);
+    const open = await waitFor(() => {
+      const found = [...document.querySelectorAll('.menu .label')].find((e) => e.textContent?.trim() === 'Open this submodule');
+      if (!found) throw new Error('no open item');
+      return found as HTMLElement;
+    });
+    await fireEvent.click(open);
+    await waitFor(() => {
+      if (opensOf(`${REPO}/lib`) < 1) throw new Error('submodule not open');
+    });
+    await rowsUp(container);
+    const back = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[aria-label="Back to repo"]');
+      if (!found) throw new Error('no back: ' + [...container.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label')).join('|'));
+      return found;
+    });
+    await fireEvent.click(back);
+    await waitFor(() => {
+      if (opensOf(REPO) < 2) throw new Error('repo not back');
+    });
+    await rowsUp(container);
+    await new Promise((r) => setTimeout(r, 50));
+    push.release();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(refusalQuestion(container)).toBe('asked');
+  });
+});
+
+describe('the host account sheet after its server is placed', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  const GITEA = { host: { kind: 'gitea', origin: 'https://git.example.invalid', owner: 'ada', repo: 'notes' }, detail: null, token: 'none' };
+  const GITHUB = { host: { kind: 'github', origin: 'https://github.com', owner: 'bob', repo: 'other' }, detail: null, token: 'none' };
+
+  async function placeAndWait(container: HTMLElement) {
+    const place = await waitFor(() => {
+      const found = container.querySelector<HTMLButtonElement>('button[title="Say what git.example.invalid runs"]');
+      if (!found) throw new Error('no server to place');
+      return found;
+    });
+    await fireEvent.click(place);
+    const what = await waitFor(() => {
+      const found = [...container.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === 'Gitea or Forgejo');
+      if (!found) throw new Error('no question');
+      return found;
+    });
+    await fireEvent.click(what);
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'hosting_declare')).toBe(true));
+  }
+
+  function declaredLater() {
+    let release: (v: unknown) => void = () => undefined;
+    const held = new Promise((resolve) => {
+      release = resolve;
+    });
+    return { release: (v: unknown) => release(v), hosting_declare: () => held };
+  }
+
+  it('opens no sign-in sheet over another tab chosen while the answer was kept, and sends no token to that tab\'s host', async () => {
+    const declare = declaredLater();
+    const { container } = twoTabs({
+      hosting_status: (a: { path: string }) => (a.path === REPO ? { host: null, detail: null, token: 'none', unplaced: 'git.example.invalid' } : GITHUB),
+      hosting_declare: declare.hosting_declare,
+      hosting_login: (a: { path: string }) => (a.path === OTHER ? { ...GITHUB, token: 'own' } : { ...GITEA, token: 'own' }),
+    });
+    await rowsUp(container);
+    await placeAndWait(container);
+    await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][1] as HTMLElement);
+    await waitFor(() => {
+      if (opensOf(OTHER) < 1) throw new Error('other not open');
+    });
+    await rowsUp(container);
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd, a]) => cmd === 'hosting_status' && (a as { path: string }).path === OTHER)).toBe(true));
+    await new Promise((r) => setTimeout(r, 50));
+    declare.release(GITEA);
+    await new Promise((r) => setTimeout(r, 200));
+    const sheet = container.ownerDocument.querySelector<HTMLElement>('[aria-label$=" account"]');
+    const shown = sheet ? { label: sheet.getAttribute('aria-label'), where: sheet.querySelector('.where')?.textContent } : null;
+    const field = sheet?.querySelector<HTMLInputElement>('input[type="password"]');
+    if (field) {
+      await fireEvent.input(field, { target: { value: 'gitea-token-for-git.example.invalid' } });
+      await fireEvent.click([...(sheet as HTMLElement).querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Sign in') as HTMLElement);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const logins = invoke.mock.calls.filter(([cmd]) => cmd === 'hosting_login').map(([, a]) => a);
+    expect({ front: container.querySelector('.crumb, .toolbar')?.textContent?.includes('other') ?? 'unknown', shown, logins }).toEqual({ front: true, shown: null, logins: [] });
+  });
+
+  it('opens no sign-in sheet once its tab closed beside another and the repository was reopened', async () => {
+    const declare = declaredLater();
+    const { container } = twoTabs({
+      hosting_status: (a: { path: string }) => (a.path === REPO ? { host: null, detail: null, token: 'none', unplaced: 'git.example.invalid' } : { host: null, detail: 'no remotes', token: 'none' }),
+      hosting_declare: declare.hosting_declare,
+    });
+    await rowsUp(container);
+    await placeAndWait(container);
+    const close = [...document.querySelectorAll<HTMLElement>('button')].find((b) => b.getAttribute('aria-label') === 'Close repo (Ctrl W)');
+    await fireEvent.click(close as HTMLElement);
+    await waitFor(() => {
+      if (opensOf(OTHER) < 1) throw new Error('other not open');
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    await fireEvent.keyDown(window, { key: 't', ctrlKey: true });
+    const line = await waitFor(() => {
+      const found = [...container.querySelectorAll<HTMLButtonElement>('.start button.repo')].find((b) => b.title === REPO);
+      if (!found) throw new Error('no recent entry');
+      return found;
+    });
+    await fireEvent.click(line);
+    await waitFor(() => {
+      if (opensOf(REPO) < 2) throw new Error('not reopened');
+    });
+    await rowsUp(container);
+    await new Promise((r) => setTimeout(r, 50));
+    declare.release(GITEA);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(container.ownerDocument.querySelector('[aria-label="Gitea account"]')).toBeNull();
+  });
+});
+
+describe('a key test begun before a profile switch onto the same repository', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+  const BLANK = {
+    user: { name: null, email: null },
+    ssh: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
+    signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
+  };
+  const registry = (current: string) => ({
+    current,
+    profiles: [
+      { id: 'personal', name: 'Personal', colour: 'lane1', settings: BLANK },
+      { id: 'work', name: 'Work', colour: 'lane3', settings: BLANK },
+    ],
+  });
+  const AGENT = { useAgent: true, privateKey: '', publicKey: '', command: null, credentialHelper: '' };
+  const SCOPES = {
+    effective: AGENT,
+    global: AGENT,
+    local: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
+    inherited: null,
+    remotes: ['origin'],
+  };
+
+  async function pane(container: HTMLElement, name: string) {
+    const button = await waitFor(() => {
+      const found = [...container.ownerDocument.querySelectorAll<HTMLButtonElement>('.prefs nav button.pane, nav button.pane')].find((b) => b.textContent?.trim() === name);
+      if (!found) throw new Error(`no ${name} pane`);
+      return found;
+    });
+    await fireEvent.click(button);
+  }
+
+  it('asks nothing about a host, and trusts nothing, once the profile has changed', async () => {
+    let profile = 'work';
+    const missing = new Set<string>();
+    let fail: (e: unknown) => void = () => undefined;
+    const table = answers({
+      profile_list: () => registry(profile),
+      profile_switch: () => {
+        profile = 'personal';
+        return { registry: registry('personal'), session: { tabs: [{ id: 9, path: REPO, group: null }], groups: [], active: 9 }, recents: [] };
+      },
+      ssh_read: SCOPES,
+      ssh_read_app: AGENT,
+      ssh_keys: [],
+      signing_read: signingScopes(),
+      repo_config_read: null,
+      experimental_git: { chosen: { kind: 'system' }, candidates: [], effective: '/usr/bin/git' },
+      repo_identity: { effective: { name: 'Ada', email: 'ada@example.invalid' }, local: { name: null, email: null } },
+      ssh_test: () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+      ssh_trust_host_key: null,
+    });
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (!(cmd in table)) {
+        missing.add(cmd);
+        throw new Error(`unstubbed command ${cmd}`);
+      }
+      const answer = table[cmd];
+      if (answer instanceof Error) throw answer;
+      return typeof answer === 'function' ? (answer as (x: unknown) => unknown)(args) : answer;
+    });
+    const view = render(App);
+    await rowsUp(view.container);
+    await openSettings(view);
+    await pane(view.container, 'SSH');
+    const test = await waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Test this key');
+      if (!found || found.disabled) throw new Error('no test button');
+      return found;
+    });
+    await fireEvent.click(test);
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'ssh_test')).toBe(true));
+    await pane(view.container, 'Profiles');
+    const switchTo = await waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Switch to');
+      if (!found) throw new Error('no switch; panes: ' + [...document.querySelectorAll('nav button.pane')].map((b) => b.textContent?.trim() + (b.classList.contains('on') ? '*' : '')).join(',') + ' page: ' + [...document.querySelectorAll('.prefs .page')].map((p) => (p.textContent ?? '').slice(0, 400)).join(' ### '));
+      return found;
+    });
+    await fireEvent.click(switchTo);
+    await waitFor(() => {
+      if (!view.container.querySelector('.strip .chip')?.textContent?.includes('Personal')) throw new Error('still work');
+    });
+    await rowsUp(view.container);
+    await waitFor(() => {
+      if (invoke.mock.calls.filter(([cmd]) => cmd === 'ssh_read').length < 2) throw new Error('ssh pane not read again');
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    fail({
+      code: 'unknown_host_key',
+      message: 'Host key verification failed.',
+      hostKey: { host: 'git.example.invalid', kind: 'ED25519', fingerprint: 'SHA256:abc' },
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    const asked = document.body.textContent?.includes('Trust git.example.invalid?') ?? false;
+    const trust = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === 'Trust');
+    if (trust) {
+      await new Promise((r) => setTimeout(r, 600));
+      await fireEvent.click(trust);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect({
+      profile,
+      asked,
+      trusted: invoke.mock.calls.filter(([cmd]) => cmd === 'ssh_trust_host_key').length,
+      tests: invoke.mock.calls.filter(([cmd]) => cmd === 'ssh_test').length,
+    }).toEqual({ profile: 'personal', asked: false, trusted: 0, tests: 1 });
+  });
+});
+
+describe('removing a profile that is not the current one', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+  const BLANK = {
+    user: { name: null, email: null },
+    ssh: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
+    signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
+  };
+  const registry = (current: string, gone: string | null = null) => ({
+    current,
+    profiles: [
+      { id: 'personal', name: 'Personal', colour: 'lane1', settings: BLANK },
+      { id: 'work', name: 'Work', colour: 'lane3', settings: BLANK },
+    ].filter((p) => p.id !== gone),
+  });
+
+  it('still asks about the push that was running in the repository that never left the front', async () => {
+    let gone: string | null = null;
+    const push = heldPush();
+    const table = answers({
+      profile_list: () => registry('work', gone),
+      profile_delete: (a: { id: string }) => {
+        gone = a.id;
+        return { registry: registry('work', gone), session: { tabs: [{ id: 1, path: REPO, group: null }], groups: [], active: 1 }, recents: [] };
+      },
+      ssh_read: sshScopes(),
+      ssh_read_app: { useAgent: true, privateKey: '', publicKey: '', command: null, credentialHelper: '' },
+      ssh_keys: [],
+      signing_read: signingScopes(),
+      experimental_git: { chosen: { kind: 'system' }, candidates: [], effective: '/usr/bin/git' },
+      repo_identity: { effective: { name: 'Ada', email: 'ada@example.invalid' }, local: { name: null, email: null } },
+      repo_refs: [bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0, 'origin/master'), bref('refs/remotes/origin/master', 'origin/master', { kind: 'remote_branch', remote: 'origin' }, 1)],
+      force_plan: { lease: { remote: 'origin', branch: 'master', expect: 'a'.repeat(40), tip: 'b'.repeat(40), urls: ['/srv/origin.git'] }, replaces: { kind: 'unproven' } },
+      unpushed_merges: false,
+      repo_action: push.repo_action,
+    });
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+      const answer = table[cmd];
+      if (answer instanceof Error) throw answer;
+      return typeof answer === 'function' ? (answer as (x: unknown) => unknown)(args) : answer;
+    });
+    const view = render(App);
+    await rowsUp(view.container);
+    await pushFromToolbar(view.container);
+    await openSettings(view);
+    await fireEvent.click(await waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>('nav button.pane')].find((b) => b.textContent?.trim() === 'Profiles');
+      if (!found) throw new Error('no profiles pane');
+      return found;
+    }));
+    const remove = await waitFor(() => {
+      const row = [...document.querySelectorAll('.prefs li')].find((li) => li.textContent?.includes('Personal'));
+      const found = row ? [...row.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Remove') : undefined;
+      if (!found) throw new Error('no remove');
+      return found;
+    });
+    await fireEvent.click(remove);
+    const yes = await waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === 'Yes');
+      if (!found) throw new Error('no confirm');
+      return found;
+    });
+    await fireEvent.click(yes);
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'profile_delete')).toBe(true));
+    await new Promise((r) => setTimeout(r, 100));
+    await rowsUp(view.container);
+    await fireEvent.click([...document.querySelectorAll<HTMLButtonElement>('.prefs button.shut')][0] as HTMLElement);
+    await new Promise((r) => setTimeout(r, 50));
+    push.release();
+    await new Promise((r) => setTimeout(r, 300));
+    expect({ profile: view.container.querySelector('.strip .chip')?.textContent?.trim(), opens: opensOf(REPO), question: refusalQuestion(view.container) }).toEqual({ profile: 'Work', opens: 1, question: 'asked' });
+  });
+});
+
+describe('a host-trust question for a pull, with a submodule or another tab in front', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  async function run(container: HTMLElement, away: 'tab' | 'submodule', fail: () => (e: unknown) => void) {
+    await rowsUp(container);
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+    await fireEvent.click(container.querySelector('[aria-label="Pull"]') as HTMLButtonElement);
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'repo_action')).toBe(true));
+    if (away === 'tab') {
+      await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][1] as HTMLElement);
+      await waitFor(() => {
+        if (opensOf(OTHER) < 1) throw new Error('other not open');
+      });
+    } else {
+      const row = await waitFor(() => {
+        const found = [...container.querySelectorAll('[data-section="submodules"] li .row')];
+        if (found.length === 0) throw new Error('no submodules listed');
+        return found[0] as HTMLElement;
+      });
+      await fireEvent.click(row.querySelector('.dots') as HTMLElement);
+      await fireEvent.click(await waitFor(() => {
+        const found = [...document.querySelectorAll('.menu .label')].find((e) => e.textContent?.trim() === 'Open this submodule');
+        if (!found) throw new Error('no open item');
+        return found as HTMLElement;
+      }));
+      await waitFor(() => {
+        if (opensOf(`${REPO}/lib`) < 1) throw new Error('submodule not open');
+      });
+    }
+    await rowsUp(container);
+    await new Promise((r) => setTimeout(r, 50));
+    fail()({
+      code: 'unknown_host_key',
+      message: 'Host key verification failed.',
+      hostKey: { host: 'git.example.invalid', kind: 'ED25519', fingerprint: 'SHA256:abc' },
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    return document.body.textContent?.includes('Trust git.example.invalid?') ? 'asked' : 'not asked';
+  }
+
+  for (const away of ['tab', 'submodule'] as const) {
+    it(`asks it with ${away === 'tab' ? 'another tab' : 'a submodule of the same tab'} in front`, async () => {
+      let fail: (e: unknown) => void = () => undefined;
+      const { container } = twoTabs({
+        ssh_trust_host_key: null,
+        repo_action: () =>
+          new Promise((_, reject) => {
+            fail = reject;
+          }),
+      });
+      expect(await run(container, away, () => fail)).toBe('asked');
+    });
+  }
+});
