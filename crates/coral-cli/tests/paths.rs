@@ -134,3 +134,180 @@ fn a_working_tree_removed_from_a_subfolder_is_the_one_there() {
     assert!(!repo.path().join("sub/wt").exists());
     assert!(repo.path().join("wt/.git").exists());
 }
+
+/// `README.md` at the top and in `docs`, both changed by "two", the top one alone by "top only",
+/// and each edited on disk since.
+fn one_name_in_two_folders() -> TestRepo {
+    let repo = TestRepo::new()
+        .write("README.md", "top one\n")
+        .write("docs/README.md", "docs one\n")
+        .commit("one")
+        .write("README.md", "top two\n")
+        .write("docs/README.md", "docs two\n")
+        .commit("two")
+        .write("README.md", "top three\n")
+        .commit("top only");
+    std::fs::write(repo.path().join("README.md"), "top edit\n").unwrap();
+    std::fs::write(repo.path().join("docs/README.md"), "docs edit\n").unwrap();
+    repo
+}
+
+fn read(repo: &TestRepo, path: &str) -> String {
+    std::fs::read_to_string(repo.path().join(path)).unwrap()
+}
+
+fn succeeded(out: &std::process::Output) -> String {
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    text
+}
+
+/// Run in `docs`, the edit to the top level's `README.md` went and `docs/README.md` stayed, and
+/// a discard cannot be undone.
+#[test]
+fn a_path_discarded_in_a_subfolder_is_that_folder_s() {
+    let repo = one_name_in_two_folders();
+
+    succeeded(&coral_in(
+        &repo.path().join("docs"),
+        &["discard", "README.md"],
+    ));
+
+    assert_eq!(read(&repo, "docs/README.md"), "docs two\n");
+    assert_eq!(read(&repo, "README.md"), "top edit\n");
+}
+
+#[test]
+fn a_hunk_discarded_in_a_subfolder_is_that_folder_s() {
+    let repo = one_name_in_two_folders();
+
+    succeeded(&coral_in(
+        &repo.path().join("docs"),
+        &["discard", "--file", "README.md", "--hunk", "0"],
+    ));
+
+    assert_eq!(read(&repo, "docs/README.md"), "docs two\n");
+    assert_eq!(read(&repo, "README.md"), "top edit\n");
+}
+
+#[test]
+fn a_path_taken_in_a_subfolder_is_that_folder_s() {
+    let repo = one_name_in_two_folders();
+
+    succeeded(&coral_in(
+        &repo.path().join("docs"),
+        &["take", "HEAD~2", "--path", "README.md"],
+    ));
+
+    assert_eq!(read(&repo, "docs/README.md"), "docs one\n");
+    assert_eq!(read(&repo, "README.md"), "top edit\n");
+}
+
+#[test]
+fn paths_staged_in_a_subfolder_are_that_folder_s() {
+    for args in [
+        &["stage", "README.md"][..],
+        &["stage", "--file", "README.md", "--hunk", "0"],
+        &["stage", "."],
+    ] {
+        let repo = one_name_in_two_folders();
+
+        succeeded(&coral_in(&repo.path().join("docs"), args));
+
+        assert_eq!(
+            repo.git(["diff", "--cached", "--name-only"]),
+            "docs/README.md",
+            "{args:?}"
+        );
+    }
+}
+
+/// `..` climbs out of the folder the way the shell does, and no further than the top.
+#[test]
+fn a_path_above_a_subfolder_is_read_from_there_and_not_past_the_top() {
+    let repo = one_name_in_two_folders();
+    let docs = repo.path().join("docs");
+
+    succeeded(&coral_in(&docs, &["discard", "../README.md"]));
+    let outside = coral_in(&docs, &["discard", "../../README.md"]);
+
+    assert_eq!(read(&repo, "README.md"), "top three\n");
+    assert!(!outside.status.success());
+    assert_eq!(read(&repo, "docs/README.md"), "docs edit\n");
+}
+
+#[test]
+fn paths_read_in_a_subfolder_are_that_folder_s() {
+    let repo = one_name_in_two_folders();
+    let docs = repo.path().join("docs");
+
+    let diff = succeeded(&coral_in(&docs, &["diff", "README.md"]));
+    let log = succeeded(&coral_in(&docs, &["log", "--path", "README.md"]));
+    let blame = succeeded(&coral_in(&docs, &["blame", "README.md"]));
+    let grep = succeeded(&coral_in(&docs, &["grep", "docs", "--", "README.md"]));
+    let lines = succeeded(&coral_in(
+        &docs,
+        &["log", "--path", "README.md", "--lines", "1,1"],
+    ));
+
+    assert!(diff.contains("docs/README.md"), "{diff}");
+    assert!(!log.contains("top only"), "{log}");
+    assert!(!blame.contains("top only"), "{blame}");
+    assert!(grep.contains("docs/README.md"), "{grep}");
+    assert!(!lines.contains("top only"), "{lines}");
+}
+
+/// `--repo` naming the `.git` folder is the repository holding it, and a working tree added
+/// from it went inside `.git`.
+#[test]
+fn a_working_tree_added_with_the_git_folder_named_goes_beside_it() {
+    let repo = TestRepo::new().write("x", "one\n").commit("first");
+    let elsewhere = tempfile::tempdir().unwrap();
+    let named = repo.path().join(".git");
+
+    succeeded(&coral_in(
+        elsewhere.path(),
+        &[
+            "--repo",
+            named.to_str().unwrap(),
+            "worktree-add",
+            "wt",
+            "--branch",
+            "nb",
+        ],
+    ));
+
+    assert!(repo.path().join("wt/.git").exists());
+    assert!(!repo.path().join(".git/wt").exists());
+}
+
+/// `docs/README.md` in conflict and the top level's not: from `docs`, the top level's was the
+/// one asked about, and refused as having no conflict.
+#[test]
+fn a_conflict_resolved_in_a_subfolder_is_that_folder_s() {
+    let repo = TestRepo::new()
+        .write("README.md", "top\n")
+        .write("docs/README.md", "base\n")
+        .commit("base");
+    repo.git(["checkout", "--quiet", "-b", "side"]);
+    let repo = repo.write("docs/README.md", "side\n").commit("side");
+    repo.git(["checkout", "--quiet", "main"]);
+    let repo = repo.write("docs/README.md", "main\n").commit("main");
+    let merged = repo.command(["merge", "--quiet", "side"]).output().unwrap();
+    assert!(!merged.status.success(), "the merge stops on the conflict");
+    let docs = repo.path().join("docs");
+
+    let shown = succeeded(&coral_in(&docs, &["conflict-show", "README.md"]));
+    succeeded(&coral_in(
+        &docs,
+        &["conflict-resolve", "README.md", "--how", "theirs"],
+    ));
+
+    assert!(shown.contains("side"), "{shown}");
+    assert_eq!(read(&repo, "docs/README.md"), "side\n");
+    assert_eq!(read(&repo, "README.md"), "top\n");
+}

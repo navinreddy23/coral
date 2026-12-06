@@ -122,7 +122,8 @@ pub async fn list(path: &Path) -> Result<ConflictList, CoralError> {
 /// [`CoralError::Refused`] if the path is not conflicted.
 pub async fn show(path: &Path, file: &str) -> Result<Blocks, CoralError> {
     let (runner, loc) = open(path).await?;
-    loc.conflict_blocks(&runner, file).await
+    let file = crate::typed_path::file_from_top(&loc, path, file)?;
+    loc.conflict_blocks(&runner, &file).await
 }
 
 /// Resolves one file.
@@ -131,6 +132,8 @@ pub async fn show(path: &Path, file: &str) -> Result<Blocks, CoralError> {
 /// [`CoralError::Refused`] if the choice is impossible for that file.
 pub async fn resolve(path: &Path, file: &str, how: How) -> Result<Resolved, CoralError> {
     let (runner, loc) = open(path).await?;
+    let file = crate::typed_path::file_from_top(&loc, path, file)?;
+    let file = file.as_str();
     match how {
         How::Ours => loc.resolve(&runner, file, &Resolution::TakeOurs).await?,
         How::Theirs => loc.resolve(&runner, file, &Resolution::TakeTheirs).await?,

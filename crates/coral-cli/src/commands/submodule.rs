@@ -75,11 +75,15 @@ pub struct NewSubmodule {
 pub async fn add(path: &Path, new: &NewSubmodule) -> Result<Added, CoralError> {
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
+    let at = match new.path.as_deref() {
+        Some(typed) => Some(crate::typed_path::file_from_top(&loc, path, typed)?),
+        None => None,
+    };
     let submodule = loc
         .submodule_add(
             &runner,
             &new.url,
-            new.path.as_deref(),
+            at.as_deref(),
             new.branch.as_deref(),
             new.ssh_key.as_deref(),
         )
@@ -102,6 +106,8 @@ pub async fn init(
 ) -> Result<crate::commands::write::Done, CoralError> {
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
+    let only = crate::typed_path::from_top(&loc, path, only)?;
+    let only = only.as_slice();
     loc.submodule_init(&runner, only, !remote, remote).await?;
     let which = match only {
         [] => "every submodule".to_owned(),

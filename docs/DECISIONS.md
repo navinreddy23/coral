@@ -1223,3 +1223,14 @@ top rows would need 107 lines each, drawn whole, and git.git's 138, against 94 a
 where most of them are a branch's own run. GitKraken draws all of them, about a hundred lanes,
 and the graph scrolls sideways. Coral keeps the column to 31 lanes, fitted into a third of the
 pane, and gives up the lines furthest from their commits.
+
+## A path typed at the command line is read from the folder it was typed in
+
+`coral` runs git at the top of the work tree, so a path handed on as typed was the top level's:
+`coral discard README.md` run in `docs` threw away the top level's edits to its `README.md`,
+which nothing brings back, and `take`, `stage`, `blame` and the rest read or wrote the wrong
+file the same way. A path in the work tree is taken from the folder the command ran in, or the
+one `--repo` names, to a path from the top, `.` and `..` by their names as git takes them out of
+a pathspec; one that climbs above the top is refused. A file on disk, a patch or a new working
+tree's folder, is read from that folder too. A `--repo` naming the `.git` folder is the
+repository holding it, as everywhere else, and a working tree added from one went inside `.git`.

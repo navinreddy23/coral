@@ -20,8 +20,12 @@ pub struct Log {
 pub async fn run(path: &Path, q: &LogQuery) -> Result<Log, CoralError> {
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
+    let mut q = q.clone();
+    if let Some(typed) = q.path.take() {
+        q.path = Some(crate::typed_path::file_from_top(&loc, path, &typed)?);
+    }
     Ok(Log {
-        commits: loc.log(&runner, q).await?,
+        commits: loc.log(&runner, &q).await?,
     })
 }
 
@@ -48,8 +52,9 @@ pub async fn lines(
     };
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
+    let file = crate::typed_path::file_from_top(&loc, path, file)?;
     Ok(Log {
-        commits: loc.line_history(&runner, rev, file, lines, limit).await?,
+        commits: loc.line_history(&runner, rev, &file, lines, limit).await?,
     })
 }
 
