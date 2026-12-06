@@ -166,13 +166,20 @@ fn is_bare(folder: &std::path::Path) -> bool {
 
 // git opens a submodule's folder that is a link through it: `git rm` empties the folder it
 // points at, a work tree elsewhere with its `.git` (dir.c, `remove_dir_recursively`), and a
-// side checked out moves that repository's HEAD before `git add` records the link itself.
-fn refuse_a_link(folder: &std::path::Path, path: &str, what: &str) -> Result<(), CoralError> {
-    if std::fs::symlink_metadata(folder).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err(CoralError::Refused {
-            label: "resolve",
-            detail: format!("{path} is a link to a folder elsewhere, which {what}"),
-        });
+// side checked out moves that repository's HEAD before `git add` records the link itself. A
+// folder above it that is a link leads elsewhere as well.
+fn refuse_a_link(top: &std::path::Path, path: &str, what: &str) -> Result<(), CoralError> {
+    let mut at = top.to_path_buf();
+    for part in std::path::Path::new(path).components() {
+        at.push(part);
+        if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(CoralError::Refused {
+                label: "resolve",
+                detail: format!(
+                    "{path} is reached through a link to a folder elsewhere, which {what}"
+                ),
+            });
+        }
     }
     Ok(())
 }
@@ -391,11 +398,11 @@ impl RepoLocation {
         path: &str,
         held: &[Staged],
     ) -> Result<(), CoralError> {
-        let folder = match self.workdir.as_deref() {
-            Some(top) if held.iter().any(|s| s.mode == GITLINK) => top.join(path),
+        let (folder, top) = match self.workdir.as_deref() {
+            Some(top) if held.iter().any(|s| s.mode == GITLINK) => (top.join(path), top),
             _ => return Ok(()),
         };
-        refuse_a_link(&folder, path, "deleting it would empty")?;
+        refuse_a_link(top, path, "deleting it would empty")?;
         if std::fs::read_dir(&folder).map_or(true, |mut it| it.next().is_none()) {
             return Ok(());
         }
@@ -531,7 +538,7 @@ impl RepoLocation {
         oid: &str,
     ) -> Result<(), CoralError> {
         refuse_a_link(
-            &self.display_path().join(path),
+            self.display_path(),
             path,
             "taking a side would check out there and record as a link",
         )?;

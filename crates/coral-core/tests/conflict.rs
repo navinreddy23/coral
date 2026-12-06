@@ -1169,6 +1169,10 @@ async fn a_side_of_a_submodule_is_its_commit_whatever_a_branch_there_is_named() 
 // A submodule moved to `left` on `side` and to `right` on main from `base`, and the merge of
 // `side` stopped on it. With the base's and `left`'s ids.
 fn submodule_moved_both_ways() -> (TestRepo, String, String) {
+    submodule_moved_both_ways_at("sub")
+}
+
+fn submodule_moved_both_ways_at(at: &str) -> (TestRepo, String, String) {
     let inner = TestRepo::new().write("lib.txt", "base").commit("base");
     let base = inner.git(["rev-parse", "HEAD"]);
     inner.git(["checkout", "--quiet", "-b", "left"]);
@@ -1186,18 +1190,53 @@ fn submodule_moved_both_ways() -> (TestRepo, String, String) {
         "submodule",
         "add",
         inner.path().to_str().unwrap(),
-        "sub",
+        at,
     ]);
     let repo = repo.commit("add the submodule");
 
     repo.git(["checkout", "--quiet", "-b", "side"]);
-    repo.git(["-C", "sub", "checkout", "--quiet", &left]);
+    repo.git(["-C", at, "checkout", "--quiet", &left]);
     let repo = repo.commit("side moves it");
     repo.git(["checkout", "--quiet", "main"]);
-    repo.git(["-C", "sub", "checkout", "--quiet", &right]);
+    repo.git(["-C", at, "checkout", "--quiet", &right]);
     let repo = repo.commit("main moves it");
     repo.command(["merge", "side"]).output().unwrap();
     (repo, base, left)
+}
+
+/// A folder above the submodule that is a link leads there as well: the checkout moved the HEAD
+/// of a clone of the user's own in the folder linked in.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_side_is_not_taken_through_a_parent_folder_that_is_a_link() {
+    let (repo, _base, _left) = submodule_moved_both_ways_at("vendor/sub");
+    let elsewhere = TestRepo::new();
+    let target = elsewhere.path().join("vendor");
+    std::fs::rename(repo.path().join("vendor"), &target).unwrap();
+    let gitdir = repo.path().join(".git/modules/vendor/sub");
+    std::fs::write(
+        target.join("sub/.git"),
+        format!("gitdir: {}\n", gitdir.display()),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&target, repo.path().join("vendor")).unwrap();
+    let head = |at: &std::path::Path| {
+        let out = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(at)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let before = head(&target.join("sub"));
+    let (runner, loc) = open(&repo).await;
+
+    let took = loc
+        .resolve(&runner, "vendor/sub", &Resolution::TakeTheirs)
+        .await;
+
+    assert!(matches!(took, Err(CoralError::Refused { .. })), "{took:?}");
+    assert_eq!(head(&target.join("sub")), before);
 }
 
 /// A conflicted symlink points somewhere; it is not a file with a line in it.
