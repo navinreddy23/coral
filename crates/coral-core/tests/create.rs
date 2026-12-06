@@ -6,6 +6,7 @@
 
 use std::path::Path;
 
+use coral_core::CoralError;
 use coral_core::create::{Cloned, NewRepo, clone, init, is_bundle_file, name_from_url};
 use coral_core::process::GitRunner;
 use coral_core::repo::RepoLocation;
@@ -541,6 +542,31 @@ async fn a_blobless_clone_keeps_the_whole_history() {
     // The promise that makes it partial rather than merely smaller.
     let config = std::fs::read_to_string(made.join(".git/config")).unwrap();
     assert!(config.contains("partialclonefilter"), "{config}");
+}
+
+/// git refuses a source it can take no name from, `.git` alone: named nothing, the clone went
+/// into the folder chosen for it rather than a new one inside it.
+#[tokio::test]
+async fn a_source_that_names_no_folder_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let into = dir.path().join("into");
+    let runner = GitRunner::discover().await.unwrap();
+    for name in [None, Some(String::new())] {
+        let what = Cloned {
+            url: ".git".to_owned(),
+            parent: into.clone(),
+            name,
+            ssh_key: None,
+            depth: None,
+            blobless: false,
+            sparse: false,
+        };
+
+        let made = clone(&runner, &what, |_| {}).await;
+
+        assert!(matches!(made, Err(CoralError::Refused { .. })), "{made:?}");
+        assert!(!into.exists());
+    }
 }
 
 /// A bundle is a file git finds at the name or with `.bundle`; a repository, or a file naming

@@ -79,10 +79,14 @@ impl Cloned {
     /// Where the repository will be, which is what the caller opens afterwards.
     #[must_use]
     pub fn destination(&self) -> PathBuf {
-        self.parent.join(match &self.name {
+        self.parent.join(self.folder_name())
+    }
+
+    fn folder_name(&self) -> String {
+        match &self.name {
             Some(name) => name.clone(),
             None => name_from_url(&self.url, is_bundle_file(Path::new(&self.url))),
-        })
+        }
     }
 }
 
@@ -155,6 +159,14 @@ pub async fn clone<F>(
 where
     F: FnMut(crate::remote::Progress),
 {
+    // git refuses a source it can take no name from, `.git` alone; named nothing, the clone
+    // went into the folder chosen for it.
+    if what.folder_name().trim().is_empty() {
+        return Err(CoralError::Refused {
+            label: "clone",
+            detail: format!("no folder name can be taken from {}; name one", what.url),
+        });
+    }
     let into = what.destination();
     if into.join(".git").exists() {
         return Err(CoralError::AlreadyARepository(into));
@@ -286,7 +298,16 @@ pub fn name_from_url(url: &str, bundle: bool) -> String {
         .find(|part| !part.is_empty())
         .unwrap_or(path);
     let suffix = if bundle { ".bundle" } else { ".git" };
-    last.strip_suffix(suffix).unwrap_or(last).to_owned()
+    folded(last.strip_suffix(suffix).unwrap_or(last))
+}
+
+// git_url_basename's last step: a control character is a space, a run of spaces one, and none
+// at either end.
+fn folded(name: &str) -> String {
+    name.split(|c: char| c <= ' ')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 // The url without its scheme, `user@`, trailing slashes, a trailing `/.git`, or the port after a
@@ -349,6 +370,10 @@ mod tests {
             ("ssh://someone@host", "host"),
             ("host:2222", "host"),
             ("/foo/bar:2222.git", "2222"),
+            ("/x/my  repo.git", "my repo"),
+            ("/x/\ttab.git", "tab"),
+            ("/x/a\u{1}b.git", "a b"),
+            (".git", ""),
         ] {
             assert_eq!(name_from_url(url, false), want, "{url}");
         }
