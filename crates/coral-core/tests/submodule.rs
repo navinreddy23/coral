@@ -1604,3 +1604,34 @@ fn removing_a_copy_of_an_undeclared_submodule_leaves_the_clone_the_first_works_i
         "unpushed"
     );
 }
+
+/// git keeps the spaces a path ends in, and the folder is named with them: trimmed, a repository
+/// already at `lib` was taken in as the submodule, at a commit the URL given does not have.
+#[cfg(unix)]
+#[test]
+fn a_submodule_path_ending_in_a_space_is_added_there() {
+    let inner = TestRepo::new().write("lib.txt", "v1").commit("inner one");
+    let url = inner.path().to_str().unwrap().to_owned();
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    let other = TestRepo::new().write("o.txt", "o").commit("something else");
+    std::fs::rename(other.path(), repo.path().join("lib")).unwrap();
+
+    let bin = tempfile::tempdir().unwrap();
+    let added = run(async {
+        let (_, loc) = located(&repo).await;
+        let runner = cloning_files(bin.path()).await;
+        loc.submodule_add(&runner, &url, Some("lib "), None, None)
+            .await
+            .unwrap()
+    });
+
+    assert_eq!(added.path, "lib ");
+    assert_eq!(
+        repo.git(["-C", "lib", "log", "-1", "--format=%s"]),
+        "something else"
+    );
+    assert_eq!(
+        repo.git(["-C", "lib ", "log", "-1", "--format=%s"]),
+        "inner one"
+    );
+}

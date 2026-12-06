@@ -653,7 +653,9 @@ impl RepoLocation {
             None => self.superproject_ssh(runner).await?.command(),
         };
         let branch = branch.map(str::trim).filter(|b| !b.is_empty());
-        let path = path.map(str::trim).filter(|p| !p.is_empty());
+        // git keeps the spaces a path ends in: trimmed, a repository already at `lib` was taken
+        // in for `lib `, at a commit the URL does not have.
+        let path = path.filter(|p| !p.is_empty());
         let cmd = add_command(
             self.display_path(),
             url.trim(),
