@@ -26,3 +26,28 @@ async fn setting_the_key_leaves_every_other_setting_as_it_was() {
     assert_eq!(local("gpg.format"), "ssh");
     assert_eq!(local("commit.gpgsign"), "true");
 }
+
+/// The working tree's own `config.worktree` sets the format git signs with here, over the
+/// repository's file: a key set with no format named was refused as one for the file's.
+#[tokio::test]
+async fn a_key_is_set_for_the_format_git_signs_with_where_the_working_tree_sets_it() {
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    repo.git(["config", "extensions.worktreeConfig", "true"]);
+    repo.git(["config", "--local", "gpg.format", "openpgp"]);
+    repo.git(["config", "--worktree", "gpg.format", "ssh"]);
+
+    let out = coral_cli::run(argv(
+        &repo,
+        &["--json", "signing-set", "--key", "/keys/new.pub"],
+    ))
+    .await;
+
+    assert_eq!(out.json["ok"], true, "{}", out.json);
+    let local = |key: &str| repo.git(["config", "--local", "--get", key]);
+    assert_eq!(local("user.signingkey"), "/keys/new.pub");
+    assert_eq!(
+        local("gpg.format"),
+        "openpgp",
+        "the repository's file keeps its own"
+    );
+}

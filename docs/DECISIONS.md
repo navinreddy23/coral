@@ -476,7 +476,8 @@ app level drops the repository's own helpers even where an include after them li
 its own, which stays. One the working tree's own `config.worktree` sets is refused, naming
 that file: left there, it went on being used under a save that said it was done.
 `coral signing-set` changes only what it names; the rest, written as unset, stopped commits
-being signed.
+being signed. A key set with no format named is for the format git signs with, the working
+tree's where `config.worktree` sets one: for the repository file's, it was refused.
 
 A pin is a key only word for word. `ssh -i <key>`, with or without `IdentitiesOnly`, lets
 `~/.ssh/config` offer another key first, and a path the shell reads more into (`$HOME`, a
