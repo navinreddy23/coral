@@ -554,11 +554,14 @@ impl RepoLocation {
         rev: &str,
         mode: ResetMode,
     ) -> Result<(), CoralError> {
+        // `--` after it, as for checkout: with no revision of the name, git reset a folder of
+        // that name in the index, and what was staged under it went.
         runner
             .output(
                 GitCommand::write("reset", self.display_path())
                     .args(["reset", "--quiet", mode.flag(), "--end-of-options"])
-                    .arg(rev),
+                    .arg(rev)
+                    .arg("--"),
             )
             .await
             .map(|_| ())

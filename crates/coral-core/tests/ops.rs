@@ -1626,3 +1626,33 @@ async fn a_moved_plain_tag_stays_plain_where_tags_are_signed() {
         repo.git(["rev-parse", "HEAD"])
     );
 }
+
+/// `git reset docs`, with no revision of that name, unstages the folder: what was staged under
+/// it went, said "reset", and moved no ref an undo could bring back.
+#[tokio::test]
+async fn a_name_that_is_only_a_folder_is_not_reset_as_paths() {
+    let repo = TestRepo::new().write("docs/f", "one\n").commit("docs");
+    std::fs::write(repo.path().join("docs/f"), "staged\n").unwrap();
+    repo.git(["add", "docs/f"]);
+    std::fs::write(repo.path().join("docs/f"), "on disk\n").unwrap();
+    let staged = repo.git(["rev-parse", ":docs/f"]);
+    let (runner, loc) = open(&repo).await;
+
+    assert!(loc.reset(&runner, "docs", ResetMode::Mixed).await.is_err());
+
+    assert_eq!(repo.git(["rev-parse", ":docs/f"]), staged);
+}
+
+/// A branch named like a folder beside it: git called the name ambiguous and reset nothing.
+#[tokio::test]
+async fn a_branch_named_like_a_folder_resets_to_the_branch() {
+    let repo = TestRepo::new().write("docs/f", "one\n").commit("docs");
+    repo.git(["branch", "docs"]);
+    let docs = repo.git(["rev-parse", "docs"]);
+    let repo = repo.write("docs/f", "two\n").commit("two");
+    let (runner, loc) = open(&repo).await;
+
+    loc.reset(&runner, "docs", ResetMode::Hard).await.unwrap();
+
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), docs);
+}
