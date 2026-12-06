@@ -6847,6 +6847,58 @@ describe('once the last tab has closed', () => {
 
     expect(document.querySelector('[aria-labelledby="cleanup-title"]')).toBeNull();
   });
+  it('keeps the keys in Preferences when the start page comes up beneath it', async () => {
+    // Clone pressed on a new tab's start page earlier is remembered; the page came up beneath
+    // Preferences with the clone form open, and its field took the focus from Preferences.
+    const { container } = await shell({
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      ssh_keys: [],
+      ssh_read_app: sshScopes().global,
+      tab_close: { tabs: [], active: null, groups: [] },
+      experimental_read: {},
+      signing_read: signingScopes(),
+      ssh_read: sshScopes(),
+      open_requests: [],
+      hosting_open_requests: [],
+    });
+    (document.activeElement as HTMLElement | null)?.blur();
+    await fireEvent.keyDown(document.body, { key: 't', code: 'KeyT', ctrlKey: true });
+    await fireEvent.click(await waitFor(() => {
+      const found = [...container.querySelectorAll<HTMLButtonElement>('.start button.action')].find((b) =>
+        b.textContent?.includes('Clone'),
+      );
+      if (!found) throw new Error('no Clone');
+      return found;
+    }));
+    await fireEvent.click(await waitFor(() => {
+      const found = container.querySelector<HTMLButtonElement>('[aria-label="Close the new tab (Ctrl W)"]');
+      if (!found) throw new Error('no new tab close');
+      return found;
+    }));
+    await waitFor(() => {
+      if (container.querySelector('.start')) throw new Error('start page still up');
+    });
+
+    (document.activeElement as HTMLElement | null)?.blur();
+    await fireEvent.keyDown(document.body, { key: ',', code: 'Comma', ctrlKey: true });
+    const prefs = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[aria-label="Preferences"]');
+      if (!found) throw new Error('no prefs');
+      return found;
+    });
+    const close = [...document.querySelectorAll<HTMLElement>('button')].find((b) =>
+      /^Close .* \(Ctrl W\)$/u.test(b.getAttribute('aria-label') ?? ''),
+    );
+    if (!close) throw new Error('no tab close');
+    await fireEvent.click(close);
+    await waitFor(() => {
+      if (!container.querySelector('.start')) throw new Error('no start page yet');
+    });
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(prefs.contains(document.activeElement)).toBe(true);
+  });
+
   it('asks no host-trust question for a pull that was still running', async () => {
     // Trust ran the pull again in the repository whose tab had closed.
     let fail: (e: unknown) => void = () => undefined;

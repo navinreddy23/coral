@@ -11,6 +11,7 @@
   import SshKeyField from './SshKeyField.svelte';
   import type { CloneHistory } from '../ipc/start';
   import { elidePath } from './path';
+  import { topModal } from './modal';
 
   const {
     start,
@@ -60,6 +61,12 @@
         'are not touched.',
     );
     if (yes) await start.forgetAll();
+  }
+
+  // A form left open comes back with the page, which can come up beneath a dialog: the last
+  // tab closed with Preferences open, whose keys its field then took.
+  function focusOverNothing(node: HTMLElement) {
+    if (topModal() === undefined) node.focus();
   }
 
   let cloneUrl = $state('');
@@ -230,7 +237,7 @@
           <input
             bind:value={cloneUrl}
             placeholder="https://host/team/thing.git"
-            {@attach (node) => node.focus()}
+            {@attach focusOverNothing}
           />
         </label>
         <label>
@@ -341,7 +348,7 @@
             bind:value={createParent}
             placeholder="type or choose a directory"
             spellcheck="false"
-            {@attach (node) => node.focus()}
+            {@attach focusOverNothing}
           />
           <button type="button" class="pick" onclick={() => void pickInto('create')}>Choose…</button>
         </label>
