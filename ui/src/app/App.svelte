@@ -6998,8 +6998,13 @@
         onPush={async () => {
           const branch = proposing;
           const at = info?.path;
+          if (branch === null || at === undefined) return true;
+          // Read again: a push URL added in a terminal since the tab opened is pushed to too,
+          // and git filed the branch as pushed once it took the push the host turned away.
+          await remotes.load(at);
+          if (!inFront(at)) return false;
           const remote = unpushedTo(branch);
-          if (remote === null || branch === null) return true;
+          if (remote === null) return true;
           const landed = await act(branchPush(remote, branch, true));
           // Only with its tab in front, whose branches are the ones read: another clone's read
           // as the push landed. A push that landed is its own proof: a shallow or single-branch

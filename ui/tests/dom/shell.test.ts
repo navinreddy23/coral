@@ -2554,6 +2554,76 @@ describe('the shell', () => {
       expect(invoke.mock.calls.filter(([cmd]) => cmd === 'repo_action')).toEqual([]);
     });
 
+    it('pushes first where a push URL was added in a terminal since the tab opened', async () => {
+      // Read once, as the tab opened: a backup push URL added since took the push the host
+      // turned away, git filed the branch as pushed, and the request opened from the host's
+      // own branch of that name, a teammate's.
+      const branch = (name: string, short: string, kind: Record<string, string>) => ({
+        name,
+        short,
+        kind,
+        target: frameOids[2] ?? 'd'.repeat(40),
+        peeled: null,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        row: 2,
+      });
+      const origin = (pushUrls: string[]) => ({
+        name: 'origin',
+        fetchUrl: 'git@github.com:ada/notes.git',
+        pushUrls,
+        pushesWhereItFetches: pushUrls.length === 0,
+      });
+      let reads = 0;
+      const { container } = await shell({
+        hosting_status: {
+          host: { kind: 'github', origin: 'https://github.com', owner: 'ada', repo: 'notes' },
+          detail: null,
+          token: 'shared',
+        },
+        remote_list: () => {
+          reads += 1;
+          return reads === 1 ? [origin([])] : [origin(['git@github.com:ada/notes.git', '/backup/notes.git'])];
+        },
+        repo_refs: () => [
+          ...masterFollowsOrigin(),
+          branch('refs/heads/topic', 'topic', { kind: 'local_branch' }),
+          branch('refs/remotes/origin/topic', 'origin/topic', { kind: 'remote_branch', remote: 'origin' }),
+        ],
+        repo_action: { what: 'push', conflicted: false, stopped: false, message: '' },
+        force_plan: null,
+        unpushed_merges: false,
+        hosting_create: { number: 1, title: 'topic', url: '', state: 'open', author: '', draft: false },
+      });
+      await waitFor(() => expect(reads).toBe(1));
+      await new Promise((r) => setTimeout(r, 20));
+      const dots = await waitFor(() => {
+        const found = container.querySelector('[title="What can be done with topic"]');
+        if (!found) throw new Error('no topic yet');
+        return found as HTMLElement;
+      });
+      await fireEvent.click(dots);
+      const open = await waitFor(() => {
+        const found = [...container.querySelectorAll('.menu .label')].find(
+          (e) => e.textContent?.trim() === 'Open a pull request from topic',
+        );
+        if (!found) throw new Error('no request item');
+        return found.closest('button') as HTMLButtonElement;
+      });
+      await fireEvent.click(open);
+      const go = await waitFor(() => {
+        const found = container.querySelector('button.go');
+        if (!found) throw new Error('no form');
+        return found as HTMLButtonElement;
+      });
+      await fireEvent.click(go);
+
+      await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'hosting_create')).toBe(true));
+      const pushed = invoke.mock.calls.filter(([cmd]) => cmd === 'repo_action').map(([, args]) => args as { action: { kind: string } });
+      expect(pushed.map((args) => args.action.kind)).toEqual(['push']);
+    });
+
     it('opens the request once its push lands, though no remote branch is filed for it', async () => {
       // A shallow or single-branch clone fetches main alone: the pushed topic gets no
       // origin/topic, and the form said it was not pushed, every time.

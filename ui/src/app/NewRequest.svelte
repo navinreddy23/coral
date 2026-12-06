@@ -17,7 +17,7 @@
      * host makes a request only from a branch it has.
      */
     pushTo: string | null;
-    /** Pushes the branch to `pushTo`; whether it went. */
+    /** Pushes the branch where the host does not have it yet; whether it is there now. */
     onPush: () => Promise<boolean>;
     onClose: () => void;
     /** Handed the request the host created, so the window can offer to open it. */
@@ -54,8 +54,11 @@
     // tab in front, which by the time the push answers may be another repository's.
     const [to, path, from, onto] = [pushTo, repo, source, target];
     try {
-      if (to !== null && !(await onPush())) {
-        error = `${from} was not pushed to ${to}, so there is nothing for the host to open a ${label.toLowerCase()} from.`;
+      // Asked whatever `pushTo` said when the form opened: where the remote pushes is read
+      // again there, and a push URL added since can make a branch filed as pushed one the host
+      // turned away.
+      if (!(await onPush())) {
+        error = `${from} was not pushed${to === null ? '' : ` to ${to}`}, so there is nothing for the host to open a ${label.toLowerCase()} from.`;
         return;
       }
       const made = await hostingCreate(path, title.trim(), body.trim(), from, onto, draft);
