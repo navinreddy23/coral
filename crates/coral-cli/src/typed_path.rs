@@ -32,13 +32,34 @@ pub(crate) fn on_disk(repo: &Path, path: &Path) -> PathBuf {
 // looked for in the submodule's clone. A `~` is left for ssh, which expands it itself, and an
 // empty one for the command to treat as none.
 pub(crate) fn key_file(repo: &Path, typed: &str) -> String {
-    if typed.trim().is_empty() || typed.starts_with('~') || Path::new(typed).is_absolute() {
+    // Trimmed, as the key is read: ` ~/k` was joined to the folder as a name starting with a
+    // space.
+    let typed = typed.trim();
+    if typed.is_empty() || typed.starts_with('~') || Path::new(typed).is_absolute() {
         return typed.to_owned();
     }
     on_disk(repo, Path::new(typed))
         .into_os_string()
         .into_string()
         .unwrap_or_else(|_| typed.to_owned())
+}
+
+// A clone's source, a local path read from the folder it was typed in, and kept with its `..` as
+// git keeps it: git runs the clone in the folder it clones into, where `../x.git` named another
+// repository. A URL, or `host:path` for ssh, is left as it is, told apart as git tells them
+// (connect.c, `url_is_local_not_ssh`).
+pub(crate) fn clone_source(repo: &Path, url: &str) -> String {
+    let local = !url.contains("://")
+        && url
+            .find(':')
+            .is_none_or(|colon| url.find('/').is_some_and(|slash| slash < colon));
+    if !local || url.is_empty() || Path::new(url).is_absolute() {
+        return url.to_owned();
+    }
+    on_disk(repo, Path::new(url))
+        .into_os_string()
+        .into_string()
+        .unwrap_or_else(|_| url.to_owned())
 }
 
 // Paths in the work tree, as paths from its top. Left as typed where there is no work tree, or
@@ -67,34 +88,18 @@ pub(crate) fn file_from_top(
     Ok(one.pop().unwrap_or_default())
 }
 
-// Pathspecs for a search, which git reads as patterns. The folder's own names are matched as they
-// are, as git matches them: joined in as text, a folder named `[id]` matched `d` and `i` too. One
-// with magic (`:/`, `:!`) is left as typed, and nothing typed is the folder itself, as git
-// searches it there.
-pub(crate) fn pathspecs(
+// The folder a search reads its paths from, from the top, for git to run in: git places a
+// pathspec there itself, magic and patterns included, where joining the folder in as text
+// matched a folder named `[id]` as a pattern and ran `:!x` from the top.
+pub(crate) fn search_folder(
     loc: &RepoLocation,
     repo: &Path,
     typed: &[String],
-) -> Result<Vec<String>, CoralError> {
+) -> Result<PathBuf, CoralError> {
     refuse_empty(typed)?;
-    let Some((top, prefix)) = place_of(loc, repo) else {
-        return Ok(typed.to_vec());
-    };
-    if typed.is_empty() && prefix.as_os_str().is_empty() {
-        return Ok(Vec::new());
-    }
-    let here = [".".to_owned()];
-    let typed = if typed.is_empty() { &here[..] } else { typed };
-    typed
-        .iter()
-        .map(|t| {
-            if t.starts_with(':') {
-                Ok(t.clone())
-            } else {
-                inside(&top, &prefix, t).map(|p| p.pathspec())
-            }
-        })
-        .collect()
+    Ok(place_of(loc, repo)
+        .map(|(_, prefix)| prefix)
+        .unwrap_or_default())
 }
 
 // git refuses an empty path, and a pathspec of nothing matched every file: `discard ''`, or a
@@ -121,65 +126,37 @@ fn place_of(loc: &RepoLocation, repo: &Path) -> Option<(PathBuf, PathBuf)> {
     Some((top, prefix))
 }
 
-// A path from the top, and how many of its leading names are the folder's rather than typed.
+// A path from the top, and whether it was typed as a folder's, with a trailing `/`.
 struct Placed {
     names: Vec<String>,
-    folder: usize,
+    folder_only: bool,
 }
 
 impl Placed {
-    // `/`-separated as git writes them, and `.` for the top itself.
+    // `/`-separated as git writes them, and `.` for the top itself. A trailing `/` stays: git
+    // matches `foo/` to a folder alone, and dropped, `discard foo/` threw away the file `foo`'s
+    // edit where git refuses.
     fn joined(&self) -> String {
         if self.names.is_empty() {
             return ".".to_owned();
         }
-        self.names.join("/")
-    }
-
-    // Literal where nothing typed is a pattern, since git searching a commit matched no folder
-    // named with its pattern characters escaped; escaped only around a pattern typed in it.
-    fn pathspec(&self) -> String {
-        let (folder, typed) = self.names.split_at(self.folder);
-        let joined = self.joined();
-        if !folder.iter().any(|name| patterned(name)) {
-            // A folder named `:x` at the top read as magic: `./` keeps it a name.
-            return if joined.starts_with(':') {
-                format!("./{joined}")
-            } else {
-                joined
-            };
+        let joined = self.names.join("/");
+        if self.folder_only {
+            format!("{joined}/")
+        } else {
+            joined
         }
-        if !typed.iter().any(|name| patterned(name)) {
-            return format!(":(literal){joined}");
-        }
-        let escaped: Vec<String> = folder.iter().map(|name| glob_escaped(name)).collect();
-        [escaped, typed.to_vec()].concat().join("/")
     }
-}
-
-fn patterned(name: &str) -> bool {
-    name.contains(['*', '?', '[', '\\'])
-}
-
-fn glob_escaped(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    for c in name.chars() {
-        if matches!(c, '*' | '?' | '[' | '\\') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
 }
 
 fn inside(top: &Path, prefix: &Path, typed: &str) -> Result<Placed, CoralError> {
     let path = Path::new(typed);
     let found = if path.is_absolute() {
-        from_absolute(top, path).map(|rest| (rest, 0))
+        from_absolute(top, path)
     } else {
         from_folder(prefix, path)
     };
-    let Some((from_top, folder)) = found else {
+    let Some(from_top) = found else {
         return Err(CoralError::Refused {
             label: "read that path",
             detail: format!("{typed} is outside the repository"),
@@ -195,25 +172,24 @@ fn inside(top: &Path, prefix: &Path, typed: &str) -> Result<Placed, CoralError> 
         };
         names.push(name.to_owned());
     }
-    Ok(Placed { names, folder })
+    let folder_only = typed.ends_with(std::path::is_separator) || typed.ends_with("/.");
+    Ok(Placed { names, folder_only })
 }
 
-// `.` and `..` taken out the way git takes them out of a pathspec, by the names alone, with how
-// many of the names left are the folder's; `None` for a `..` past the top.
-fn from_folder(prefix: &Path, path: &Path) -> Option<(PathBuf, usize)> {
+// `.` and `..` taken out the way git takes them out of a pathspec, by the names alone; `None` for
+// a `..` past the top.
+fn from_folder(prefix: &Path, path: &Path) -> Option<PathBuf> {
     let mut names: Vec<&OsStr> = prefix.components().map(Component::as_os_str).collect();
-    let mut folder = names.len();
     for part in path.components() {
         match part {
             Component::CurDir => {}
             Component::ParentDir => {
                 names.pop()?;
-                folder = folder.min(names.len());
             }
             other => names.push(other.as_os_str()),
         }
     }
-    Some((names.iter().collect(), folder))
+    Some(names.iter().collect())
 }
 
 // By its names where it starts with the top, and otherwise as git's setup.c

@@ -75,11 +75,22 @@ pub struct NewSubmodule {
 pub async fn add(path: &Path, new: &NewSubmodule) -> Result<Added, CoralError> {
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
+    let here = crate::typed_path::file_from_top(&loc, path, ".")?;
+    // git reads a URL starting `./` or `../` against the superproject's own remote, and refuses
+    // one in a subfolder: read at the top here, `../lib` added another repository than the one
+    // beside the folder.
+    if here != "." && (new.url.starts_with("./") || new.url.starts_with("../")) {
+        return Err(CoralError::Refused {
+            label: "add the submodule",
+            detail: "a URL relative to the superproject's remote can only be given at its top"
+                .to_owned(),
+        });
+    }
     let at = match new.path.as_deref() {
         Some(typed) => Some(crate::typed_path::file_from_top(&loc, path, typed)?),
         // git adds it under the folder it was run in, by a name it takes from the URL; added at
         // the top here, it landed beside the folder instead.
-        None if crate::typed_path::file_from_top(&loc, path, ".")? != "." => {
+        None if here != "." => {
             return Err(CoralError::Refused {
                 label: "add the submodule",
                 detail: "name the path to add it at when running in a subfolder".to_owned(),

@@ -813,7 +813,7 @@ async fn dispatch(command: Command, repo: &std::path::Path) -> output::Rendered 
             quiet,
         } => {
             let what = coral_core::create::Cloned {
-                url,
+                url: typed_path::clone_source(repo, &url),
                 parent: into.map_or_else(|| repo.to_path_buf(), |dir| repo.join(dir)),
                 name: name.filter(|n| !n.trim().is_empty()),
                 ssh_key: ssh_key
@@ -886,7 +886,7 @@ async fn dispatch(command: Command, repo: &std::path::Path) -> output::Rendered 
         }
         command @ Command::Graph { .. } => dispatch_graph(command, repo).await,
         Command::Version => output::render(&commands::version::run().await),
-        command @ Command::Spell { .. } => dispatch_spell(command),
+        command @ Command::Spell { .. } => dispatch_spell(command, repo),
         other => dispatch_write(other, repo).await,
     }
 }
@@ -913,7 +913,7 @@ async fn dispatch_graph(command: Command, repo: &std::path::Path) -> output::Ren
 }
 
 /// The spelling check, which needs no repository.
-fn dispatch_spell(command: Command) -> output::Rendered {
+fn dispatch_spell(command: Command, repo: &std::path::Path) -> output::Rendered {
     use commands::spell::{self, Source};
     let Command::Spell {
         message,
@@ -925,13 +925,17 @@ fn dispatch_spell(command: Command) -> output::Rendered {
     else {
         unreachable!("routed by `dispatch`")
     };
+    // Files named are read from the folder named, as every other path is; `-` stays standard
+    // input.
+    let words = words.map(|w| typed_path::on_disk(repo, &w));
     let list = words.or_else(coral_core::wordlist::file);
     if !add.is_empty() {
         return output::render(&spell::add(&add, list.as_deref()));
     }
     let source = match (message, file) {
         (Some(text), _) => Source::Text(text),
-        (None, Some(path)) => Source::File(path),
+        (None, Some(path)) if path.as_os_str() == "-" => Source::File(path),
+        (None, Some(path)) => Source::File(typed_path::on_disk(repo, &path)),
         (None, None) => Source::Stdin,
     };
     output::render(&spell::check(source, dialect, list.as_deref()))

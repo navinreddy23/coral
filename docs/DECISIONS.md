@@ -1247,8 +1247,13 @@ inside `.git`; `.git` named where there is none is the folder it was typed in. A
 refused, as git refuses it: as `.`, or as a pathspec of nothing, it matched every file, and an
 unset shell variable threw every edit away. An absolute path is found as git finds it, at the
 first leading folder that is the top once links are followed, so one through a link to the
-repository is inside it. A search reads the folder's own names literally, as git does: joined
-in as text, a folder named `[id]` matched `d` and `i` too. A pathspec with magic, `:/` or `:!`,
-is left as typed, and no path at all searches the folder, as `git grep` does there.
+repository is inside it. A search runs git in the folder itself, which reads what was typed
+there as `git grep` does: the folder's own names literally, where joined in as text a folder
+named `[id]` matched `d` and `i` too, and magic from there, where `:!foo` left as typed ran from
+the top; `:/` is the top, and no path at all is the folder. A trailing `/` is kept, as git
+matches it to a folder alone: dropped, `discard foo/` threw away the file `foo`'s edit. `--file`
+takes `--hunk`: alone it staged the whole tree. A clone's local source is read from the folder
+it was typed in rather than the one cloned into, and a submodule URL relative to the remote,
+`../lib`, is refused outside the top, as git refuses it.
 `submodule-add` with no path, run in a subfolder, is refused rather than guessed at: git adds
 it under that folder by a name it takes from the URL.

@@ -14,11 +14,8 @@ use coral_core::repo::RepoLocation;
 pub async fn run(path: &Path, rev: &str, query: &GrepQuery) -> Result<GrepResult, CoralError> {
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
-    let query = GrepQuery {
-        paths: crate::typed_path::pathspecs(&loc, path, &query.paths)?,
-        ..query.clone()
-    };
-    loc.grep(&runner, rev, &query).await
+    let folder = crate::typed_path::search_folder(&loc, path, &query.paths)?;
+    loc.grep_from(&runner, &folder, rev, query).await
 }
 
 impl crate::output::Human for GrepResult {

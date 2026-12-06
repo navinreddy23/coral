@@ -483,6 +483,35 @@ fn a_key_named_from_a_folder_is_recorded_from_that_folder() {
     );
 }
 
+/// Read as the key is, trimmed: ` ~/k` was joined to the folder as a name starting with a space.
+#[test]
+fn a_key_typed_with_a_leading_space_is_the_one_named() {
+    let source = TestRepo::new().write("a", "1\n").commit("source");
+    let dir = tempfile::tempdir().unwrap();
+    let source = format!("{}/.git", source.path().display());
+
+    succeeded(&coral_in(
+        dir.path(),
+        &[
+            "clone",
+            &source,
+            "--name",
+            "keyed",
+            "--ssh-key",
+            " ~/keys/id_work",
+            "--quiet",
+        ],
+    ));
+
+    // The `~` is the clone's HOME's, which the command expands for ssh.
+    let written = std::fs::read_to_string(dir.path().join("keyed/.git/config")).unwrap();
+    assert!(written.contains("/keys/id_work' -o"), "{written}");
+    assert!(
+        !written.contains(&dir.path().display().to_string()),
+        "{written}"
+    );
+}
+
 /// git follows links to find the top in an absolute path (setup.c, `abspath_part_inside_repo`);
 /// through a link to the repository, the path was refused as outside it.
 #[cfg(unix)]
@@ -501,6 +530,91 @@ fn an_absolute_path_through_a_link_to_the_repository_is_inside_it() {
 
     assert_eq!(read(&repo, "docs/README.md"), "docs two\n");
     assert_eq!(read(&repo, "README.md"), "top edit\n");
+}
+
+fn needles_in_a_folder() -> TestRepo {
+    TestRepo::new()
+        .write("foo.txt", "needle\n")
+        .write("FOO.md", "needle\n")
+        .write("sub/foo.txt", "needle\n")
+        .write("sub/bar.txt", "needle\n")
+        .write("sub/FOO.md", "needle\n")
+        .commit("needles")
+}
+
+/// Magic other than `:/` is read from the folder, as git reads it: from the top, `:!foo.txt`
+/// left the folder's own `foo.txt` in and `:(icase)foo.md` found the top's.
+#[test]
+fn magic_typed_in_a_folder_is_read_from_that_folder() {
+    let repo = needles_in_a_folder();
+    let sub = repo.path().join("sub");
+
+    let excluded = succeeded(&coral_in(&sub, &["grep", "needle", "--", ":!foo.txt"]));
+    let any_case = succeeded(&coral_in(&sub, &["grep", "needle", "--", ":(icase)foo.md"]));
+
+    assert!(excluded.contains("sub/bar.txt"), "{excluded}");
+    assert!(!excluded.contains("sub/foo.txt"), "{excluded}");
+    assert!(!excluded.contains("\"foo.txt"), "{excluded}");
+    assert!(any_case.contains("sub/FOO.md"), "{any_case}");
+    assert!(!any_case.contains("\"FOO.md"), "{any_case}");
+}
+
+/// `foo/` names a folder, as git reads it: with the slash dropped, the file `foo`'s edit went.
+#[test]
+fn a_file_typed_as_a_folder_is_not_thrown_away() {
+    let repo = TestRepo::new().write("sub/foo", "base\n").commit("base");
+    std::fs::write(repo.path().join("sub/foo"), "edit\n").unwrap();
+
+    let out = coral_in(&repo.path().join("sub"), &["discard", "foo/"]);
+
+    assert!(!out.status.success());
+    assert_eq!(read(&repo, "sub/foo"), "edit\n");
+}
+
+/// git reads a URL like `../lib` against the superproject's remote, and refuses it outside the
+/// top: read at the top here, it added another repository than the one meant.
+#[test]
+fn a_submodule_url_relative_to_the_remote_is_refused_in_a_subfolder() {
+    let repo = one_name_in_two_folders();
+
+    let out = coral_in(
+        &repo.path().join("docs"),
+        &["submodule-add", "../lib", "mod"],
+    );
+
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.status.success());
+    assert!(said.contains("only be given at its top"), "{said}");
+    assert!(!repo.path().join(".gitmodules").exists());
+}
+
+/// A local source is read from the folder it was typed in, not from the one cloned into.
+#[test]
+fn a_clone_source_is_read_from_the_folder_typed_in() {
+    let place = tempfile::tempdir().unwrap();
+    let work = place.path().join("work");
+    std::fs::create_dir_all(work.join("projects")).unwrap();
+    for (at, who) in [("x", "beside work"), ("work/x", "inside work")] {
+        let source = TestRepo::new()
+            .write("who", &format!("{who}\n"))
+            .commit(who);
+        let target = place.path().join(at);
+        source.git(["clone", "--quiet", ".", target.to_str().unwrap()]);
+    }
+
+    succeeded(&coral_in(
+        &work,
+        &["clone", "../x", "--into", "projects", "--name", "cx"],
+    ));
+
+    assert_eq!(
+        std::fs::read_to_string(work.join("projects/cx/who")).unwrap(),
+        "beside work\n"
+    );
 }
 
 /// `--file` alone selects no hunk: it staged every change in the repository.
@@ -524,4 +638,35 @@ fn a_file_without_a_hunk_is_refused() {
         "docs/README.md"
     );
     assert_eq!(read(&repo, "README.md"), "top edit\n");
+}
+
+/// Folders listed with nothing typed are the ones in the folder it was typed in.
+#[test]
+fn folders_listed_in_a_subfolder_are_that_folder_s() {
+    let repo = TestRepo::new()
+        .write("docs/api/a", "a\n")
+        .write("src/s", "s\n")
+        .commit("folders");
+
+    let listed = succeeded(&coral_in(&repo.path().join("docs"), &["folders"]));
+
+    assert!(listed.contains("docs/api"), "{listed}");
+    assert!(!listed.contains("\"src\""), "{listed}");
+}
+
+/// A message file named with `--repo` is read from that folder, as every other path is.
+#[test]
+fn a_message_file_is_read_from_the_folder_named() {
+    let repo = one_name_in_two_folders();
+    std::fs::write(repo.path().join("docs/msg"), "Teh summary\n").unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::write(elsewhere.path().join("msg"), "The summary\n").unwrap();
+
+    let docs = repo.path().join("docs");
+    let said = succeeded(&coral_in(
+        elsewhere.path(),
+        &["--repo", docs.to_str().unwrap(), "spell", "-F", "msg"],
+    ));
+
+    assert!(said.contains("Teh"), "{said}");
 }
