@@ -1657,16 +1657,34 @@ impl RepoLocation {
     // local setting kept out of commits that way. Asked of a copy of the index with the marks
     // taken off, so git compares the files as it would any other, its filters and all.
     pub(crate) async fn edited_unseen(&self, runner: &GitRunner) -> Result<bool, CoralError> {
+        self.edited_behind_marks(runner, false).await
+    }
+
+    // As above, and with `skipped` a file marked `--skip-worktree` too, which `reset --hard`
+    // refuses to write over but deleting the folder takes. Only one on disk: a sparse checkout
+    // marks the files it leaves out the same way, and absent, they read as deleted.
+    pub(crate) async fn edited_behind_marks(
+        &self,
+        runner: &GitRunner,
+        skipped: bool,
+    ) -> Result<bool, CoralError> {
         let listed = runner
             .output(
                 GitCommand::read("ls-files", self.display_path()).args(["ls-files", "-v", "-z"]),
             )
             .await?;
-        // `-v` tags a marked entry in lower case: `h` for `H`.
+        // `-v` tags an entry marked unchanged in lower case, `h` for `H`, and one skipped `S`.
+        let on_disk = |path: &[u8]| {
+            self.workdir.as_deref().is_some_and(|top| {
+                bstr::ByteSlice::to_path(path)
+                    .is_ok_and(|p| std::fs::symlink_metadata(top.join(p)).is_ok())
+            })
+        };
         let marked: Vec<&[u8]> = listed
             .stdout
             .split(|b| *b == 0)
             .filter_map(|entry| match entry {
+                [b's' | b'S', b' ', path @ ..] if skipped => on_disk(path).then_some(path),
                 [tag, b' ', path @ ..] if tag.is_ascii_lowercase() => Some(path),
                 _ => None,
             })
@@ -1676,14 +1694,18 @@ impl RepoLocation {
         }
         let copy = tempfile::NamedTempFile::new()?;
         std::fs::copy(self.git_path("index"), copy.path())?;
-        runner
-            .output(
-                GitCommand::write("update-index", self.display_path())
-                    .args(["update-index", "--no-assume-unchanged", "-z", "--stdin"])
-                    .env("GIT_INDEX_FILE", copy.path())
-                    .stdin_bytes(marked.join(&0)),
-            )
-            .await?;
+        // One mark a run: git takes the first one given and returns (update-index.c, `update_one`).
+        let unmark = ["--no-assume-unchanged", "--no-skip-worktree"];
+        for mark in &unmark[..if skipped { 2 } else { 1 }] {
+            runner
+                .output(
+                    GitCommand::write("update-index", self.display_path())
+                        .args(["update-index", mark, "-z", "--stdin"])
+                        .env("GIT_INDEX_FILE", copy.path())
+                        .stdin_bytes(marked.join(&0)),
+                )
+                .await?;
+        }
         let compared = runner
             .output_allowing(
                 GitCommand::read("diff-files", self.display_path())

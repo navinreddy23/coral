@@ -1432,3 +1432,98 @@ async fn a_conflict_rerere_has_seen_before_is_marked_and_kept_as_resolved() {
     loc.set_rerere(&runner, false).await.unwrap();
     assert!(!loc.rerere_enabled(&runner).await.unwrap());
 }
+
+/// git takes a `--skip-worktree` entry as unchanged, the usual way to keep a local edit to a
+/// tracked setting, and `git rm` took the folder with the edit, whichever side kept it.
+#[tokio::test]
+async fn a_submodule_with_an_edit_kept_out_of_sight_is_not_left_deleted() {
+    for ours_dropped in [true, false] {
+        let repo = submodule_dropped(ours_dropped, false);
+        repo.git(["-C", "sub", "update-index", "--skip-worktree", "s"]);
+        std::fs::write(repo.path().join("sub/s"), "kept out of sight\n").unwrap();
+        assert_eq!(repo.git(["-C", "sub", "status", "--porcelain"]), "");
+        let (runner, loc) = open(&repo).await;
+
+        let left = loc.resolve(&runner, "sub", &Resolution::Delete).await;
+
+        assert!(
+            matches!(left, Err(CoralError::Refused { .. })),
+            "{ours_dropped}: {left:?}"
+        );
+        assert!(repo.path().join("sub/s").is_file());
+    }
+}
+
+/// A sparse checkout marks the files it leaves out as skipped too: absent, they are no edit.
+#[tokio::test]
+async fn a_submodule_whose_skipped_files_are_absent_is_left_deleted() {
+    let repo = submodule_dropped(true, false);
+    repo.git(["-C", "sub", "update-index", "--skip-worktree", "s"]);
+    std::fs::remove_file(repo.path().join("sub/s")).unwrap();
+    let (runner, loc) = open(&repo).await;
+
+    let left = loc.resolve(&runner, "sub", &Resolution::Delete).await;
+
+    assert!(left.is_ok(), "{left:?}");
+    assert!(!repo.path().join("sub").exists());
+}
+
+/// A bare repository keeps no `.git` folder, its HEAD, objects and refs at its top: in a folder
+/// the submodule ignores, `git rm` took it with its history.
+#[tokio::test]
+async fn a_submodule_our_side_kept_holding_an_ignored_bare_repository_is_not_left_deleted() {
+    let repo = submodule_dropped(false, false);
+    repo.git(["init", "--quiet", "--bare", "sub/vendor/mirror.git"]);
+    let info = repo.path().join(".git/modules/sub/info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("exclude"), "vendor/\n").unwrap();
+    assert_eq!(repo.git(["-C", "sub", "status", "--porcelain"]), "");
+    let (runner, loc) = open(&repo).await;
+
+    let left = loc.resolve(&runner, "sub", &Resolution::Delete).await;
+
+    assert!(matches!(left, Err(CoralError::Refused { .. })), "{left:?}");
+    assert!(repo.path().join("sub/vendor/mirror.git/HEAD").is_file());
+}
+
+/// Through a folder that is a link, the checkout moved the HEAD of the repository it led to,
+/// one of the user's own, and `git add` then staged the link rather than the side asked for.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_side_is_not_taken_through_a_folder_that_is_a_link() {
+    let (repo, _base, _left) = submodule_moved_both_ways();
+    let elsewhere = TestRepo::new();
+    let target = elsewhere.path().join("sub");
+    std::fs::rename(repo.path().join("sub"), &target).unwrap();
+    let gitdir = repo.path().join(".git/modules/sub");
+    std::fs::write(
+        target.join(".git"),
+        format!("gitdir: {}\n", gitdir.display()),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&target, repo.path().join("sub")).unwrap();
+    let head = |at: &std::path::Path| {
+        let out = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(at)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let before = head(&target);
+    let (runner, loc) = open(&repo).await;
+
+    let took = loc.resolve(&runner, "sub", &Resolution::TakeTheirs).await;
+
+    assert!(matches!(took, Err(CoralError::Refused { .. })), "{took:?}");
+    assert_eq!(
+        head(&target),
+        before,
+        "the repository it leads to stayed where it was"
+    );
+    assert!(
+        repo.git(["ls-files", "--stage", "--", "sub"])
+            .starts_with("160000"),
+        "nothing staged as a link"
+    );
+}

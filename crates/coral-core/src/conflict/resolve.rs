@@ -144,9 +144,12 @@ fn nests_a_repository(folder: &std::path::Path) -> bool {
     })
 }
 
-// A `.git` folder anywhere inside. Links in it are not followed, as removing the folder takes
-// a link alone.
+// A `.git` folder anywhere inside, or a bare repository, which has none. Links in it are not
+// followed, as removing the folder takes a link alone.
 fn holds_a_repository(folder: &std::path::Path) -> bool {
+    if is_bare(folder) {
+        return true;
+    }
     let Ok(entries) = std::fs::read_dir(folder) else {
         return false;
     };
@@ -154,6 +157,24 @@ fn holds_a_repository(folder: &std::path::Path) -> bool {
         entry.file_type().is_ok_and(|kind| kind.is_dir())
             && (entry.file_name() == ".git" || holds_a_repository(&entry.path()))
     })
+}
+
+// What git looks for in a repository's own folder (setup.c, `is_git_directory`).
+fn is_bare(folder: &std::path::Path) -> bool {
+    folder.join("HEAD").is_file() && folder.join("objects").is_dir() && folder.join("refs").is_dir()
+}
+
+// git opens a submodule's folder that is a link through it: `git rm` empties the folder it
+// points at, a work tree elsewhere with its `.git` (dir.c, `remove_dir_recursively`), and a
+// side checked out moves that repository's HEAD before `git add` records the link itself.
+fn refuse_a_link(folder: &std::path::Path, path: &str, what: &str) -> Result<(), CoralError> {
+    if std::fs::symlink_metadata(folder).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(CoralError::Refused {
+            label: "resolve",
+            detail: format!("{path} is a link to a folder elsewhere, which {what}"),
+        });
+    }
+    Ok(())
 }
 
 impl RepoLocation {
@@ -374,17 +395,7 @@ impl RepoLocation {
             Some(top) if held.iter().any(|s| s.mode == GITLINK) => top.join(path),
             _ => return Ok(()),
         };
-        // `git rm` opens the folder through a link and empties what it points at before it
-        // fails to remove the link itself (dir.c, `remove_dir_recursively`): a work tree
-        // elsewhere went, its `.git` with it.
-        if std::fs::symlink_metadata(&folder).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(CoralError::Refused {
-                label: "resolve",
-                detail: format!(
-                    "{path} is a link to a folder elsewhere, which deleting it would empty"
-                ),
-            });
-        }
+        refuse_a_link(&folder, path, "deleting it would empty")?;
         if std::fs::read_dir(&folder).map_or(true, |mut it| it.next().is_none()) {
             return Ok(());
         }
@@ -434,7 +445,7 @@ impl RepoLocation {
         }
         RepoLocation::discover(runner, folder)
             .await?
-            .edited_unseen(runner)
+            .edited_behind_marks(runner, true)
             .await
     }
 
@@ -519,6 +530,11 @@ impl RepoLocation {
         path: &str,
         oid: &str,
     ) -> Result<(), CoralError> {
+        refuse_a_link(
+            &self.display_path().join(path),
+            path,
+            "taking a side would check out there and record as a link",
+        )?;
         runner
             .output(
                 GitCommand::write("checkout", self.display_path().join(path))
