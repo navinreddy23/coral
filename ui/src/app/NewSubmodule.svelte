@@ -12,7 +12,7 @@
   import { closesOnEscape, modal } from './modal';
   import { handBackFocus } from './handback.svelte';
   import Close from './Close.svelte';
-  import { baseName, submodulePath } from './path';
+  import { baseName, nameFromUrl } from './path';
   import type { SshKey } from '../ipc/types';
 
   const {
@@ -37,7 +37,7 @@
   let branch = $state('');
   let key = $state('');
 
-  const path = $derived(pathTyped ? typedPath : submodulePath(url));
+  const path = $derived(pathTyped ? typedPath : nameFromUrl(url));
 
   /**
    * A path on this machine, which git refuses to clone into a submodule unless told otherwise

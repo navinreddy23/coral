@@ -82,20 +82,24 @@ export function baseName(path: string): string {
 }
 
 /**
- * Where `git submodule add` puts a submodule when it is given no path: the URL's last
- * component, without `.git`.
+ * Where git puts a clone or a submodule given no name for it: the URL's last component,
+ * without `.git`.
  *
- * Follows `git_url_basename` in git's `dir.c`, so the path the form fills in is the one git
- * would have chosen: the scheme and any `user@` are skipped, trailing slashes and a `/.git`
- * are dropped, and a colon separates components as a slash does, for `host:repo.git`.
+ * Follows `git_url_basename` in git's `dir.c`, so the name the form shows is the one git, and
+ * the engine, would choose: the scheme and everything to the last `@` before the path are
+ * skipped, trailing slashes and a `/.git` dropped, a port after a host with no path dropped,
+ * and a colon separates components as a slash does, for `host:repo.git`. A bundle file, which
+ * loses `.bundle` instead, is the engine's to tell, from the disk.
  */
-export function submodulePath(url: string): string {
+export function nameFromUrl(url: string): string {
   let rest = url.trim();
   const scheme = rest.indexOf('://');
   if (scheme >= 0) rest = rest.slice(scheme + 3);
-  const stop = rest.search(/[/\\@]/u);
-  if (stop >= 0 && rest[stop] === '@') rest = rest.slice(stop + 1);
+  const path = rest.search(/[/\\]/u);
+  const user = rest.slice(0, path < 0 ? rest.length : path).lastIndexOf('@');
+  if (user >= 0) rest = rest.slice(user + 1);
   rest = rest.replace(/[/\\\s]+$/u, '').replace(/[/\\]\.git$/u, '').replace(/[/\\]+$/u, '');
+  if (!/[/\\]/u.test(rest)) rest = rest.replace(/:\d*$/u, '');
   const last = Math.max(rest.lastIndexOf('/'), rest.lastIndexOf('\\'), rest.lastIndexOf(':'));
   return rest.slice(last + 1).replace(/\.git$/u, '');
 }

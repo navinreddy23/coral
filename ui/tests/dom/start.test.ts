@@ -269,6 +269,21 @@ describe('the start page', () => {
     });
   });
 
+  it('names the clone of a repository typed with its .git after the repository', async () => {
+    const { view } = await page();
+    await fireEvent.click(view.getByText('Clone'));
+    await fireEvent.input(view.getByPlaceholderText('https://host/team/thing.git'), {
+      target: { value: '/home/someone/src/.git' },
+    });
+    await fireEvent.click(view.getByText('Choose…'));
+
+    await waitFor(() => {
+      if (!view.container.textContent?.includes('/home/someone/Work/src')) {
+        throw new Error('not yet');
+      }
+    });
+  });
+
   it('asks for a sparse clone when the files at the top are all that is wanted', async () => {
     const { view, opened } = await page();
     await fireEvent.click(view.getByText('Clone'));

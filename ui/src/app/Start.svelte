@@ -10,7 +10,7 @@
   import type { KeyChoice } from '../state/ssh.svelte';
   import SshKeyField from './SshKeyField.svelte';
   import type { CloneHistory } from '../ipc/start';
-  import { elidePath } from './path';
+  import { elidePath, nameFromUrl } from './path';
   import { topModal } from './modal';
 
   const {
@@ -104,18 +104,6 @@
 
   /** The name the clone will land under, so the destination is never a surprise. */
   const clonedAs = $derived(cloneName.trim() || nameFromUrl(cloneUrl));
-
-  /**
-   * The directory name git would choose for a URL.
-   *
-   * The engine decides this for real; this is only so the form can say where the repository
-   * will be before it is fetched.
-   */
-  function nameFromUrl(url: string): string {
-    const trimmed = url.trim().replace(/\/+$/u, '');
-    const last = trimmed.split(/[/:]/u).filter(Boolean).at(-1) ?? '';
-    return last.replace(/\.git$/u, '');
-  }
 
   async function pickInto(which: 'clone' | 'create') {
     const chosen = await onPickDirectory('Choose where it goes');
