@@ -473,6 +473,7 @@ impl RepoLocation {
         path: &str,
         force: bool,
     ) -> Result<(), CoralError> {
+        let name = self.clone_name(runner, path).await?;
         let mut ask = GitCommand::write("rm", self.display_path()).args(["rm", "--dry-run"]);
         if force {
             ask = ask.arg("--force");
@@ -495,12 +496,34 @@ impl RepoLocation {
         runner.output(remove.literal_paths([path])).await?;
         self.undeclare(runner, path).await?;
 
+        let Some(name) = name else {
+            return Ok(());
+        };
+        // Kept under its name, the key would be handed to whatever is added by that name next.
+        self.config_put(runner, Scope::Repository, &key_setting(&name), None)
+            .await?;
         // The clone itself, which neither of the above touches.
         let modules = self.git_path("modules");
-        if let Some(module) = module_dir(&modules, path).filter(|m| m.exists()) {
+        if let Some(module) = module_dir(&modules, &name).filter(|m| m.exists()) {
             std::fs::remove_dir_all(&module)?;
         }
         Ok(())
+    }
+
+    // git keeps a submodule's clone, and Coral its key, under the submodule's name, which a
+    // `git mv` or a `--name` given on adding makes other than its path: by the path, another
+    // submodule's clone went, its unpushed commits with it. Undeclared, the path is the name git
+    // gives, unless another submodule goes by it. Read before `rm` drops the stanza.
+    async fn clone_name(
+        &self,
+        runner: &GitRunner,
+        path: &str,
+    ) -> Result<Option<String>, CoralError> {
+        let declared = self.submodules(runner).await?;
+        if let Some(own) = declared.iter().find(|s| s.path == path) {
+            return Ok(Some(own.name.clone()));
+        }
+        Ok((!declared.iter().any(|s| s.name == path)).then(|| path.to_owned()))
     }
 
     // `rm` drops the stanza through a section matcher that stops at the first `]`, inside the

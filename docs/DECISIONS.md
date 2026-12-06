@@ -853,6 +853,11 @@ the submodule (CVE-2024-32002): the clone it led to was another, the user's own,
 was replaced. Nor at a path `.gitmodules` names that the index holds no submodule at, which git
 does not take for one: the repository there is the user's own, and its command was replaced too.
 
+A submodule deleted takes its clone and the key pinned to it by its name, which a `git mv` or a
+`--name` given on adding makes other than its path: by the path, another submodule's clone went,
+its unpushed commits with it, and the key stayed to be handed to the next submodule added by
+that name, another repository signing in as the deleted one's account.
+
 A repository that chose the agent over a key every other one is pinned to hands its submodules
 that choice too: a local `core.sshCommand` of plain `ssh`, which names no key. Handed nothing,
 the submodule's git would read the app-level pin, and the superproject and its submodule would

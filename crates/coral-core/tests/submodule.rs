@@ -1274,3 +1274,120 @@ fn updating_every_submodule_leaves_one_switched_off_alone() {
         "and switched back on"
     );
 }
+
+/// git keeps a clone under the submodule's name, which a `git mv` or `--name` makes other than
+/// its path: removed by its path, another submodule's clone went, its unpushed work with it, and
+/// the one removed stayed behind.
+#[test]
+fn removing_a_submodule_takes_its_own_clone_not_one_named_as_its_path() {
+    let inner = TestRepo::new().write("lib.txt", "v1").commit("inner one");
+    let url = inner.path().to_str().unwrap();
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    let file = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "--name",
+    ];
+    repo.git([&file[..], &["x", url, "lib"]].concat());
+    repo.git([&file[..], &["lib", url, "vendor/lib"]].concat());
+    let repo = repo.commit("add two submodules");
+    std::fs::write(repo.path().join("vendor/lib/work.txt"), "unpushed\n").unwrap();
+    repo.git(["-C", "vendor/lib", "add", "work.txt"]);
+    repo.git([
+        "-C",
+        "vendor/lib",
+        "commit",
+        "--quiet",
+        "-m",
+        "unpushed work",
+    ]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_remove(&runner, "lib", false).await.unwrap();
+    });
+
+    assert!(
+        !repo.path().join(".git/modules/x").exists(),
+        "its own clone went"
+    );
+    assert!(
+        repo.path().join(".git/modules/lib").exists(),
+        "the other's stayed"
+    );
+    assert_eq!(
+        repo.git(["-C", "vendor/lib", "log", "-1", "--format=%s"]),
+        "unpushed work"
+    );
+}
+
+/// The key is kept under the submodule's name, and a submodule added by that name later,
+/// another repository, was handed it and signed in as the removed one's account.
+#[test]
+fn removing_a_submodule_drops_the_key_pinned_to_it() {
+    let (repo, _inner) = with_submodule();
+    let key = repo.path().join("keys/work").display().to_string();
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.set_submodule_ssh(&runner, "external/dev-scripts", Some(&key))
+            .await
+            .unwrap();
+        loc.submodule_remove(&runner, "external/dev-scripts", true)
+            .await
+            .unwrap();
+    });
+
+    let pinned = repo
+        .command([
+            "config",
+            "--get",
+            "coral.submodule.external/dev-scripts.sshKey",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(pinned.status.code(), Some(1), "{pinned:?}");
+}
+
+/// A gitlink `.gitmodules` no longer declares has no name to find its clone by; its path is the
+/// name git gives, but not where another submodule goes by it: that one's clone went.
+#[test]
+fn removing_an_undeclared_submodule_leaves_the_clone_another_goes_by_its_path() {
+    let inner = TestRepo::new().write("lib.txt", "v1").commit("inner one");
+    let url = inner.path().to_str().unwrap();
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    let file = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "--name",
+    ];
+    repo.git([&file[..], &["x", url, "lib"]].concat());
+    repo.git([&file[..], &["lib", url, "vendor/lib"]].concat());
+    repo.git([
+        "config",
+        "-f",
+        ".gitmodules",
+        "--remove-section",
+        "submodule.x",
+    ]);
+    repo.git(["add", ".gitmodules"]);
+    let repo = repo.commit("x no longer declared");
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_remove(&runner, "lib", true).await.unwrap();
+    });
+
+    assert!(
+        repo.path().join(".git/modules/lib").exists(),
+        "the other's stayed"
+    );
+    assert_eq!(
+        repo.git(["-C", "vendor/lib", "log", "-1", "--format=%s"]),
+        "inner one"
+    );
+}
