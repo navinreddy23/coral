@@ -661,17 +661,25 @@ it was, and the reset to `origin/@` that follows moved the branch HEAD was on. T
 otherwise names a ref by its full name wherever a branch need not be switched to, since git
 reads a short one as the first ref it finds: `v1` merged a tag where the branch `v1` was meant,
 the tag's Checkout switched to the branch, and `origin/foo` reset to a local branch of that
-name. A name is a name and never a path: `coral checkout docs`, with no branch of that name,
-restored the folder from the index over its edits, `coral reset docs` unstaged it, and a file
-named for the commit an undo resets to made the reset read the name as both, so all three end in
-`--`. A detached HEAD is gone back to as `<oid>^{commit}`, and a full commit id given to
-checkout goes as one, since git checks out a branch named for the commit first, at that branch's
-commit; full for the repository's own hash, since a 64-digit name in a SHA-1 repository can only
-be a branch. `--` itself is refused as a name to check out, reset to or go back to: git reads it
-as the end of the revisions even past `--end-of-options`. Two cannot take it where the name
-goes, and a name starting with `-` is refused there: past `--end-of-options`, `blame` reads the
-`--` that keeps its path a path as one more revision, and `pull` hands the remote on to `fetch`
-without it, where `--upload-pack=…` still ran.
+name. So does a ref dragged onto a branch, which carries the ref itself rather than its name,
+and the branch a tag or another branch is fast-forwarded to; a branch is dropped only onto a
+branch. So does a branch's upstream, and a commit with no ref goes by its whole id: abbreviated,
+a branch named like it was merged instead. A merge hands git the shortest name that still means
+the ref, which git writes into the message as it would one typed: by the full name, history kept
+`Merge branch 'refs/heads/x'` for good. A remote branch with no local one of its name is checked
+out by making that branch from it, as git's guess does and with the tracking the guess sets: by
+the name alone git guesses only where nothing else answers to it, and a tag `foo` was checked
+out detached instead. A name is a name and never a path: `coral checkout docs`, with no branch
+of that name, restored the folder from the index over its edits, `coral reset docs` unstaged it,
+and a file named for the commit an undo resets to made the reset read the name as both, so all
+three end in `--`. A detached HEAD is gone back to as `<oid>^{commit}`, and a full commit id
+given to checkout goes as one, since git checks out a branch named for the commit first, at that
+branch's commit; full for the repository's own hash, since a 64-digit name in a SHA-1 repository
+can only be a branch. `--` itself is refused as a name to check out, reset to or go back to: git
+reads it as the end of the revisions even past `--end-of-options`. Two cannot take it where the
+name goes, and a name starting with `-` is refused there: past `--end-of-options`, `blame` reads
+the `--` that keeps its path a path as one more revision, and `pull` hands the remote on to
+`fetch` without it, where `--upload-pack=…` still ran.
 
 Whether Force leads the refusal is a separate question, asked so that a branch rebased after
 it was pushed is not answered with a pull, which brings the old commits back beside their

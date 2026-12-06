@@ -123,7 +123,7 @@
   import { laneColour } from './lane';
   import { baseName, beside, elideRef } from './path';
   import { askUntilAccepted, nameWasRefused, withRefusal } from './prompt';
-  import { checkoutOf, divergence, remoteOf, withoutRemote } from './refname';
+  import { checkoutOf, divergence, remoteOf, upstreamRef, withoutRemote } from './refname';
   import { ignoreChoices, type Ignored } from './ignoring';
   import { splitPrefix } from './subject';
   import { orderRefs, pillChars, pillNamed } from './pill';
@@ -2175,10 +2175,10 @@
     }
   }
 
-  /** A remote branch by its short name, split at its remote's own name, which may hold a slash. */
-  function remoteBranchOf(name: string): RemoteBranch | null {
-    const kind = refs.groups.remote.find((r) => r.short === name)?.kind;
-    return kind?.kind === 'remote_branch' ? { remote: kind.remote, branch: name.slice(kind.remote.length + 1) } : null;
+  /** A remote branch split at its remote's own name, which may hold a slash. */
+  function remoteBranchOf(ref: PlacedRef): RemoteBranch | null {
+    const kind = ref.kind;
+    return kind.kind === 'remote_branch' ? { remote: kind.remote, branch: ref.short.slice(kind.remote.length + 1) } : null;
   }
 
   /** Which branch a push sent, as far as the question about its refusal is concerned. */
@@ -2288,12 +2288,11 @@
       here.find((r) => r.kind.kind === 'local_branch') ??
       here.find((r) => r.kind.kind === 'remote_branch') ??
       here.find((r) => r.kind.kind === 'tag');
-    const rev = named?.short ?? oid.slice(0, 8);
-    const items = combineItems(named ?? null, rev, headName, where, revisionActions);
+    const items = combineItems(named ?? null, oid, headName, where, revisionActions);
     return items.length === 0 ? [] : [...items, { kind: 'separator' }];
   }
 
-  /** Moves a tag, after saying what that costs anyone who already has it. */
+  /** Moves a tag to the branch `to`, after saying what that costs anyone who already has it. */
   async function moveTag(name: string, to: string) {
     const yes = await confirmThat(
       `Fast-forward the tag ${name} to ${to}?`,
@@ -2302,7 +2301,8 @@
         'tag is force pushed.',
     );
     if (!yes) return;
-    await act({ kind: 'tagMove', name, at: to });
+    // The branch by its full name: a tag called like it was where git moved this one.
+    await act({ kind: 'tagMove', name, at: `refs/heads/${to}` });
   }
 
   /** Where a revision stands relative to the current branch, for the menu about to open. */
@@ -2400,7 +2400,7 @@
         label: `Make ${follower.short} track ${ref.short}`,
         hint: follower.upstream === null ? undefined : `instead of ${follower.upstream}`,
         disabled: busy,
-        run: () => void track(follower.short, ref.short),
+        run: () => void track(follower.short, ref.short, ref.name),
       });
     }
 
@@ -2420,7 +2420,7 @@
         label: `Fast-forward ${ref.short} to ${upstream}`,
         hint: 'without checking it out',
         disabled: busy,
-        run: () => revisionActions.fastForwardBranch(ref.short, upstream),
+        run: () => revisionActions.fastForwardBranch(ref.short, upstreamRef(upstream)),
       });
     }
 
@@ -2850,11 +2850,12 @@
     await act({ kind: 'branchDeleteMany', merged, unmerged });
   }
 
-  async function track(branch: string, upstream: string) {
+  // `full` to git, which refused a short name a local branch called `origin/foo` shared.
+  async function track(branch: string, upstream: string, full: string) {
     if (!info) return;
     const path = info.path;
     try {
-      await branchSetUpstream(path, branch, upstream);
+      await branchSetUpstream(path, branch, full);
     } catch (e) {
       toasts.push('error', `Could not make ${branch} track ${upstream}`, messageOf(e));
       return;
@@ -2875,11 +2876,20 @@
     const at = info?.path ?? null;
     const name = withoutRemote(ref.short);
     if (ref.kind.kind !== 'remote_branch' || name === '') {
-      await act({ kind: 'checkout', rev: ref.short }, at);
+      // A tag by its full name, which detaches at it: by its short one, a branch of the same
+      // name was checked out instead. A branch by its short one, which switches to it.
+      await act({ kind: 'checkout', rev: ref.kind.kind === 'tag' ? ref.name : ref.short }, at);
       return;
     }
     const local = refs.groups.local.find((r) => r.short === name);
-    if (!local || local.target === ref.target) {
+    if (!local) {
+      // Made from the remote branch itself, as git's guess makes it and tracking it as that
+      // does: by the name alone git guesses only where nothing else answers to it, and a tag
+      // `foo`, or a local `x` for `origin/heads/x`, was checked out detached instead.
+      await act({ kind: 'branchCreate', name, at: ref.name, checkout: true }, at);
+      return;
+    }
+    if (local.target === ref.target) {
       await act({ kind: 'checkout', rev: name }, at);
       return;
     }
@@ -5167,13 +5177,15 @@
   );
 
   /** The pill being dragged and the one under it, so both can be marked. */
-  let dragged = $state<string | null>(null);
+  // The ref itself, not its short name: a local branch called `origin/foo` and the remote's
+  // `origin/foo` share one, and a branch and a tag can.
+  let dragged = $state<PlacedRef | null>(null);
   let dragOver = $state<string | null>(null);
 
-  function startPillDrag(event: DragEvent, short: string) {
-    dragged = short;
+  function startPillDrag(event: DragEvent, ref: PlacedRef) {
+    dragged = ref;
     // The name as text too, so a drop into another application gets something useful.
-    event.dataTransfer?.setData('text/plain', short);
+    event.dataTransfer?.setData('text/plain', ref.short);
     if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
   }
 
@@ -5182,24 +5194,24 @@
     dragOver = null;
   }
 
-  function overPill(event: DragEvent, short: string) {
-    if (dragged === null || dragged === short) return;
+  function overPill(event: DragEvent, ref: PlacedRef) {
+    if (dragged === null || dragged.name === ref.name || !isBranch(ref)) return;
     // Preventing the default is what marks this a valid drop target.
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-    dragOver = short;
+    dragOver = ref.name;
   }
 
-  function dropOnPill(event: DragEvent, short: string) {
+  function dropOnPill(event: DragEvent, ref: PlacedRef) {
     event.preventDefault();
     const source = dragged;
     endPillDrag();
-    if (source !== null && source !== short) void dropRef(source, short);
+    if (source !== null && source.name !== ref.name) void dropRef(source, ref);
   }
 
   /** Whether `name` is a tracking branch, which is what decides a drop's direction. */
-  function isRemoteRef(name: string): boolean {
-    return refs.groups.remote.some((r) => r.short === name);
+  function isBranch(ref: PlacedRef): boolean {
+    return ref.kind.kind === 'local_branch' || ref.kind.kind === 'remote_branch';
   }
 
   /**
@@ -5210,12 +5222,17 @@
    * one silently. A branch and its own tracking branch are the exception: there the gesture is
    * a transfer, and which way round it is decides whether that is a push or a pull.
    */
-  async function dropRef(source: string, target: string) {
+  async function dropRef(dropped: PlacedRef, on: PlacedRef) {
+    // A branch is brought in, and lands, only on a branch: dropped on a tag, the tag's name was
+    // checked out, which was the branch of that name where there was one.
+    if (!isBranch(dropped) || !isBranch(on)) return;
     const at = info?.path ?? null;
     // Read before the question: after it, another tab may be the one in front.
     const head = headName;
-    const from = remoteBranchOf(source);
-    const onto = remoteBranchOf(target);
+    const from = remoteBranchOf(dropped);
+    const onto = remoteBranchOf(on);
+    const source = dropped.short;
+    const target = on.short;
     // The same branch in the opposite order, which is the whole of the gesture. A local
     // branch's slashes are its own name: `wip/login` read as `login` and was pushed beside
     // `origin/login`, and `fix/login` was not taken for the branch of `origin/fix/login`.
@@ -5238,7 +5255,7 @@
     // Opening a request is only offered where there is a host signed in to talk to, and only
     // for two local branches: a tracking branch is already on the host.
     const canPropose =
-      hosting.available && !isRemoteRef(source) && !isRemoteRef(target);
+      hosting.available && from === null && onto === null;
     const choices = [
       { id: 'merge', label: 'Merge', primary: true },
       { id: 'rebase', label: 'Rebase' },
@@ -5263,11 +5280,15 @@
     }
     // Only onto the branch the checkout confirmed: merged into whatever HEAD was left on when
     // it failed is the very thing checking it out first is for.
-    if (target !== head && !(await act({ kind: 'checkout', rev: target }, at))) return;
+    // A local branch by its short name, which switches to it; a remote one by its full name,
+    // which a local branch called `origin/foo` cannot stand in for.
+    const landing = onto === null ? target : on.name;
+    if (target !== head && !(await act({ kind: 'checkout', rev: landing }, at))) return;
     // Named: one checked out in the terminal meanwhile is refused by the app, where it took the
-    // merge or rebase the question asked of `target`.
-    if (choice === 'rebase') await act({ kind: 'rebase', onto: source, into: target }, at);
-    else await act({ kind: 'merge', rev: source, mode: 'auto', into: target }, at);
+    // merge or rebase the question asked of `target`. The one dropped by its full name, which
+    // git cannot read as a tag of the same name, or as a local branch called like a remote one.
+    if (choice === 'rebase') await act({ kind: 'rebase', onto: dropped.name, into: target }, at);
+    else await act({ kind: 'merge', rev: dropped.name, mode: 'auto', into: target }, at);
   }
 
   /** The toolbar's seven buttons, each the commonest form of its action. */
@@ -7365,9 +7386,9 @@
                   -->
                   <button
                     class="pill {label.kind.kind}"
-                    class:head={label.short === headName}
-                    class:dragging={dragged === label.short}
-                    class:over={dragOver === label.short}
+                    class:head={label.kind.kind === 'local_branch' && label.short === headName}
+                    class:dragging={dragged?.name === label.name}
+                    class:over={dragOver === label.name}
                     style:--tint="var(--lane-{laneOf(row)}-soft)"
                     style:--tint-line="var(--lane-{laneOf(row)})"
                     title="{label.short}&#10;{label.name}"
@@ -7375,11 +7396,11 @@
                     label.kind.kind === 'remote_branch'
                       ? 'true'
                       : 'false'}
-                    ondragstart={(e) => startPillDrag(e, label.short)}
+                    ondragstart={(e) => startPillDrag(e, label)}
                     ondragend={() => endPillDrag()}
-                    ondragover={(e) => overPill(e, label.short)}
-                    ondragleave={() => (dragOver === label.short ? (dragOver = null) : null)}
-                    ondrop={(e) => dropOnPill(e, label.short)}
+                    ondragover={(e) => overPill(e, label)}
+                    ondragleave={() => (dragOver === label.name ? (dragOver = null) : null)}
+                    ondrop={(e) => dropOnPill(e, label)}
                     onclick={(e) => pick(row, e)}
                     ondblclick={() => checkoutPill(label)}
                     oncontextmenu={(e) => {

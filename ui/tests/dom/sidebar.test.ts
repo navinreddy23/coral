@@ -328,19 +328,51 @@ describe('the sidebar', () => {
     const drops: [string, string][] = [];
     const { container } = mount({
       groups: { local: [ref('master'), ref('feature')], remote: [], tags: [], stashes: [] },
-      onDropRef: (a: string, b: string) => drops.push([a, b]),
+      onDropRef: (a: PlacedRef, b: PlacedRef) => drops.push([a.name, b.name]),
     });
     const rows = [...container.querySelectorAll('button.ref')] as HTMLButtonElement[];
     const transfer = { setData: () => {}, effectAllowed: '', dropEffect: '' };
     await fireEvent.dragStart(rows[1] as HTMLElement, { dataTransfer: transfer });
     await fireEvent.dragOver(rows[0] as HTMLElement, { dataTransfer: transfer });
     await fireEvent.drop(rows[0] as HTMLElement, { dataTransfer: transfer });
-    expect(drops).toEqual([['feature', 'master']]);
+    // The refs themselves: a local branch called `origin/foo` and the remote's share a short
+    // name, and the window could not tell which was dropped.
+    expect(drops).toEqual([['refs/heads/feature', 'refs/heads/master']]);
+  });
+
+  it('marks the branch checked out, not a tag called like it', async () => {
+    const tag: PlacedRef = { ...ref('master'), name: 'refs/tags/master', kind: { kind: 'tag', annotated: false } };
+    const { container } = mount({
+      groups: { local: [ref('master')], remote: [], tags: [tag], stashes: [] },
+    });
+    const current = [...container.querySelectorAll('button.ref.current')];
+    expect(current).toHaveLength(1);
+    expect(current[0]?.closest('li')?.parentElement?.textContent).not.toContain('Tags');
+    expect(container.querySelectorAll('.tick:not(.kind)')).toHaveLength(1);
+  });
+
+  it('drops nothing onto a tag', async () => {
+    // Dropped on a tag, the tag's name was checked out to land the branch on: the branch of
+    // that name, where there was one.
+    const drops: [string, string][] = [];
+    const tag: PlacedRef = { ...ref('v1'), name: 'refs/tags/v1', kind: { kind: 'tag', annotated: false } };
+    const { container } = mount({
+      groups: { local: [ref('master'), ref('feature')], remote: [], tags: [tag], stashes: [] },
+      onDropRef: (a: PlacedRef, b: PlacedRef) => drops.push([a.name, b.name]),
+    });
+    const rows = [...container.querySelectorAll('button.ref')] as HTMLButtonElement[];
+    const onTag = rows.find((r) => r.textContent?.includes('v1')) as HTMLElement;
+    const transfer = { setData: () => {}, effectAllowed: '', dropEffect: '' };
+    await fireEvent.dragStart(rows[1] as HTMLElement, { dataTransfer: transfer });
+    await fireEvent.dragOver(onTag, { dataTransfer: transfer });
+    expect(onTag.classList.contains('over')).toBe(false);
+    await fireEvent.drop(onTag, { dataTransfer: transfer });
+    expect(drops).toEqual([]);
   });
 
   it('ignores a branch dropped on itself', async () => {
     const drops: [string, string][] = [];
-    const { container } = mount({ onDropRef: (a: string, b: string) => drops.push([a, b]) });
+    const { container } = mount({ onDropRef: (a: PlacedRef, b: PlacedRef) => drops.push([a.name, b.name]) });
     const row = container.querySelector('button.ref') as HTMLElement;
     const transfer = { setData: () => {}, effectAllowed: '', dropEffect: '' };
     await fireEvent.dragStart(row, { dataTransfer: transfer });

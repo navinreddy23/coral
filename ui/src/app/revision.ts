@@ -24,7 +24,7 @@ export interface RevisionActions {
   rebaseInteractively: (onto: string) => void;
   /** Moves a branch forward without checking it out. */
   fastForwardBranch: (name: string, at: string) => void;
-  /** Moves a tag, after saying what that costs anyone who already has it. */
+  /** Moves a tag to the branch `to`, after saying what that costs anyone who already has it. */
   moveTag: (name: string, to: string) => void;
 }
 
@@ -93,7 +93,7 @@ export function checkoutItems(
  */
 export function combineItems(
   ref: PlacedRef | null,
-  rev: string,
+  oid: string,
   head: string,
   where: Ancestry,
   on: RevisionActions,
@@ -103,9 +103,10 @@ export function combineItems(
   // Merging what the branch already holds does nothing, and a plain rebase onto it flattens
   // every merge made since into replayed commits.
   const held = where === 'behind';
-  const target = fullName(ref, rev);
+  const rev = ref?.short ?? oid.slice(0, 8);
+  const target = fullName(ref, oid);
   return [
-    fastForwardItem(ref, rev, head, where, on),
+    fastForwardItem(ref, rev, target, head, where, on),
     {
       kind: 'item',
       label: `Merge ${rev} into ${head}`,
@@ -134,10 +135,11 @@ export function combineItems(
 
 /**
  * The ref by its full name, which git cannot read as another: `v1` named a tag where a branch
- * `v1` was meant, and `origin/foo` a local branch of that name where the remote's was.
+ * `v1` was meant, and `origin/foo` a local branch of that name where the remote's was. A commit
+ * with none by its whole id: abbreviated, a branch named like it was merged instead.
  */
-function fullName(ref: PlacedRef | null, rev: string): string {
-  return ref?.name ?? rev;
+function fullName(ref: PlacedRef | null, oid: string): string {
+  return ref?.name ?? oid;
 }
 
 /**
@@ -155,6 +157,7 @@ function fullName(ref: PlacedRef | null, rev: string): string {
 function fastForwardItem(
   ref: PlacedRef | null,
   rev: string,
+  target: string,
   head: string,
   where: Ancestry,
   on: RevisionActions,
@@ -166,7 +169,7 @@ function fastForwardItem(
       hint: 'never a merge commit',
       disabled: on.busy,
       worktree: true,
-      run: () => on.merge(fullName(ref, rev), true),
+      run: () => on.merge(target, true),
     };
   }
   if (where === 'behind' && ref?.kind.kind === 'local_branch') {
@@ -176,7 +179,8 @@ function fastForwardItem(
       hint: 'without checking it out',
       disabled: on.busy,
       worktree: true,
-      run: () => on.fastForwardBranch(ref.short, head),
+      // To the branch by its full name: a tag called like it was where git took the branch.
+      run: () => on.fastForwardBranch(ref.short, `refs/heads/${head}`),
     };
   }
   if (where === 'behind' && ref?.kind.kind === 'tag') {

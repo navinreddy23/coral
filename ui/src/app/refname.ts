@@ -19,6 +19,15 @@ export function withoutRemote(name: string): string {
   return at < 0 ? name : name.slice(at + 1);
 }
 
+/**
+ * A branch's upstream by its full name. One on a remote comes with `refs/remotes/` taken off,
+ * and by that short name git took a tag or a local branch called `origin/foo` first; one that is
+ * a branch here keeps its full name.
+ */
+export function upstreamRef(upstream: string): string {
+  return upstream.startsWith('refs/') ? upstream : `refs/remotes/${upstream}`;
+}
+
 /** How one ref is checked out: what to call the menu item, and what it will do. */
 export function checkoutOf(ref: PlacedRef): [string, string | undefined] {
   if (ref.kind.kind === 'remote_branch') {

@@ -7525,7 +7525,9 @@ describe('a branch dropped onto another, HEAD moved while the question is up', (
       await fireEvent.click(button);
       await new Promise((r) => setTimeout(r, 100));
       expect(sentActions()).toEqual([
-        answer === 'Merge' ? { kind: 'merge', rev: 'a', mode: 'auto', into: 'b' } : { kind: 'rebase', onto: 'a', into: 'b' },
+        answer === 'Merge'
+          ? { kind: 'merge', rev: 'refs/heads/a', mode: 'auto', into: 'b' }
+          : { kind: 'rebase', onto: 'refs/heads/a', into: 'b' },
       ]);
     });
   }
@@ -8192,5 +8194,111 @@ describe('a force, a tag deletion, a refusal and a request answering after their
     release();
     await new Promise((r) => setTimeout(r, 300));
     expect({ formUp, created: invoke.mock.calls.filter(([cmd]) => cmd === 'hosting_create').length }).toEqual({ formUp: false, created: 0 });
+  });
+});
+
+describe('a ref dropped onto a branch, beside another of its short name', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  const transfer = { setData: () => undefined, getData: () => '', dropEffect: 'move', effectAllowed: 'all' };
+  // By the full name in the title, since two pills here share the short one.
+  const pill = (container: HTMLElement, name: string) =>
+    waitFor(() => {
+      const found = [...container.querySelectorAll('button.pill')].find((b) => b.getAttribute('title')?.endsWith(`\n${name}`));
+      if (!found) throw new Error(`no ${name} pill`);
+      return found as HTMLElement;
+    });
+  const tagged = (name: string, short: string, row: number) => ({
+    ...bref(name, short, { kind: 'tag' }, row),
+    kind: { kind: 'tag', annotated: false },
+  });
+  const onMain = () => ({
+    open_repo: { path: REPO, gitDir: `${REPO}/.git`, gitVersion: '2.43.0', head: { kind: 'branch', name: 'main' }, state: 'clean', commitGraph: true },
+    repo_action: (args: { action: { kind: string } }) => ({ what: args.action.kind, conflicted: false, stopped: false, message: '' }),
+  });
+  async function dropAndMerge(container: HTMLElement, from: string, to: string, title: string) {
+    await fireEvent.dragStart(await pill(container, from), { dataTransfer: transfer });
+    const target = await pill(container, to);
+    await fireEvent.dragOver(target, { dataTransfer: transfer });
+    await fireEvent.drop(target, { dataTransfer: transfer });
+    const dialog = await waitFor(() => {
+      const d = [...container.querySelectorAll('[role="dialog"]')].find((x) => x.textContent?.includes(title));
+      if (!d) throw new Error('no question');
+      return d as HTMLElement;
+    });
+    const merge = [...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Merge') as HTMLButtonElement;
+    await fireEvent.click(merge);
+  }
+
+  it('merges the branch dropped, not a tag of its name', async () => {
+    // `git merge v1` takes the tag first.
+    const { container } = await shell({
+      ...onMain(),
+      repo_refs: [
+        bref('refs/heads/v1', 'v1', { kind: 'local_branch' }, 0),
+        tagged('refs/tags/v1', 'v1', 1),
+        bref('refs/heads/main', 'main', { kind: 'local_branch' }, 2),
+      ],
+    });
+    await dropAndMerge(container, 'refs/heads/v1', 'refs/heads/main', 'Bring v1 into main?');
+    await waitFor(() => expect(sentActions()).toEqual([{ kind: 'merge', rev: 'refs/heads/v1', mode: 'auto', into: 'main' }]));
+  });
+
+  it('merges the remote branch dropped, not a local branch called like it', async () => {
+    // `git merge origin/foo` takes refs/heads/origin/foo first.
+    const { container } = await shell({
+      ...onMain(),
+      repo_refs: [
+        bref('refs/remotes/origin/foo', 'origin/foo', { kind: 'remote_branch', remote: 'origin' }, 0),
+        bref('refs/heads/origin/foo', 'origin/foo', { kind: 'local_branch' }, 1),
+        bref('refs/heads/main', 'main', { kind: 'local_branch' }, 2),
+      ],
+    });
+    await dropAndMerge(container, 'refs/remotes/origin/foo', 'refs/heads/main', 'Bring origin/foo into main?');
+    await waitFor(() =>
+      expect(sentActions()).toEqual([{ kind: 'merge', rev: 'refs/remotes/origin/foo', mode: 'auto', into: 'main' }]),
+    );
+  });
+
+  it('lands on the remote branch dropped on, not a local branch called like it', async () => {
+    // `git checkout origin/foo` switched to the local branch of that name, which the merge then
+    // went into: a branch nobody dropped anything on.
+    const { container } = await shell({
+      ...onMain(),
+      repo_refs: [
+        bref('refs/heads/feature', 'feature', { kind: 'local_branch' }, 0),
+        bref('refs/remotes/origin/foo', 'origin/foo', { kind: 'remote_branch', remote: 'origin' }, 1),
+        bref('refs/heads/origin/foo', 'origin/foo', { kind: 'local_branch' }, 2),
+        bref('refs/heads/main', 'main', { kind: 'local_branch' }, 3),
+      ],
+    });
+    await dropAndMerge(container, 'refs/heads/feature', 'refs/remotes/origin/foo', 'Bring feature into origin/foo?');
+    await waitFor(() => expect(sentActions()[0]).toEqual({ kind: 'checkout', rev: 'refs/remotes/origin/foo' }));
+  });
+
+  it('asks nothing and does nothing for a branch dropped on a tag, and marks only the branch as checked out', async () => {
+    const { container } = await shell({
+      ...onMain(),
+      repo_refs: [
+        bref('refs/heads/feature', 'feature', { kind: 'local_branch' }, 0),
+        tagged('refs/tags/main', 'main', 1),
+        bref('refs/heads/main', 'main', { kind: 'local_branch' }, 2),
+      ],
+    });
+    await waitFor(() => expect(container.querySelectorAll('button.pill.head')).toHaveLength(1));
+    expect(container.querySelector('button.pill.head')?.getAttribute('title')).toBe('main\nrefs/heads/main');
+
+    await fireEvent.dragStart(await pill(container, 'refs/heads/feature'), { dataTransfer: transfer });
+    const tag = await pill(container, 'refs/tags/main');
+    await fireEvent.dragOver(tag, { dataTransfer: transfer });
+    expect(tag.classList.contains('over')).toBe(false);
+    await fireEvent.drop(tag, { dataTransfer: transfer });
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect([...container.querySelectorAll('[role="dialog"]')].some((d) => d.textContent?.includes('Bring'))).toBe(false);
+    expect(sentActions()).toEqual([]);
   });
 });

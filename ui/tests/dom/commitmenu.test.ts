@@ -194,7 +194,12 @@ function on(
   over: Partial<PlacedRef> = {},
 ): PlacedRef {
   return {
-    name: kind.kind === 'tag' ? `refs/tags/${short}` : `refs/heads/${short}`,
+    name:
+      kind.kind === 'tag'
+        ? `refs/tags/${short}`
+        : kind.kind === 'remote_branch'
+          ? `refs/remotes/${short}`
+          : `refs/heads/${short}`,
     short,
     kind,
     // The commit actually on its row: a label is drawn only where its commit is.
@@ -712,7 +717,13 @@ describe('checking out from the graph', () => {
     await openMenu(container);
     await fireEvent.click(itemNamed(container, 'Checkout topic'));
 
-    expect(lastAction()).toEqual({ kind: 'checkout', rev: 'topic' });
+    // Made from the remote branch itself: by the name alone, a tag `topic` was checked out.
+    expect(lastAction()).toEqual({
+      kind: 'branchCreate',
+      name: 'topic',
+      at: 'refs/remotes/origin/topic',
+      checkout: true,
+    });
   });
 
   it('offers a tracking branch once, when the local branch is there too', async () => {
@@ -759,7 +770,12 @@ describe('the branch and tag menu', () => {
 
   function on(short: string, kind: PlacedRef['kind']): PlacedRef {
     return {
-      name: kind.kind === 'tag' ? `refs/tags/${short}` : `refs/heads/${short}`,
+      name:
+      kind.kind === 'tag'
+        ? `refs/tags/${short}`
+        : kind.kind === 'remote_branch'
+          ? `refs/remotes/${short}`
+          : `refs/heads/${short}`,
       short,
       kind,
       target: frameOids[0] ?? 'a'.repeat(40),
@@ -810,7 +826,7 @@ describe('the branch and tag menu', () => {
     expect(labels).toContain('Checkout v1.2.0');
 
     await fireEvent.click(itemNamed(container, 'Checkout v1.2.0'));
-    expect(lastAction()).toEqual({ kind: 'checkout', rev: 'v1.2.0' });
+    expect(lastAction()).toEqual({ kind: 'checkout', rev: 'refs/tags/v1.2.0' });
   });
 
   it('stops a branch tracking its upstream, and says when that upstream is gone', async () => {
@@ -1057,6 +1073,39 @@ describe('the branch and tag menu', () => {
     });
   });
 
+  it('makes a branch track a remote branch by its full name', async () => {
+    const remote: PlacedRef = {
+      ...on('upstream/main', { kind: 'remote_branch', remote: 'upstream' }),
+      name: 'refs/remotes/upstream/main',
+    };
+    const { container } = await shell(
+      {
+        repo_refs: [{ ...on('main', { kind: 'local_branch' }), upstream: 'origin/main' }, remote],
+        branch_set_upstream: null,
+        remote_list: [
+          { name: 'upstream', fetchUrl: 'git@example.com:x.git', pushUrls: ['git@example.com:x.git'], pushesWhereItFetches: true },
+        ],
+      },
+      true,
+    );
+    await waitFor(() => {
+      if (!invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')) throw new Error('not yet');
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    await expand(container, 'Remote');
+    const labels = await refMenu(container, 'upstream/main');
+    expect(labels).toContain('Make main track upstream/main');
+    await fireEvent.click(itemNamed(container, 'Make main track upstream/main'));
+
+    await waitFor(() => {
+      expect(invoke.mock.calls.find(([cmd]) => cmd === 'branch_set_upstream')?.[1]).toMatchObject({
+        branch: 'main',
+        upstream: 'refs/remotes/upstream/main',
+      });
+    });
+  });
+
   it('brings a branch that is only behind its upstream up to date, without checking it out', async () => {
     // The panel said main was two behind origin/main, and nothing in its menu brought it up:
     // the only way was to check it out and pull.
@@ -1074,7 +1123,8 @@ describe('the branch and tag menu', () => {
     expect(labels).toContain('Fast-forward main to origin/main');
     await fireEvent.click(itemNamed(container, 'Fast-forward main to origin/main'));
     await waitFor(() => {
-      expect(lastAction()).toEqual({ kind: 'branchFastForward', name: 'main', at: 'origin/main' });
+      // By its full name: a tag or a local branch called `origin/main` was where git took it.
+      expect(lastAction()).toEqual({ kind: 'branchFastForward', name: 'main', at: 'refs/remotes/origin/main' });
     });
 
     // One with work of its own on it cannot be fast-forwarded, and is not offered it.
@@ -1159,7 +1209,7 @@ describe('the branch and tag menu', () => {
 
     await confirm(container, true);
     await waitFor(() => {
-      expect(lastAction()).toEqual({ kind: 'tagMove', name: 'v1.0.0', at: 'master' });
+      expect(lastAction()).toEqual({ kind: 'tagMove', name: 'v1.0.0', at: 'refs/heads/master' });
     });
   });
 
@@ -1256,7 +1306,7 @@ describe('the branch and tag menu', () => {
 
     await fireEvent.click(itemNamed(container, 'Fast-forward behind to master'));
     await waitFor(() => {
-      expect(lastAction()).toEqual({ kind: 'branchFastForward', name: 'behind', at: 'master' });
+      expect(lastAction()).toEqual({ kind: 'branchFastForward', name: 'behind', at: 'refs/heads/master' });
     });
   });
 
@@ -1652,7 +1702,12 @@ describe('double-clicking a pill', () => {
 
   function on(short: string, kind: PlacedRef['kind']): PlacedRef {
     return {
-      name: kind.kind === 'tag' ? `refs/tags/${short}` : `refs/heads/${short}`,
+      name:
+      kind.kind === 'tag'
+        ? `refs/tags/${short}`
+        : kind.kind === 'remote_branch'
+          ? `refs/remotes/${short}`
+          : `refs/heads/${short}`,
       short,
       kind,
       target: frameOids[0] ?? 'a'.repeat(40),
@@ -1698,7 +1753,9 @@ describe('double-clicking a pill', () => {
     await waitFor(() => {
       if (actions().length === 0) throw new Error('nothing sent');
     });
-    expect(actions()).toEqual([{ kind: 'checkout', rev: 'topic' }]);
+    expect(actions()).toEqual([
+      { kind: 'branchCreate', name: 'topic', at: 'refs/remotes/origin/topic', checkout: true },
+    ]);
   });
 
   it('leaves a tag alone, because checking one out detaches HEAD', async () => {
@@ -1831,7 +1888,12 @@ describe('what undo and redo say they will do', () => {
 
   function on(short: string, kind: PlacedRef['kind']): PlacedRef {
     return {
-      name: kind.kind === 'tag' ? `refs/tags/${short}` : `refs/heads/${short}`,
+      name:
+      kind.kind === 'tag'
+        ? `refs/tags/${short}`
+        : kind.kind === 'remote_branch'
+          ? `refs/remotes/${short}`
+          : `refs/heads/${short}`,
       short,
       kind,
       target: frameOids[0] ?? 'a'.repeat(40),
