@@ -654,7 +654,11 @@ emptied the file there too. A patch file named `-` is applied as `./-`, since `a
 `apply` read `-` as their input even after `--`. Two branch names are past the reach of any
 of this: `git checkout` reads `@` as HEAD and `-` as the branch checked out before, wherever
 they stand, so an undo or redo that would go back to a branch of either name is refused
-before anything moves. Two cannot take it where the name goes, and
+before anything moves. A name is a name and never a path: `coral checkout docs`, with no
+branch of that name, restored the folder from the index over its edits, and a file named for
+the commit an undo resets to made the reset read the name as both, so both end in `--`. A
+detached HEAD is gone back to as `<oid>^{commit}`, since git checks out a branch named for the
+commit first, at that branch's commit. Two cannot take it where the name goes, and
 a name starting with `-` is refused there: past `--end-of-options`, `blame` reads the `--`
 that keeps its path a path as one more revision, and `pull` hands the remote on to `fetch`
 without it, where `--upload-pack=…` still ran. The window does not:

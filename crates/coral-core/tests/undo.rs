@@ -2512,6 +2512,71 @@ async fn undoing_a_commit_on_a_detached_head_gives_the_work_back() {
     assert_eq!(read(&repo, "other.txt"), "o\nwip\n");
 }
 
+/// git takes a 40-hex name for the branch of that name before the commit, and such branches are
+/// made by mistake: an undo back to a detached HEAD landed on a branch named for its commit,
+/// at that branch's commit, with that commit's files.
+#[tokio::test]
+async fn undoing_back_to_a_detached_head_lands_on_the_commit_not_a_branch_named_for_it() {
+    let repo = TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("A")
+        .write("a.txt", "b\n")
+        .commit("B");
+    let a = repo.git(["rev-parse", "HEAD~1"]);
+    repo.git(["switch", "-q", "--detach", &a]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "checkout main",
+        &["switch", "-q", "main"],
+    )
+    .await;
+    repo.git(["branch", &a, "main"]);
+
+    loc.undo_step(&runner, true).await.expect("undo applies");
+
+    let symbolic = repo
+        .command(["symbolic-ref", "-q", "HEAD"])
+        .status()
+        .unwrap();
+    assert_eq!(symbolic.code(), Some(1), "HEAD detached");
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), a);
+    assert_eq!(read(&repo, "a.txt"), "a\n");
+}
+
+/// A file at the top named for the commit an undo goes back to made git's reset read the name
+/// as both, after the files had been carried: the refs were put back and the files were not.
+#[tokio::test]
+async fn an_undo_carries_its_files_back_beside_a_file_named_for_its_commit() {
+    let repo = TestRepo::new()
+        .write("a", "a\n")
+        .write("other", "o\n")
+        .commit("A")
+        .write("a", "b\n")
+        .commit("B");
+    let b = repo.git(["rev-parse", "HEAD"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "reset to A",
+        &["reset", "-q", "--hard", "HEAD~1"],
+    )
+    .await;
+    std::fs::write(repo.path().join("other"), "my edit\n").unwrap();
+    std::fs::write(repo.path().join(&b), "note\n").unwrap();
+
+    loc.undo_step(&runner, true).await.expect("undo applies");
+
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), b);
+    assert_eq!(read(&repo, "a"), "b\n");
+    assert_eq!(read(&repo, "other"), "my edit\n");
+    assert_eq!(read(&repo, &b), "note\n");
+}
+
 /// A commit redone where its files could not be carried fell back to a soft reset, which left
 /// the change discarded since staged in reverse, for the next commit to take back out.
 #[tokio::test]

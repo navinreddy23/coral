@@ -1464,7 +1464,8 @@ impl RepoLocation {
             .output(
                 GitCommand::write("reset", self.display_path())
                     .args(ONLY_HERE)
-                    .args(["reset", "--quiet", mode.flag(), oid]),
+                    // `--`: a file at the top named for the commit made git read it as both.
+                    .args(["reset", "--quiet", mode.flag(), oid, "--"]),
             )
             .await?;
         Ok(())
@@ -1486,7 +1487,11 @@ impl RepoLocation {
                 self.switch_to(runner, branch).await
             }
             (Some(branch), None) => self.point_head_at(runner, branch).await,
-            (None, Some(oid)) if !detached => self.switch_to(runner, oid).await,
+            // As a commit: git takes a branch named for it first, at that branch's commit, and
+            // `--detach` reads the name the same way before detaching.
+            (None, Some(oid)) if !detached => {
+                self.switch_to(runner, &format!("{oid}^{{commit}}")).await
+            }
             _ => Ok(()),
         };
         match moved {
