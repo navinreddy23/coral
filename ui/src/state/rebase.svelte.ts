@@ -90,7 +90,9 @@ export class RebaseState {
    */
   async setFolded(on: boolean): Promise<void> {
     const onto = this.onto;
-    if (on === this.folded || onto === null) return;
+    // Not while the list is running: read again, it was another read than the run's, which
+    // left the picker up when the run ended, offering to start the list again.
+    if (this.busy || on === this.folded || onto === null) return;
     this.folded = on;
     await this.load(this.#path, onto);
   }
@@ -152,6 +154,9 @@ export class RebaseState {
       if (asked === this.#asked) this.close();
       return outcome;
     } catch (e) {
+      // Refused once the picker is another's, it is said by whoever asked, naming where: in the
+      // picker up, it read as that repository's.
+      if (asked !== this.#asked) throw e;
       this.error = messageOf(e);
       return null;
     } finally {

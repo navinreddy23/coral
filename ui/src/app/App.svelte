@@ -769,6 +769,12 @@
   let showRecover = $state(false);
   /** Whether the host's sign-in dialog is up. */
   let showHostAccount = $state(false);
+  /** How many times the account sheet has been opened, so an answer closes only its own. */
+  let hostAccountSheet = 0;
+  function openHostAccount() {
+    hostAccountSheet += 1;
+    showHostAccount = true;
+  }
   /** The submodule whose panel is open, and its recorded commit once that has been read. */
   let showSubmodule = $state<Submodule | null>(null);
   let submoduleAt = $state<SubmoduleRevision | null>(null);
@@ -3664,7 +3670,7 @@
     // Not under a dialog that opened while the answer was kept, a question or a sheet: opened
     // now, this one sat beneath it holding its keys. The status bar still offers it.
     if (question !== null || openedSince(before)) return;
-    if (hosting.view?.host && hosting.view.token === 'none') showHostAccount = true;
+    if (hosting.view?.host && hosting.view.token === 'none') openHostAccount();
   }
 
   /**
@@ -4040,8 +4046,11 @@
     const at = info?.path;
     const visit = visitOf(at);
     const asked = () => inFront(at, visit);
+    const sheet = hostAccountSheet;
     await hosting.signIn(token, asked);
-    if (asked() && hosting.error === null) showHostAccount = false;
+    // Only the sheet it was typed in: closed and opened again meanwhile, the new one went with
+    // what was being typed in it.
+    if (asked() && hosting.error === null && sheet === hostAccountSheet) showHostAccount = false;
   }
 
   async function signOutOfHost() {
@@ -6661,9 +6670,12 @@
     // exactly what is being removed.
     await act({ kind: 'submoduleRemove', path: submodule.path, force: true }, repo);
     if (info?.path !== repo) return;
-    showSubmodule = null;
-    submoduleAt = null;
-    submoduleKey = null;
+    // Only its own panel: another submodule's opened meanwhile went, with what was typed in it.
+    if (showSubmodule?.path === submodule.path) {
+      showSubmodule = null;
+      submoduleAt = null;
+      submoduleKey = null;
+    }
     await Promise.all([refs.load(repo), worktree.load(repo)]);
   }
 
@@ -7700,7 +7712,7 @@
       onLogs={() => {
         if (!underDialog()) openActivity();
       }}
-      onHost={() => (showHostAccount = true)}
+      onHost={openHostAccount}
       onPlace={() => void placeHost()}
       update={updates.available ? (updates.result?.latest ?? null) : null}
       onUpdate={() => {
@@ -7760,7 +7772,12 @@
 {/if}
 
 {#if rebase.open}
-  <RebasePicker {rebase} onDone={reloadAll} onStopped={rebaseStopped} />
+  <RebasePicker
+    {rebase}
+    onDone={reloadAll}
+    onStopped={rebaseStopped}
+    onRefused={(message, path) => toasts.push('error', failedTitle('rebase'), message, path)}
+  />
 {/if}
 
 {#if showPalette}

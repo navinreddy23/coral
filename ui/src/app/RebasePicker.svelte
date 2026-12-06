@@ -1,6 +1,7 @@
 <script lang="ts">
   import { closesOnEscape, modal } from './modal';
   import { handBackFocus } from './handback.svelte';
+  import { messageOf } from '../ipc/error';
   /**
    * A revision as a heading should read it: an object id cut to eight characters, a name left
    * whole. `d38081e90dcfd1183977998a03aed3fe8e324949~1` is not a heading.
@@ -21,9 +22,12 @@
     rebase,
     onDone,
     onStopped,
+    onRefused,
   }: {
     rebase: RebaseState;
     onDone: () => void;
+    /** Refused once the picker was another's: git's words, and the repository refused in. */
+    onRefused: (message: string, path: string) => void;
     /**
      * It stopped, at a conflict or where the list asked it to; git's words, which, and the
      * repository it stopped in.
@@ -45,7 +49,13 @@
   async function run() {
     // The repository it runs in, read before: the picker may be another's by the answer.
     const at = rebase.path;
-    const outcome = await rebase.start();
+    let outcome;
+    try {
+      outcome = await rebase.start();
+    } catch (e) {
+      onRefused(messageOf(e), at);
+      return;
+    }
     if (outcome === null) return;
     if (outcome.stopped) onStopped(outcome.message, outcome.conflicted, at);
     else onDone();
@@ -74,6 +84,7 @@
         <input
           type="checkbox"
           checked={rebase.folded}
+          disabled={rebase.busy}
           onchange={(e) => void rebase.setFolded(e.currentTarget.checked)}
         />
         Fold <span class="mono">fixup!</span> and <span class="mono">squash!</span> commits into the

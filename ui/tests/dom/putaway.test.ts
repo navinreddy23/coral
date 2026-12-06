@@ -2832,3 +2832,261 @@ describe('a push answering while the engine is still asked what a tab not yet sh
     expect(told.some((t) => t.includes('Host key verification failed.')), told.join(' | ')).toBe(true);
   });
 });
+
+describe('an interactive rebase refused while another tab is in front with its own picker', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  async function openPicker(container: HTMLElement) {
+    const row = container.querySelectorAll<HTMLElement>('li.row')[2] as HTMLElement;
+    await fireEvent.contextMenu(row);
+    const item = await waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>('.menu button')].find((b) => /interactively/u.test(b.textContent ?? ''));
+      if (!found || found.disabled) throw new Error('no interactive item');
+      return found;
+    });
+    await fireEvent.click(item);
+    return waitFor(() => {
+      const d = document.querySelector<HTMLElement>('[aria-label="Rebase"]');
+      if (!d || d.querySelectorAll('li').length === 0) throw new Error('no picker');
+      return d;
+    });
+  }
+
+  for (const away of [true, false]) {
+    it(`says it ${away ? "in a toast naming REPO, not in OTHER's picker" : "in REPO's own picker, left in front"}`, async () => {
+      let refuse: (e: unknown) => void = () => undefined;
+      const started: string[] = [];
+      const todo = (a: { path: string }) => ({ items: [
+        { step: 'pick', oid: 'a'.repeat(40), summary: `first of ${a.path}`, message: null },
+        { step: 'pick', oid: 'b'.repeat(40), summary: `second of ${a.path}`, message: null },
+      ] });
+      const { view } = tabsOf([{ id: 1, path: REPO }, { id: 2, path: OTHER }], 1, (p) => p, {
+        rev_ancestry: 'diverged',
+        commit_note: null,
+        repo_notes: [],
+        rebase_todo: todo,
+        rebase_start: (a: { path: string }) => {
+          started.push(a.path);
+          return new Promise((_, reject) => { refuse = reject; });
+        },
+      });
+      const { container } = view;
+      await rowsUp(container);
+      const mine = await openPicker(container);
+      await fireEvent.click([...mine.querySelectorAll<HTMLButtonElement>('button.primary')][0] as HTMLButtonElement);
+      await waitFor(() => expect(started).toEqual([REPO]));
+      if (away) {
+        await fireEvent.click(pick(container, 1));
+        await waitFor(() => {
+          if (opensOf(OTHER) < 1) throw new Error('other not open');
+        });
+        await rowsUp(container);
+        await new Promise((r) => setTimeout(r, 50));
+        const theirs = await openPicker(container);
+        expect(theirs.textContent).toContain('first of /other');
+      }
+      refuse({ code: 'git_exit', message: 'error: cannot rebase: You have unstaged changes in only-in-REPO.txt.' });
+      await new Promise((r) => setTimeout(r, 300));
+      const picker = document.querySelector('[aria-label="Rebase"]');
+      const shownError = picker?.querySelector('.error')?.textContent?.trim() ?? null;
+      const pickerOf = picker?.textContent?.includes('first of /other') ? 'OTHER' : picker?.textContent?.includes('first of /repo') ? 'REPO' : 'none';
+      const toasts = [...document.querySelectorAll('.toast')].map((t) => (t.textContent ?? '').replace(/\s+/gu, ' ').trim());
+      if (away) expect({ pickerOf, shownError }).toEqual({ pickerOf: 'OTHER', shownError: null });
+      if (away) expect(toasts.some((t) => /\brepo\b/u.test(t) && t.includes('only-in-REPO.txt')), toasts.join(' | ')).toBe(true);
+      else expect(shownError).toContain('only-in-REPO.txt');
+    });
+  }
+});
+
+describe('the fold box ticked while an interactive rebase runs', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  for (const toggle of [true, false]) {
+    it(`closes the picker once the run ends, ${toggle ? 'the box ticked during it' : 'the box left alone'}`, async () => {
+      let finish: (v: unknown) => void = () => undefined;
+      const started: string[] = [];
+      let reads = 0;
+      const todo = () => {
+        reads += 1;
+        return { items: [
+          { step: 'pick', oid: 'a'.repeat(40), summary: 'add parser', message: null },
+          { step: 'fixup', oid: 'b'.repeat(40), summary: 'fixup! add parser', message: null },
+        ] };
+      };
+      const { view } = tabsOf([{ id: 1, path: REPO }, { id: 2, path: OTHER }], 1, (p) => p, {
+        rev_ancestry: 'diverged',
+        commit_note: null,
+        repo_notes: [],
+        rebase_todo: todo,
+        rebase_start: (a: { path: string }) => {
+          started.push(a.path);
+          return new Promise((r) => { finish = r; });
+        },
+      });
+      const { container } = view;
+      await rowsUp(container);
+      const row = container.querySelectorAll<HTMLElement>('li.row')[2] as HTMLElement;
+      await fireEvent.contextMenu(row);
+      const item = await waitFor(() => {
+        const found = [...document.querySelectorAll<HTMLButtonElement>('.menu button')].find((b) => /interactively/u.test(b.textContent ?? ''));
+        if (!found || found.disabled) throw new Error('no interactive item');
+        return found;
+      });
+      await fireEvent.click(item);
+      const picker = await waitFor(() => {
+        const d = document.querySelector<HTMLElement>('[aria-label="Rebase"]');
+        if (!d || d.querySelectorAll('li').length === 0) throw new Error('no picker');
+        return d;
+      });
+      await fireEvent.click([...picker.querySelectorAll<HTMLButtonElement>('button.primary')][0] as HTMLButtonElement);
+      await waitFor(() => expect(started).toEqual([REPO]));
+      const box = picker.querySelector<HTMLInputElement>('label.fold input');
+      const boxDisabled = box?.disabled ?? null;
+      if (toggle && box) {
+        box.checked = false;
+        await fireEvent.change(box);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      finish({ what: 'rebase onto x', conflicted: false, stopped: false, message: '' });
+      await new Promise((r) => setTimeout(r, 300));
+      const after = document.querySelector<HTMLElement>('[aria-label="Rebase"]');
+      const startButton = after ? [...after.querySelectorAll<HTMLButtonElement>('button.primary')][0] : null;
+      const state = { boxDisabled, reads, pickerUp: after !== null, startEnabled: startButton ? !startButton.disabled : null };
+      expect(state.pickerUp).toBe(false);
+    });
+  }
+});
+
+describe('a sign-in answering once its sheet was closed and a new one opened on the same repository', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+  const GITEA = { host: { kind: 'gitea', origin: 'https://git.example.invalid', owner: 'ada', repo: 'notes' }, detail: null, token: 'none' };
+  const GITHUB = { host: { kind: 'github', origin: 'https://github.com', owner: 'bob', repo: 'other' }, detail: null, token: 'none' };
+
+  for (const how of ['closed and reopened', 'switch away and back', 'control: no new sheet'] as const) {
+    it(`leaves the new sheet up: ${how}`, async () => {
+      let release: (v: unknown) => void = () => undefined;
+      const { container } = twoTabs({
+        hosting_status: (a: { path: string }) => (a.path === REPO ? GITEA : GITHUB),
+        hosting_login: () => new Promise((resolve) => { release = resolve; }),
+        hosting_pull_requests: [],
+        hosting_checks: { state: 'none', runs: [] },
+      });
+      await rowsUp(container);
+      const openSheet = async () => {
+        await fireEvent.click(await waitFor(() => {
+          const found = container.querySelector<HTMLElement>('[title="ada/notes at https://git.example.invalid"]');
+          if (!found) throw new Error('no host chip');
+          return found;
+        }));
+        return waitFor(() => {
+          const f = document.querySelector<HTMLInputElement>('[aria-label="Gitea account"] input[type="password"]');
+          if (!f) throw new Error('no sheet');
+          return f;
+        });
+      };
+      const field = await openSheet();
+      await fireEvent.input(field, { target: { value: 'tok-first' } });
+      await fireEvent.click([...document.querySelectorAll<HTMLButtonElement>('[aria-label="Gitea account"] button')].find((b) => b.textContent?.trim() === 'Sign in') as HTMLElement);
+      await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'hosting_login')).toBe(true));
+      if (how === 'closed and reopened') {
+        await fireEvent.click(document.querySelector('[aria-label="Gitea account"]')?.parentElement as HTMLElement);
+        await waitFor(() => {
+          if (document.querySelector('[aria-label="Gitea account"]')) throw new Error('still up');
+        });
+      } else if (how === 'switch away and back') {
+        await fireEvent.click(pick(container, 1));
+        await waitFor(() => {
+          if (opensOf(OTHER) < 1) throw new Error('other not open');
+        });
+        await rowsUp(container);
+        await fireEvent.click(pick(container, 0));
+        await waitFor(() => {
+          if (opensOf(REPO) < 2) throw new Error('repo not back');
+        });
+        await rowsUp(container);
+      }
+      if (how !== 'control: no new sheet') {
+        const again = await openSheet();
+        await fireEvent.input(again, { target: { value: 'half-typed' } });
+      }
+      release({ ...GITEA, token: 'own' });
+      await new Promise((r) => setTimeout(r, 200));
+      const up = document.querySelector('[aria-label="Gitea account"]') !== null;
+      if (how !== 'control: no new sheet') expect(up).toBe(true);
+    });
+  }
+});
+
+describe('a submodule deleted while another submodule panel is opened on the same repository', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('leaves vendor\'s panel, and the URL typed in it, up', async () => {
+    let land: (v: unknown) => void = () => undefined;
+    const sent: string[] = [];
+    const subs = [
+      { name: 'lib', path: 'lib', url: '/srv/lib.git', pinned: '0'.repeat(40), initialised: true },
+      { name: 'vendor', path: 'vendor', url: '/srv/vendor.git', pinned: '1'.repeat(40), initialised: true },
+    ];
+    const { container } = twoTabs({
+      repo_submodules: (a: { path: string }) => (a.path === REPO ? subs : []),
+      submodule_revision: null,
+      submodule_ssh: { key: null, fallback: { kind: 'appLevel' } },
+      ssh_read_app: { useAgent: true, privateKey: '', publicKey: '', command: null, credentialHelper: '' },
+      repo_action: (a: { path: string; action: { kind: string } }) => {
+        sent.push(`${a.action.kind} ${a.path}`);
+        if (a.action.kind === 'submoduleRemove') return new Promise((r) => { land = r; });
+        return { what: a.action.kind, conflicted: false, stopped: false, message: '' };
+      },
+    });
+    await rowsUp(container);
+    const menuOn = async (i: number, label: RegExp) => {
+      const rows = await waitFor(() => {
+        const found = [...container.querySelectorAll('[data-section="submodules"] li .row')];
+        if (found.length < 2) throw new Error('no submodules listed');
+        return found;
+      });
+      await fireEvent.click((rows[i] as HTMLElement).querySelector('.dots') as HTMLElement);
+      await fireEvent.click(await waitFor(() => {
+        const found = [...document.querySelectorAll('.menu button')].find((e) => label.test(e.textContent ?? ''));
+        if (!found) throw new Error(`no item ${label}`);
+        return found as HTMLElement;
+      }));
+    };
+    await menuOn(0, /Delete this submodule/u);
+    const go = await waitFor(() => {
+      const b = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((x) => x.textContent?.trim() === 'Delete it');
+      if (!b) throw new Error('no question');
+      return b;
+    });
+    await fireEvent.click(go);
+    await waitFor(() => expect(sent).toEqual([`submoduleRemove ${REPO}`]));
+    const close = document.querySelector<HTMLElement>('[aria-label="Edit submodule"] [aria-label="Close (Esc)"]');
+    if (close) await fireEvent.click(close);
+    await waitFor(() => {
+      if (document.querySelector('[aria-label="Edit submodule"]')) throw new Error('panel still up');
+    });
+    await menuOn(1, /Edit this submodule/u);
+    const url = await waitFor(() => {
+      const i = document.querySelector<HTMLInputElement>('[aria-label="Edit submodule"] input');
+      if (!i || i.value !== '/srv/vendor.git') throw new Error('no vendor panel');
+      return i;
+    });
+    await fireEvent.input(url, { target: { value: 'https://example.invalid/vendor-moved.git' } });
+    land({ what: 'submoduleRemove', conflicted: false, stopped: false, message: '' });
+    await new Promise((r) => setTimeout(r, 200));
+    const still = document.querySelector<HTMLInputElement>('[aria-label="Edit submodule"] input');
+    expect({ panelUp: still !== null, typed: still?.value ?? null }).toEqual({ panelUp: true, typed: 'https://example.invalid/vendor-moved.git' });
+  });
+});

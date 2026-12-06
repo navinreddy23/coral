@@ -26,7 +26,7 @@ function picker(items: TodoItem[]) {
   rebase.items = items;
   return {
     rebase,
-    ...render(RebasePicker, { props: { rebase, onDone: () => {}, onStopped: () => {} } }),
+    ...render(RebasePicker, { props: { rebase, onDone: () => {}, onStopped: () => {}, onRefused: () => {} } }),
   };
 }
 
@@ -175,7 +175,7 @@ describe('what the picker calls the target', () => {
     const done = vi.fn();
     const stopped = vi.fn();
     const { container } = render(RebasePicker, {
-      props: { rebase, onDone: done, onStopped: stopped },
+      props: { rebase, onDone: done, onStopped: stopped, onRefused: () => {} },
     });
     const start = [...container.querySelectorAll('footer button')].find(
       (b) => b.textContent?.trim() === 'Start rebase',
@@ -194,7 +194,7 @@ describe('what the picker calls the target', () => {
     const done = vi.fn();
     const stopped = vi.fn();
     const { container } = render(RebasePicker, {
-      props: { rebase, onDone: done, onStopped: stopped },
+      props: { rebase, onDone: done, onStopped: stopped, onRefused: () => {} },
     });
     const start = [...container.querySelectorAll('footer button')].find(
       (b) => b.textContent?.trim() === 'Start rebase',
@@ -213,7 +213,7 @@ describe('what the picker calls the target', () => {
     second.onto = `${long}~1`;
     second.items = [item('aaa', 'one')];
     const { container: box } = render(RebasePicker, {
-      props: { rebase: second, onDone: () => {}, onStopped: () => {} },
+      props: { rebase: second, onDone: () => {}, onStopped: () => {}, onRefused: () => {} },
     });
     const said = box.querySelector('header')?.textContent ?? '';
     expect(said).toContain('d38081e9~1');
@@ -233,7 +233,7 @@ describe('what the picker calls the target', () => {
       };
     });
     const rebase = new RebaseState();
-    const view = render(RebasePicker, { props: { rebase, onDone: () => {}, onStopped: () => {} } });
+    const view = render(RebasePicker, { props: { rebase, onDone: () => {}, onStopped: () => {}, onRefused: () => {} } });
     await rebase.load('/repo', 'main~3');
 
     expect(asked).toEqual([true]);
