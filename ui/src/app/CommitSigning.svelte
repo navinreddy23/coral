@@ -50,8 +50,11 @@
 
   /** Picks the signing program from disk, for a version that is not on PATH. */
   async function browse() {
+    // The form the picker was opened for: one chosen after a level or tab change went into
+    // the other form, and Save wrote it for every repository.
+    const of = signing.formOf();
     const chosen = await pickProgram();
-    if (chosen !== null && draft) {
+    if (chosen !== null && draft && signing.formOf() === of) {
       draft.program = chosen;
       await signing.refreshKeys(draft);
     }

@@ -15,6 +15,7 @@ vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
 import CommitSigning from '../../src/app/CommitSigning.svelte';
 import { SigningState } from '../../src/state/signing.svelte';
 import type { SigningKey, SigningScopes } from '../../src/ipc/types';
+import { open } from '@tauri-apps/plugin-dialog';
 
 const WORK = '0633C12121B1A10FADE103E39E9BC1B3B7C4AA29';
 const PERSONAL = 'AAAA111122223333444455556666777788889999';
@@ -699,5 +700,121 @@ describe('keys listed for the format the form shows', () => {
     // The form's own key stays offered, marked as not in the keyring, until another is picked.
     expect(offered).toContain(SSH_KEYS[0]?.label);
     expect(offered).not.toContain(GPG_KEYS[0]?.label);
+  });
+});
+
+describe('keys listed for the form shown, whatever answers late', () => {
+  const NONE = { format: null, program: null, key: null, signCommits: null, signTags: null };
+  const APP_SSH = { ...SSH_HERE.effective };
+  const PGP = { ...SSH_HERE.global };
+  const settle = () => new Promise((r) => setTimeout(r, 30));
+  const offered = (container: HTMLElement) =>
+    [...container.querySelectorAll<HTMLOptionElement>('#key option')].map((o) => o.textContent?.trim());
+  const button = (container: HTMLElement, text: string) => {
+    const found = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes(text),
+    );
+    if (!found) throw new Error(`no ${text} button`);
+    return found;
+  };
+
+  beforeEach(() => {
+    invoke.mockReset();
+    vi.mocked(open).mockReset();
+  });
+
+  it('lists the keys of the level shown once a key made at the other one is set', async () => {
+    const scopes: SigningScopes = {
+      effective: PGP,
+      global: APP_SSH,
+      local: { ...NONE, format: 'openpgp', key: PGP.key },
+    };
+    let made: (key: SigningKey) => void = () => undefined;
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === 'signing_read' || cmd === 'signing_set_repo') return scopes;
+      if (cmd === 'signing_generate') return new Promise<SigningKey>((r) => (made = r));
+      if (cmd === 'signing_keys') return args['format'] === 'ssh' ? SSH_KEYS : GPG_KEYS;
+      throw new Error(`unstubbed ${cmd}`);
+    });
+    const signing = new SigningState();
+    await signing.load('/work/repo');
+    const { container } = render(CommitSigning, { props: { signing } });
+    await settle();
+    await fireEvent.click(button(container, 'Generate'));
+    await fireEvent.click(button(container, 'All repositories'));
+    await settle();
+
+    made(GPG_KEYS[0] as SigningKey);
+    await settle();
+    await settle();
+
+    expect(container.querySelector<HTMLSelectElement>('#fmt')?.value).toBe('ssh');
+    expect(offered(container)).toContain(SSH_KEYS[0]?.label);
+    expect(offered(container)).not.toContain(GPG_KEYS[0]?.label);
+  });
+
+  it('lists the inherited format’s keys once the repository inherits', async () => {
+    const inherited: SigningScopes = { effective: PGP, global: PGP, local: NONE };
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === 'signing_read') return SSH_HERE;
+      if (cmd === 'signing_set_repo') return inherited;
+      if (cmd === 'signing_keys') return args['format'] === 'ssh' ? SSH_KEYS : GPG_KEYS;
+      throw new Error(`unstubbed ${cmd}`);
+    });
+    const signing = new SigningState();
+    await signing.load('/work/repo');
+    const { container } = render(CommitSigning, { props: { signing } });
+    await settle();
+
+    await fireEvent.click(button(container, 'Inherit instead'));
+    await settle();
+
+    expect(container.querySelector<HTMLSelectElement>('#fmt')?.value).toBe('openpgp');
+    expect(offered(container)).toContain(GPG_KEYS[0]?.label);
+    expect(offered(container)).not.toContain(SSH_KEYS[0]?.label);
+  });
+
+  it('offers none of the last repository’s keys while the next one’s are being listed', async () => {
+    const here: SigningScopes = { effective: APP_SSH, global: APP_SSH, local: NONE };
+    const there: SigningScopes = { effective: PGP, global: APP_SSH, local: { ...NONE, format: 'openpgp' } };
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === 'signing_read') return args['path'] === '/here' ? here : there;
+      if (cmd === 'signing_keys') {
+        return args['format'] === 'ssh' ? SSH_KEYS : new Promise<SigningKey[]>(() => undefined);
+      }
+      throw new Error(`unstubbed ${cmd}`);
+    });
+    const signing = new SigningState();
+    await signing.load('/here');
+    const { container } = render(CommitSigning, { props: { signing } });
+
+    void signing.load('/there');
+    await settle();
+
+    expect(container.querySelector<HTMLSelectElement>('#fmt')?.value).toBe('openpgp');
+    expect(offered(container)).not.toContain(SSH_KEYS[0]?.label);
+  });
+
+  it('puts a program picked for one level into neither once the other level is shown', async () => {
+    const scopes: SigningScopes = { effective: PGP, global: PGP, local: NONE };
+    let picked: (path: string) => void = () => undefined;
+    vi.mocked(open).mockImplementation(() => new Promise((r) => (picked = r)));
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === 'signing_read' || cmd === 'signing_set_app') return scopes;
+      if (cmd === 'signing_keys') return args['format'] === 'ssh' ? SSH_KEYS : GPG_KEYS;
+      throw new Error(`unstubbed ${cmd}`);
+    });
+    const signing = new SigningState();
+    await signing.load('/work/repo');
+    const { container } = render(CommitSigning, { props: { signing } });
+    await settle();
+    await fireEvent.click(button(container, 'Browse'));
+    await fireEvent.click(button(container, 'All repositories'));
+    await settle();
+
+    picked('/opt/repo-only/gpg2');
+    await settle();
+
+    expect(container.querySelector<HTMLInputElement>('#prog')?.value).toBe('');
   });
 });

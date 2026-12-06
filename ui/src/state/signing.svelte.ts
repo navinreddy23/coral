@@ -61,6 +61,8 @@ export class SigningState {
   #path = '';
   /** Which listing of keys is the latest: an older one answering last replaced its list. */
   #keysAsked = 0;
+  /** What the keys shown were listed for: kept while another was listed, they could be saved. */
+  #listedFor = '';
 
   /** What git will actually do here. */
   effective = $derived<SigningConfig | null>(this.scopes?.effective ?? null);
@@ -118,6 +120,11 @@ export class SigningState {
     return this.level === 'app' ? scopes.global : scopes.effective;
   }
 
+  /** Which form is up, so an answer meant for one lands in no other. */
+  formOf(): string {
+    return `${this.level}\n${this.#path}`;
+  }
+
   /** Forgets the settings read, for a repository being left: saving writes to the open one. */
   clear(): void {
     this.#path = '';
@@ -146,6 +153,13 @@ export class SigningState {
     // gpg fingerprints, and cleared "listing" while ssh was still being asked.
     const asking = ++this.#keysAsked;
     const current = () => asking === this.#keysAsked && here();
+    // Another repository's, level's or format's keys were offered, and could be saved, until
+    // this list came back.
+    const listing = `${path}\n${config.format}\n${config.program}`;
+    if (listing !== this.#listedFor) {
+      this.keys = [];
+      this.#listedFor = listing;
+    }
     this.loadingKeys = true;
     try {
       const keys = await signingKeys(config.format, config.program);
@@ -184,6 +198,7 @@ export class SigningState {
 
   /** Drops every override so the repository follows the app level again. */
   async inherit(): Promise<void> {
+    const path = this.#path;
     await this.saveRepo(
       {
         format: null,
@@ -195,6 +210,10 @@ export class SigningState {
       this.scopes?.effective.format ?? 'openpgp',
       null,
     );
+    // The form now shows the app level's format, and the list was still the repository's own.
+    if (this.#path === path && this.scopes !== null) {
+      await this.refreshKeys(this.#shownAt(this.scopes));
+    }
   }
 
   /** Creates a key and selects it at the level being edited. */
@@ -241,10 +260,11 @@ export class SigningState {
       const read = await signingRead(path);
       if (!current()) return;
       this.scopes = read;
-      // Under the format the key is set under, at the level it was set on: listed before it
-      // changed, or under this repository's own ssh format, the new key read as one the
-      // program could not see. Only while this is still the repository it was made in.
-      await this.refreshKeys(level === 'app' ? read.global : read.effective, current);
+      // Under the format of the form shown now, read after the key was set: listed before it
+      // changed, the new key read as one the program could not see, and listed for the level
+      // the key was made at, the other level's form was offered its keys. Only while this is
+      // still the repository it was made in.
+      await this.refreshKeys(this.#shownAt(read), current);
       if (!current()) return;
       this.done = `Created ${key.label} and set it as the signing key`;
     } catch (e) {
