@@ -1085,9 +1085,9 @@ describe('the program of the format the form is switched to', () => {
     });
   });
 
-  it('fills a form whose format is overridden from above with that format’s program', async () => {
-    // .git/config says OpenPGP and config.worktree SSH: the form shows the repository's own
-    // format, and showed the SSH program under it.
+  it('fills a form whose format is overridden from above with the format git signs with', async () => {
+    // .git/config says OpenPGP and config.worktree SSH: shown the repository's own format, the
+    // form listed SSH's keys and ran SSH's program under it.
     const read: SigningScopes = {
       ...scopes({
         local: { format: 'openpgp', program: null, key: null, signCommits: null, signTags: null },
@@ -1105,8 +1105,8 @@ describe('the program of the format the form is switched to', () => {
     const { container } = render(CommitSigning, { props: { signing } });
     await settle();
 
-    expect(container.querySelector<HTMLSelectElement>('#fmt')?.value).toBe('openpgp');
-    expect(container.querySelector<HTMLInputElement>('#prog')?.value).toBe('/opt/gpg');
+    expect(container.querySelector<HTMLSelectElement>('#fmt')?.value).toBe('ssh');
+    expect(container.querySelector<HTMLInputElement>('#prog')?.value).toBe('/opt/ssh-keygen');
   });
 
   it('lists the saved format’s keys when another is picked while the save answers', async () => {
@@ -1206,7 +1206,7 @@ describe('the program of the format the form is switched to', () => {
           path: '/work/repo',
           overrides: { ...none, format: 'ssh', program },
           read: { ...none, program: '/work/ssh-sign' },
-          shown: 'openpgp',
+          shown: 'ssh',
         });
         unmount();
       }
@@ -1256,5 +1256,140 @@ describe('the program of the format the form is switched to', () => {
         read: { ...ssh, program: '/usr/bin/gpg2' },
       });
     });
+  });
+});
+
+describe('a repository whose format is set after its own file', () => {
+  // .git/config says OpenPGP, with a program for each format; config.worktree says SSH, which
+  // git signs with. The engine reads the repository's program for that format.
+  const read: SigningScopes = {
+    ...scopes({
+      local: { format: 'openpgp', program: '/repo/ssh-sign', key: null, signCommits: null, signTags: null },
+      effective: { format: 'ssh', program: '/repo/ssh-sign', key: '', signCommits: false, signTags: false },
+    }),
+    effectivePrograms: { openpgp: '/repo/gpg', x509: '', ssh: '/repo/ssh-sign' },
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 30));
+  const button = (container: HTMLElement, text: string) => {
+    const found = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes(text),
+    );
+    if (!found) throw new Error(`no ${text} button`);
+    return found;
+  };
+  const pick = async (container: HTMLElement, format: string) => {
+    const select = container.querySelector<HTMLSelectElement>('#fmt') as HTMLSelectElement;
+    select.value = format;
+    await fireEvent.change(select);
+  };
+  const saves = () =>
+    invoke.mock.calls
+      .filter(([cmd]) => cmd === 'signing_set_repo')
+      .map(([, args]) => args as { overrides: { program: string | null }; shown: string });
+  const listed = () =>
+    invoke.mock.calls.filter(([cmd]) => cmd === 'signing_keys').map(([, args]) => args as unknown);
+
+  async function opened() {
+    const signing = new SigningState();
+    await signing.load('/work/repo');
+    const view = render(CommitSigning, { props: { signing } });
+    await settle();
+    return { signing, ...view };
+  }
+
+  beforeEach(() => {
+    invoke.mockReset();
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'signing_read' || cmd === 'signing_set_repo') return read;
+      if (cmd === 'signing_keys') return [];
+      if (cmd === 'signing_generate') return { id: WORK, label: 'New', expires: null, expired: false };
+      throw new Error(`unstubbed ${cmd}`);
+    });
+  });
+
+  it('shows the format git signs with, with that format’s program and keys', async () => {
+    // Shown OpenPGP, the form showed SSH's program under it, ran it as gpg to generate a key,
+    // and listed SSH's keys.
+    const { container } = await opened();
+
+    expect(container.querySelector<HTMLSelectElement>('#fmt')?.value).toBe('ssh');
+    expect(container.querySelector<HTMLInputElement>('#prog')?.value).toBe('/repo/ssh-sign');
+    expect(listed()).toEqual([{ format: 'ssh', program: '/repo/ssh-sign' }]);
+  });
+
+  it('empties the program it shows, for the format it shows', async () => {
+    // Sent as OpenPGP's, the program emptied took gpg.program, which the form never showed.
+    const { container } = await opened();
+    const program = container.querySelector<HTMLInputElement>('#prog') as HTMLInputElement;
+
+    await fireEvent.input(program, { target: { value: '' } });
+    await fireEvent.click(button(container, 'Save'));
+    await settle();
+
+    expect(saves()).toEqual([expect.objectContaining({ shown: 'ssh' })]);
+    expect(saves()[0]?.overrides.program).toBeNull();
+  });
+
+  it('says what format a switched form is for, which the engine weighs against the one in force', async () => {
+    // Switched back to the repository's own format, the save read as no change of format, and
+    // a key picked there went in under SSH.
+    const { container } = await opened();
+
+    await pick(container, 'openpgp');
+    await settle();
+    await fireEvent.click(button(container, 'Save'));
+    await settle();
+
+    expect(saves()).toEqual([expect.objectContaining({ shown: 'openpgp' })]);
+  });
+
+  it('says a key it generates is for OpenPGP', async () => {
+    const { signing } = await opened();
+
+    await signing.generate('/repo/gpg', '');
+
+    expect(saves()).toEqual([expect.objectContaining({ shown: 'openpgp' })]);
+  });
+
+  it('drops a listing’s failure once another listing answers', async () => {
+    // Switched to a format whose keys were listed, the form went on saying the old program
+    // could not be started.
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === 'signing_read') return read;
+      if (cmd === 'signing_keys' && args['format'] === 'ssh') {
+        throw { code: 'refused', message: 'cannot list signing keys: /repo/ssh-sign could not be started' };
+      }
+      if (cmd === 'signing_keys') return [];
+      throw new Error(`unstubbed ${cmd}`);
+    });
+    const { container, signing } = await opened();
+    expect(signing.error).toContain('could not be started');
+
+    await pick(container, 'x509');
+    await settle();
+
+    expect(signing.error).toBeNull();
+  });
+
+  it('keeps a save’s refusal when the keys are looked for again', async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'signing_read') return read;
+      if (cmd === 'signing_keys') return [];
+      if (cmd === 'signing_set_repo') {
+        throw { code: 'refused', message: "cannot save: gpg.format is set in this working tree's own config.worktree" };
+      }
+      throw new Error(`unstubbed ${cmd}`);
+    });
+    const { container, signing } = await opened();
+    await pick(container, 'openpgp');
+    await settle();
+    await fireEvent.click(button(container, 'Save'));
+    await settle();
+    expect(signing.error).toContain('config.worktree');
+
+    await fireEvent.click(container.querySelector('button[title="Look for keys again"]') as HTMLButtonElement);
+    await settle();
+
+    expect(signing.error).toContain('config.worktree');
   });
 });

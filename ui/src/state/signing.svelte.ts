@@ -38,15 +38,16 @@ export function repoOverrides(
 
 /**
  * What a repository's form is filled with: what the repository sets itself, and what applies
- * there for the rest. The program is the one for the format shown: where something read after
- * the repository's own file sets another format, the one in force was that format's.
+ * there for the rest. The format is the one git signs with, and the program that format's:
+ * where the working tree's own `config.worktree` sets another format than the repository's
+ * file, the form showed the file's, with the program and keys of the one in force, and a key
+ * generated or picked there was saved for a format git did not use.
  */
 export function repoForm(scopes: SigningScopes): SigningConfig {
   const { local, effective } = scopes;
-  const format = local.format ?? effective.format;
   return {
-    format,
-    program: local.program ?? scopes.effectivePrograms[format],
+    format: effective.format,
+    program: local.program ?? scopes.effectivePrograms[effective.format],
     key: local.key ?? effective.key,
     signCommits: local.signCommits ?? effective.signCommits,
     signTags: local.signTags ?? effective.signTags,
@@ -84,6 +85,8 @@ export class SigningState {
   #keysAsked = 0;
   /** What the keys shown were listed for: kept while another was listed, they could be saved. */
   #listedFor = '';
+  /** What the last listing that failed said, to tell its error from a save's. */
+  #listingFailed: string | null = null;
 
   /** What git will actually do here. */
   effective = $derived<SigningConfig | null>(this.scopes?.effective ?? null);
@@ -204,12 +207,16 @@ export class SigningState {
     this.loadingKeys = true;
     try {
       const keys = await signingKeys(config.format, config.program);
-      if (current()) this.keys = keys;
+      if (current()) {
+        this.keys = keys;
+        // Another listing's failure, of a program the form no longer shows.
+        if (this.error !== null && this.error === this.#listingFailed) this.error = null;
+      }
     } catch (e) {
       // A missing or misnamed program is the usual cause, and it is worth saying so rather
       // than showing an empty list that looks like "you have no keys".
       if (current()) {
-        this.error = message(e);
+        this.error = this.#listingFailed = message(e);
         this.keys = [];
       }
     } finally {
@@ -247,7 +254,7 @@ export class SigningState {
       const overrides = repoOverrides(local, filled, sent);
       await this.saveRepo(
         changed ? { ...overrides, program: named(draft.program) } : overrides,
-        filled.format,
+        draft.format,
         changed ? { ...local, program: named(shown) } : local,
       );
     }
@@ -319,7 +326,7 @@ export class SigningState {
             key: key.id,
           },
           local,
-          now.effective.format,
+          'openpgp',
         );
       }
       const read = await signingRead(path);

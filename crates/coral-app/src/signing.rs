@@ -44,7 +44,7 @@ pub async fn signing_set_app(
 }
 
 /// Sets what this repository overrides, as `signing_set_app` does. A `null` field clears that
-/// override; `shown` is the format the form showed, which a program it leaves unnamed is for.
+/// override; `shown` is the format the form shows, which what it sets is for.
 ///
 /// # Errors
 /// Propagates git failures.
@@ -58,13 +58,13 @@ pub async fn signing_set_repo(
     let (runner, loc) = located(&path).await?;
     // Not the format in force now: one set in a terminal since the form was filled had the
     // program it showed filed under another format's name, over a program it never showed.
-    let format = overrides.format.unwrap_or(shown);
+    // Nor the repository's own, which the working tree's `config.worktree` may override.
     match &read {
         Some(read) => {
-            loc.edit_signing_local(&runner, read, &overrides, format)
+            loc.edit_signing_local(&runner, read, &overrides, shown)
                 .await?;
         }
-        None => loc.set_signing_local(&runner, &overrides, format).await?,
+        None => loc.set_signing_local(&runner, &overrides, shown).await?,
     }
     Ok(loc.signing_scopes(&runner, AppConfig::default()).await?)
 }
