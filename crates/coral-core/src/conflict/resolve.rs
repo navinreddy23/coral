@@ -132,8 +132,20 @@ fn from_index(
     too_large.then_some(Whole::TooLarge)
 }
 
-// A `.git` folder anywhere inside, a repository whose history is nowhere else. Links are not
-// followed, as removing the folder does not follow them.
+// A `.git` folder anywhere below the folder's own, a repository whose history is nowhere else.
+fn nests_a_repository(folder: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && entry.file_name() != ".git"
+            && holds_a_repository(&entry.path())
+    })
+}
+
+// A `.git` folder anywhere inside. Links in it are not followed, as removing the folder takes
+// a link alone.
 fn holds_a_repository(folder: &std::path::Path) -> bool {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return false;
@@ -358,27 +370,26 @@ impl RepoLocation {
         path: &str,
         held: &[Staged],
     ) -> Result<(), CoralError> {
-        let ours = held.iter().any(|s| s.stage == b'2' && s.mode == GITLINK);
         let folder = match self.workdir.as_deref() {
-            Some(top) if !ours && held.iter().any(|s| s.mode == GITLINK) => top.join(path),
+            Some(top) if held.iter().any(|s| s.mode == GITLINK) => top.join(path),
             _ => return Ok(()),
         };
+        // `git rm` opens the folder through a link and empties what it points at before it
+        // fails to remove the link itself (dir.c, `remove_dir_recursively`): a work tree
+        // elsewhere went, its `.git` with it.
+        if std::fs::symlink_metadata(&folder).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(CoralError::Refused {
+                label: "resolve",
+                detail: format!(
+                    "{path} is a link to a folder elsewhere, which deleting it would empty"
+                ),
+            });
+        }
         if std::fs::read_dir(&folder).map_or(true, |mut it| it.next().is_none()) {
             return Ok(());
         }
-        let work = !folder.join(".git").is_file()
-            || holds_a_repository(&folder)
-            || !runner
-                .output(GitCommand::read("status", &folder).args([
-                    "status",
-                    "--porcelain",
-                    "-uall",
-                    "--ignore-submodules=none",
-                ]))
-                .await?
-                .stdout
-                .is_empty();
-        if !work {
+        let ours = held.iter().any(|s| s.stage == b'2' && s.mode == GITLINK);
+        if !self.work_in(runner, &folder, ours).await? {
             return Ok(());
         }
         Err(CoralError::Refused {
@@ -387,6 +398,44 @@ impl RepoLocation {
                 "{path} has work or a repository of its own in it, which deleting it would lose"
             ),
         })
+    }
+
+    // Whether a submodule's folder holds anything deleting it loses. Where our side kept it,
+    // `git rm` checks the submodule's own work and moves a repository kept in the folder into
+    // ours first, but skips what the submodule ignores and trusts what it is told is unchanged;
+    // with none, it checks nothing at all.
+    async fn work_in(
+        &self,
+        runner: &GitRunner,
+        folder: &std::path::Path,
+        ours: bool,
+    ) -> Result<bool, CoralError> {
+        let dot_git = folder.join(".git");
+        let own = if ours {
+            dot_git.exists()
+        } else {
+            dot_git.is_file()
+        };
+        if !own || nests_a_repository(folder) {
+            return Ok(true);
+        }
+        if !ours {
+            let status = runner
+                .output(GitCommand::read("status", folder).args([
+                    "status",
+                    "--porcelain",
+                    "-uall",
+                    "--ignore-submodules=none",
+                ]))
+                .await?;
+            if !status.stdout.is_empty() {
+                return Ok(true);
+            }
+        }
+        RepoLocation::discover(runner, folder)
+            .await?
+            .edited_unseen(runner)
+            .await
     }
 
     /// Settles a conflicted path on one whole side.
@@ -474,7 +523,9 @@ impl RepoLocation {
             .output(
                 GitCommand::write("checkout", self.display_path().join(path))
                     .args(["checkout", "--quiet", "--detach"])
-                    .arg(oid),
+                    // As a commit: a branch there named as the id is spelled is what checkout
+                    // takes first.
+                    .arg(format!("{oid}^{{commit}}")),
             )
             .await?;
         runner

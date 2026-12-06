@@ -1069,7 +1069,14 @@ moves a repository kept in the folder into the superproject's, through our side'
 (`get_ours_cache_pos`): where our side dropped the submodule, as a rebase onto an upstream that
 dropped it does, the folder went with whatever was in it. Coral makes git's check there itself
 (submodule.c, `bad_to_remove_submodule`) and refuses work, or a repository at any depth that
-lives only in the folder.
+lives only in the folder. Where our side kept it, git checks with what the submodule ignores
+skipped, so a repository nested in an ignored folder went with it; and git takes `status` at
+its word, so did an edit marked `--assume-unchanged`. Coral refuses both, whichever side kept
+it, comparing marked files as undo does. A folder that is a link is refused outright: `git rm`
+opens it through the link and empties the folder it points at, a work tree elsewhere with its
+`.git`, before failing to remove the link. A side of a conflicted submodule is checked out as
+`<oid>^{commit}`, as undo moves a ref: a branch there spelled as the id is what `checkout`
+takes first, and its commit was recorded for the side.
 
 ## A network operation is stopped by dropping it, not by asking it to stop
 

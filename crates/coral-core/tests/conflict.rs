@@ -414,6 +414,71 @@ async fn a_submodule_our_side_dropped_with_nothing_in_it_is_left_deleted() {
     assert!(!repo.path().join("sub").exists());
 }
 
+/// A folder that is a link to a work tree elsewhere was read through it and found clean, and
+/// `git rm` followed it too: everything where it pointed went, that tree's `.git` with it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_submodule_whose_folder_is_a_link_is_not_left_deleted() {
+    let repo = submodule_dropped(true, false);
+    let elsewhere = TestRepo::new();
+    let target = elsewhere.path().join("sub");
+    std::fs::rename(repo.path().join("sub"), &target).unwrap();
+    let gitdir = repo.path().join(".git/modules/sub");
+    std::fs::write(
+        target.join(".git"),
+        format!("gitdir: {}\n", gitdir.display()),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&target, repo.path().join("sub")).unwrap();
+    assert_eq!(repo.git(["-C", "sub", "status", "--porcelain"]), "");
+    let (runner, loc) = open(&repo).await;
+
+    let left = loc.resolve(&runner, "sub", &Resolution::Delete).await;
+
+    assert!(matches!(left, Err(CoralError::Refused { .. })), "{left:?}");
+    assert!(target.join("s").is_file());
+    assert!(target.join(".git").is_file());
+}
+
+/// Where our side kept it, `git rm` checks it with ignored files skipped (rm.c,
+/// `SUBMODULE_REMOVAL_IGNORE_IGNORED_UNTRACKED`): a repository the submodule ignores went with
+/// it, its history nowhere else.
+#[tokio::test]
+async fn a_submodule_our_side_kept_holding_an_ignored_repository_is_not_left_deleted() {
+    let repo = submodule_dropped(false, false);
+    std::fs::create_dir_all(repo.path().join("sub/vendor/tool")).unwrap();
+    repo.git(["-C", "sub/vendor/tool", "init", "--quiet"]);
+    let info = repo.path().join(".git/modules/sub/info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("exclude"), "vendor/\n").unwrap();
+    assert_eq!(repo.git(["-C", "sub", "status", "--porcelain"]), "");
+    let (runner, loc) = open(&repo).await;
+
+    let left = loc.resolve(&runner, "sub", &Resolution::Delete).await;
+
+    assert!(matches!(left, Err(CoralError::Refused { .. })), "{left:?}");
+    assert!(repo.path().join("sub/vendor/tool/.git/HEAD").is_file());
+}
+
+/// An edit `git status` takes on trust, a local setting kept out of commits with
+/// `--assume-unchanged`, went with the folder as no work at all.
+#[tokio::test]
+async fn a_submodule_with_an_edit_marked_unchanged_is_not_left_deleted() {
+    let repo = submodule_dropped(true, false);
+    repo.git(["-C", "sub", "update-index", "--assume-unchanged", "s"]);
+    std::fs::write(repo.path().join("sub/s"), "kept out of commits\n").unwrap();
+    assert_eq!(repo.git(["-C", "sub", "status", "--porcelain"]), "");
+    let (runner, loc) = open(&repo).await;
+
+    let left = loc.resolve(&runner, "sub", &Resolution::Delete).await;
+
+    assert!(matches!(left, Err(CoralError::Refused { .. })), "{left:?}");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("sub/s")).unwrap(),
+        "kept out of commits\n"
+    );
+}
+
 /// A path with no conflict is refused whatever the resolution: deleted, a mistyped name took a
 /// file nobody asked about with its edits, and written over or staged, so did what it held.
 #[tokio::test]
@@ -1058,6 +1123,52 @@ async fn a_path_git_lfs_holds_has_no_blocks_to_pick_between() {
 /// finished in the window at all.
 #[tokio::test]
 async fn a_conflicted_submodule_is_settled_by_taking_one_of_the_two_commits() {
+    let (repo, _, left) = submodule_moved_both_ways();
+
+    let (runner, loc) = open(&repo).await;
+    let files = loc.conflicts(&runner).await.unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].whole, Some(Whole::Submodule));
+    assert!(!files[0].supports_blocks());
+
+    loc.resolve(&runner, "sub", &Resolution::TakeTheirs)
+        .await
+        .unwrap();
+
+    // The index points at the incoming commit, and the submodule's own checkout is on it, so
+    // the superproject does not go on calling the submodule modified.
+    assert_eq!(repo.git(["rev-parse", ":sub"]), left);
+    assert_eq!(repo.git(["-C", "sub", "rev-parse", "HEAD"]), left);
+    assert_eq!(repo.git(["status", "--porcelain"]), "M  sub");
+    let conflicts = loc.conflicts(&runner).await.unwrap();
+    assert!(conflicts.is_empty(), "{conflicts:?}");
+}
+
+/// A branch in the submodule named as the side's commit is spelled is what `checkout` takes
+/// first: its commit was recorded, and checked out, for the side asked for.
+#[tokio::test]
+async fn a_side_of_a_submodule_is_its_commit_whatever_a_branch_there_is_named() {
+    let (repo, base, left) = submodule_moved_both_ways();
+    repo.git([
+        "-C",
+        "sub",
+        "update-ref",
+        &format!("refs/heads/{left}"),
+        &base,
+    ]);
+    let (runner, loc) = open(&repo).await;
+
+    loc.resolve(&runner, "sub", &Resolution::TakeTheirs)
+        .await
+        .unwrap();
+
+    assert_eq!(repo.git(["rev-parse", ":sub"]), left);
+    assert_eq!(repo.git(["-C", "sub", "rev-parse", "HEAD"]), left);
+}
+
+// A submodule moved to `left` on `side` and to `right` on main from `base`, and the merge of
+// `side` stopped on it. With the base's and `left`'s ids.
+fn submodule_moved_both_ways() -> (TestRepo, String, String) {
     let inner = TestRepo::new().write("lib.txt", "base").commit("base");
     let base = inner.git(["rev-parse", "HEAD"]);
     inner.git(["checkout", "--quiet", "-b", "left"]);
@@ -1086,24 +1197,7 @@ async fn a_conflicted_submodule_is_settled_by_taking_one_of_the_two_commits() {
     repo.git(["-C", "sub", "checkout", "--quiet", &right]);
     let repo = repo.commit("main moves it");
     repo.command(["merge", "side"]).output().unwrap();
-
-    let (runner, loc) = open(&repo).await;
-    let files = loc.conflicts(&runner).await.unwrap();
-    assert_eq!(files.len(), 1);
-    assert_eq!(files[0].whole, Some(Whole::Submodule));
-    assert!(!files[0].supports_blocks());
-
-    loc.resolve(&runner, "sub", &Resolution::TakeTheirs)
-        .await
-        .unwrap();
-
-    // The index points at the incoming commit, and the submodule's own checkout is on it, so
-    // the superproject does not go on calling the submodule modified.
-    assert_eq!(repo.git(["rev-parse", ":sub"]), left);
-    assert_eq!(repo.git(["-C", "sub", "rev-parse", "HEAD"]), left);
-    assert_eq!(repo.git(["status", "--porcelain"]), "M  sub");
-    let conflicts = loc.conflicts(&runner).await.unwrap();
-    assert!(conflicts.is_empty(), "{conflicts:?}");
+    (repo, base, left)
 }
 
 /// A conflicted symlink points somewhere; it is not a file with a line in it.

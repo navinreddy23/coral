@@ -1656,7 +1656,7 @@ impl RepoLocation {
     // a file on trust and `reset --hard` writes over it all the same: undoing a merge took a
     // local setting kept out of commits that way. Asked of a copy of the index with the marks
     // taken off, so git compares the files as it would any other, its filters and all.
-    async fn edited_unseen(&self, runner: &GitRunner) -> Result<bool, CoralError> {
+    pub(crate) async fn edited_unseen(&self, runner: &GitRunner) -> Result<bool, CoralError> {
         let listed = runner
             .output(
                 GitCommand::read("ls-files", self.display_path()).args(["ls-files", "-v", "-z"]),
