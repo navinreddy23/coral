@@ -3648,3 +3648,53 @@ describe('a submodule deletion or add answered after its form went', () => {
     }
   });
 });
+
+describe('a diverged pull answered after another branch was checked out', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  for (const seen of [true, false]) {
+    it(`pulls into master alone, the checkout ${seen ? 'seen' : 'not yet seen'} by the window`, async () => {
+    let head = 'master';
+    const pulls: Array<Record<string, unknown>> = [];
+    const { container } = await shell({
+      open_repo: () => ({ path: REPO, gitDir: `${REPO}/.git`, gitVersion: '2.43.0', head: { kind: 'branch', name: head }, state: 'clean', commitGraph: true }),
+      repo_refs: masterFollowsOrigin(),
+      unpushed_merges: false,
+      watch_repo: { complete: true, detail: null },
+      unwatch_repo: null,
+      repo_action: (args: { action: Record<string, unknown> }) => {
+        pulls.push(args.action);
+        if (args.action.mode === 'ffOnly') {
+          throw new Error("git pull exited with 128: hint: Diverging branches can't be fast-forwarded, you need to either:\nhint:\nhint:  git merge --no-ff");
+        }
+        return { what: 'pull', conflicted: false, stopped: false, message: '' };
+      },
+    });
+    await fireEvent.click(container.querySelector('[aria-label="Pull"]') as HTMLButtonElement);
+    const dialog = await waitFor(() => {
+      const d = [...container.querySelectorAll('[role="dialog"]')].find((x) => x.textContent?.includes('have both moved'));
+      if (!d) throw new Error('no question yet');
+      return d as HTMLElement;
+    });
+    // While the question is up, `git switch topic` in a terminal.
+    head = 'topic';
+    if (seen) {
+      listeners.get('repo://changed')?.({ payload: { refs: true, index: false, worktree: false, ops: false, graph: false } });
+      await waitFor(() => {
+        if (invoke.mock.calls.filter(([c]) => c === 'open_repo').length < 2) throw new Error('not reread');
+      });
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await new Promise((r) => setTimeout(r, 600));
+    const rebase = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Pull, rebasing') as HTMLButtonElement;
+    await fireEvent.click(rebase);
+    await new Promise((r) => setTimeout(r, 200));
+    const second = pulls[1];
+    // Nothing pulled, or a pull naming master, which the engine refuses with topic out.
+    expect(second === undefined || second.into === 'master').toBe(true);
+    });
+  }
+});

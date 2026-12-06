@@ -2014,6 +2014,9 @@
    * caret. This is the same courtesy a refused push has always had.
    */
   async function offerToIntegrate(action: Extract<Action, { kind: 'pull' }>, at: string, visit: number) {
+    // A pull goes into whatever is checked out when it runs, and a checkout in a terminal while
+    // the question was open rebased that branch instead. Named, the engine refuses it there.
+    const into = action.into ?? headName ?? undefined;
     const branch = headName ?? 'This branch';
     const merged = await unpushedMerges(at).catch(() => false);
     if (!inFront(at, visit)) return;
@@ -2034,8 +2037,8 @@
         { id: 'rebase', label: 'Pull, rebasing' },
       ],
     });
-    if (choice === 'merge') await act({ ...action, mode: 'merge' }, at);
-    else if (choice === 'rebase') await act({ ...action, mode: 'rebase' }, at);
+    if (choice === 'merge') await act({ ...action, mode: 'merge', into }, at);
+    else if (choice === 'rebase') await act({ ...action, mode: 'rebase', into }, at);
   }
 
   /**
@@ -2049,6 +2052,8 @@
     files: string[] | null,
     at: string,
   ): Promise<boolean> {
+    // Named for the branch it was for, as offerToIntegrate's is.
+    const into = action.into ?? headName ?? undefined;
     // null is a rebase, which git refuses over any uncommitted work and names no file for.
     const named = files === null ? null : files.length === 1 ? files[0] : `${files.length} files`;
     const why =
@@ -2068,7 +2073,7 @@
       initial: '',
       choices: [{ id: 'stash', label: 'Stash, pull and put back', primary: true }],
     });
-    return choice === 'stash' ? act({ ...action, autostash: true }, at) : false;
+    return choice === 'stash' ? act({ ...action, autostash: true, into }, at) : false;
   }
 
   /**

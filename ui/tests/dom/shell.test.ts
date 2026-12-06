@@ -1550,7 +1550,7 @@ describe('the shell', () => {
     await fireEvent.click(stash);
 
     await waitFor(() => {
-      expect(sent().at(-1)).toEqual({ kind: 'pull', remote: null, mode: 'ffOnly', autostash: true });
+      expect(sent().at(-1)).toEqual({ kind: 'pull', remote: null, mode: 'ffOnly', autostash: true, into: 'master' });
     });
   });
 
@@ -1609,7 +1609,7 @@ describe('the shell', () => {
     await fireEvent.click(stash);
 
     await waitFor(() => {
-      expect(sent().at(-1)).toEqual({ kind: 'pull', remote: null, mode: 'rebase', autostash: true });
+      expect(sent().at(-1)).toEqual({ kind: 'pull', remote: null, mode: 'rebase', autostash: true, into: 'master' });
     });
   });
 
