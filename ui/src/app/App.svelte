@@ -1333,8 +1333,9 @@
       }
     }
     if (!commitDraft.ready(worktree)) return;
+    const sent = commitDraft.message;
     const refused = await worktree.commit(
-      commitDraft.message,
+      sent,
       commitDraft.amend,
       repoConfig.config?.signsOff ?? false,
       commitDraft.coAuthors,
@@ -1349,7 +1350,9 @@
       if (needsIdentity(refused)) await offerToSayWhoYouAre();
       return;
     }
-    commitDraft.clear();
+    // The box is the window's: landed once another tab was in front, it held what was being
+    // typed there.
+    commitDraft.clearIfStill(sent);
     await reloadAll();
   }
 
@@ -7258,7 +7261,7 @@
           return () => inFront(at, visit);
         }}
         message={() => commitDraft.edited()}
-        onMessageUsed={() => commitDraft.clear()}
+        onMessageUsed={(words) => commitDraft.clearIfStill(words)}
       />
     {:else if diff.path !== null}
       <DiffView

@@ -29,7 +29,7 @@
      * Told when a continue has taken that message, so the box can let it go: left there, the
      * next commit a rebase stopped on would be continued with the previous one's words.
      */
-    onMessageUsed?: () => void;
+    onMessageUsed?: (words: string) => void;
     /**
      * A step git refused, with its words. Answers true when the window put right what stopped
      * it, such as asking who the user is, and the step is worth trying again.
@@ -66,7 +66,7 @@
     const words = step === 'continue' ? message() : null;
     const done = await merge.step(step, words);
     const here = merge.path === at;
-    if (words !== null && (done || (here && merge.operation?.prepared !== words))) onMessageUsed();
+    if (words !== null && (done || (here && merge.operation?.prepared !== words))) onMessageUsed(words);
     return done;
   }
 

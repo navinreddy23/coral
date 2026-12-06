@@ -259,3 +259,23 @@ describe('co-authors', () => {
     expect(draft.coAuthors).toEqual([]);
   });
 });
+
+describe('the message once committed', () => {
+  it('goes, with the amend and the co-authors, while the box still says it', () => {
+    const draft = new CommitState();
+    draft.summary = 'fix the parser';
+    draft.amend = true;
+    draft.coAuthors = ['Bob <bob@example.invalid>'];
+    draft.clearIfStill('fix the parser');
+    expect([draft.message, draft.amend, draft.coAuthors]).toEqual(['', false, []]);
+  });
+
+  it('stays where the box has since been given another', () => {
+    const draft = new CommitState();
+    draft.summary = 'another tab\'s message';
+    draft.amend = true;
+    draft.clearIfStill('fix the parser');
+    expect([draft.message, draft.amend]).toEqual(["another tab's message", true]);
+  });
+});
+

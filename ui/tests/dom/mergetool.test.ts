@@ -171,7 +171,7 @@ describe("the merge tool", () => {
     await fireEvent.click(cont);
     await tick();
     expect(step).toHaveBeenCalledWith("continue", "Parser a and b");
-    expect(used).toHaveBeenCalledOnce();
+    expect(used).toHaveBeenCalledExactlyOnceWith("Parser a and b");
   });
 
   it("neither puts right nor lets go of a message for a step answered once another repository is shown", async () => {

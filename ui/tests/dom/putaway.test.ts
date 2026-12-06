@@ -3698,3 +3698,50 @@ describe('a diverged pull answered after another branch was checked out', () => 
     });
   }
 });
+
+describe('a commit landing after a switch to another tab', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it("leaves the message typed in OTHER's box since", async () => {
+    let land: (v: unknown) => void = () => undefined;
+    const { container } = twoTabs({
+      repo_status: { entries: [{ path: 'a.txt', staged: 'modified', worktree: null, conflict: null }], conflicted: [] },
+      commit_staged: (a: { path: string }) => a.path === REPO ? new Promise((r) => { land = r; }) : null,
+    });
+    await rowsUp(container);
+    await waitFor(() => { if (!container.querySelector('button.row.wip')) throw new Error('no wip'); });
+    await fireEvent.click(container.querySelector('button.row.wip') as HTMLButtonElement);
+    const summary = await waitFor(() => {
+      const s = container.querySelector<HTMLInputElement>('input.summary');
+      if (!s) throw new Error('no staging panel yet');
+      return s;
+    });
+    summary.value = 'REPO: explain the long change';
+    await fireEvent.input(summary);
+    await fireEvent.click(container.querySelector('button.commit') as HTMLButtonElement);
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'commit_staged')).toBe(true));
+    await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][1] as HTMLElement);
+    await waitFor(() => { if (opensOf(OTHER) < 1) throw new Error('other not open'); });
+    await rowsUp(container);
+    await fireEvent.click(await waitFor(() => {
+      const w = container.querySelector<HTMLButtonElement>('button.row.wip');
+      if (!w) throw new Error('no wip in other');
+      return w;
+    }));
+    const other = await waitFor(() => {
+      const s = container.querySelector<HTMLInputElement>('input.summary');
+      if (!s) throw new Error('no staging panel in other');
+      return s;
+    });
+    other.value = 'OTHER: a message being written';
+    await fireEvent.input(other);
+    await new Promise((r) => setTimeout(r, 50));
+    land(null);
+    await new Promise((r) => setTimeout(r, 300));
+    const now = container.querySelector<HTMLInputElement>('input.summary')?.value;
+    expect(now).toBe('OTHER: a message being written');
+  });
+});
