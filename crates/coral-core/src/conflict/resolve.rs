@@ -74,18 +74,19 @@ const SYMLINK: &str = "120000";
 pub(super) struct Staged {
     mode: String,
     pub(super) oid: String,
+    stage: u8,
 }
 
 impl Staged {
     /// Reads one `git ls-files -u -z` record, `<mode> <oid> <stage>\t<path>`, if it is the
     /// stage asked for.
     fn parse(record: &[u8], stage: u8) -> Option<Self> {
-        let (_, staged, at) = Self::listed(record)?;
-        (at == stage).then_some(staged)
+        let (_, staged) = Self::listed(record)?;
+        (staged.stage == stage).then_some(staged)
     }
 
-    /// The same record read whole: the path it is about, the stage, and what is in it.
-    fn listed(record: &[u8]) -> Option<(String, Self, u8)> {
+    /// The same record read whole: the path it is about, and what is in it.
+    fn listed(record: &[u8]) -> Option<(String, Self)> {
         let (meta, path) = record.split_once_str("\t")?;
         let mut parts = meta.split_str(" ");
         let mode = parts.next()?;
@@ -96,8 +97,8 @@ impl Staged {
             Self {
                 mode: String::from_utf8_lossy(mode).into_owned(),
                 oid: String::from_utf8_lossy(oid).into_owned(),
+                stage,
             },
-            stage,
         ))
     }
 }
@@ -129,6 +130,18 @@ fn from_index(
             .is_some_and(|n| *n > crate::diff::LARGE_PATCH_BYTES as u64)
     });
     too_large.then_some(Whole::TooLarge)
+}
+
+// A `.git` folder anywhere inside, a repository whose history is nowhere else. Links are not
+// followed, as removing the folder does not follow them.
+fn holds_a_repository(folder: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && (entry.file_name() == ".git" || holds_a_repository(&entry.path()))
+    })
 }
 
 impl RepoLocation {
@@ -202,7 +215,7 @@ impl RepoLocation {
 
         let mut held: HashMap<String, Vec<Staged>> = HashMap::new();
         for record in out.stdout.split(|b| *b == 0) {
-            if let Some((path, staged, _)) = Staged::listed(record) {
+            if let Some((path, staged)) = Staged::listed(record) {
                 held.entry(path).or_default().push(staged);
             }
         }
@@ -270,10 +283,12 @@ impl RepoLocation {
         path: &str,
         resolution: &Resolution,
     ) -> Result<(), CoralError> {
-        self.refuse_unless_conflicted(runner, path, resolution)
+        let held = self
+            .refuse_unless_conflicted(runner, path, resolution)
             .await?;
         match resolution {
             Resolution::Delete => {
+                self.refuse_taking_work(runner, path, &held).await?;
                 // Without `-f`: git checks no conflicted path for edits but a submodule checked
                 // out with work of its own in it (rm.c, check_local_mod), and refuses that one,
                 // whose folder `-f` took with the work in it.
@@ -318,18 +333,59 @@ impl RepoLocation {
         runner: &GitRunner,
         path: &str,
         resolution: &Resolution,
-    ) -> Result<(), CoralError> {
-        let held = self.unmerged(runner, &[path.to_owned()]).await?;
+    ) -> Result<Vec<Staged>, CoralError> {
+        let mut held = self.unmerged(runner, &[path.to_owned()]).await?;
         let conflicted = match resolution {
             Resolution::Kept => !held.is_empty(),
             _ => held.contains_key(path),
         };
         if conflicted {
-            return Ok(());
+            return Ok(held.remove(path).unwrap_or_default());
         }
         Err(CoralError::Refused {
             label: "resolve",
             detail: format!("{path} is not conflicted"),
+        })
+    }
+
+    // `git rm` checks a conflicted submodule for work of its own, and moves a repository kept in
+    // its folder into ours, through our side's entry alone (rm.c, get_ours_cache_pos): where our
+    // side dropped the submodule, the folder went with all of it. Checked here as git checks
+    // that entry (submodule.c, bad_to_remove_submodule), a nested repository included.
+    async fn refuse_taking_work(
+        &self,
+        runner: &GitRunner,
+        path: &str,
+        held: &[Staged],
+    ) -> Result<(), CoralError> {
+        let ours = held.iter().any(|s| s.stage == b'2' && s.mode == GITLINK);
+        let folder = match self.workdir.as_deref() {
+            Some(top) if !ours && held.iter().any(|s| s.mode == GITLINK) => top.join(path),
+            _ => return Ok(()),
+        };
+        if std::fs::read_dir(&folder).map_or(true, |mut it| it.next().is_none()) {
+            return Ok(());
+        }
+        let work = !folder.join(".git").is_file()
+            || holds_a_repository(&folder)
+            || !runner
+                .output(GitCommand::read("status", &folder).args([
+                    "status",
+                    "--porcelain",
+                    "-uall",
+                    "--ignore-submodules=none",
+                ]))
+                .await?
+                .stdout
+                .is_empty();
+        if !work {
+            return Ok(());
+        }
+        Err(CoralError::Refused {
+            label: "resolve",
+            detail: format!(
+                "{path} has work or a repository of its own in it, which deleting it would lose"
+            ),
         })
     }
 

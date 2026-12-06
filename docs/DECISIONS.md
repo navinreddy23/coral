@@ -1055,7 +1055,12 @@ is the mistyped path refused above.
 
 A conflict left deleted is removed by `git rm` without `-f`. git checks no conflicted path for
 edits except a submodule checked out with work of its own in it (rm.c, `check_local_mod`), and
-that one it refuses, where `-f` took the folder and the work in it.
+that one it refuses, where `-f` took the folder and the work in it. git makes that check, and
+moves a repository kept in the folder into the superproject's, through our side's entry alone
+(`get_ours_cache_pos`): where our side dropped the submodule, as a rebase onto an upstream that
+dropped it does, the folder went with whatever was in it. Coral makes git's check there itself
+(submodule.c, `bad_to_remove_submodule`) and refuses work, or a repository at any depth that
+lives only in the folder.
 
 ## A network operation is stopped by dropping it, not by asking it to stop
 
