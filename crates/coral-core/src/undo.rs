@@ -1362,13 +1362,20 @@ impl RepoLocation {
     // HEAD naming it is all there is to it, which is all `git checkout -b` changes before the
     // first commit, and all that is left once the first commit is undone.
     // A name that is no longer a branch is not read as a folder to check out, nor as a
-    // remote's branch of that name to make one from.
+    // remote's branch of that name to make one from, nor, starting with a dash, as an option.
     async fn switch_to(&self, runner: &GitRunner, rev: &str) -> Result<(), CoralError> {
         runner
             .output(
                 GitCommand::write("checkout", self.display_path())
                     .args(ONLY_HERE)
-                    .args(["checkout", "--quiet", "--no-guess", rev, "--"]),
+                    .args([
+                        "checkout",
+                        "--quiet",
+                        "--no-guess",
+                        "--end-of-options",
+                        rev,
+                        "--",
+                    ]),
             )
             .await
             .map(|_| ())

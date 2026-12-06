@@ -3346,6 +3346,35 @@ async fn redoing_a_checkout_leaves_a_branch_that_moved_since_where_it_is() {
     );
 }
 
+/// A branch named like an option, which only plumbing makes: `git checkout -f --` read it as
+/// a forced checkout of the branch HEAD was on, and the reset after it moved that branch to
+/// the other's commit.
+#[tokio::test]
+async fn undoing_a_checkout_from_a_branch_named_like_an_option_moves_only_head() {
+    let repo = TestRepo::new().write("a.txt", "base\n").commit("base");
+    let base = repo.git(["rev-parse", "HEAD"]).trim().to_owned();
+    let repo = repo.write("b.txt", "main\n").commit("on main");
+    let main = repo.git(["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git(["update-ref", "refs/heads/-f", &base]);
+    repo.git(["symbolic-ref", "HEAD", "refs/heads/-f"]);
+    repo.git(["reset", "-q", "--hard"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "checkout main",
+        &["checkout", "-q", "main"],
+    )
+    .await;
+
+    loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]).trim(), "refs/heads/-f");
+    assert_eq!(repo.git(["rev-parse", "refs/heads/main"]).trim(), main);
+    assert_eq!(repo.git(["rev-parse", "refs/heads/-f"]).trim(), base);
+}
+
 /// A branch deleted since, with a folder of the same name: `git checkout docs` read the name
 /// as the folder, stayed on feature, and the reset after it moved feature back instead.
 #[tokio::test]
