@@ -856,7 +856,10 @@ does not take for one: the repository there is the user's own, and its command w
 A submodule deleted takes its clone and the key pinned to it by its name, which a `git mv` or a
 `--name` given on adding makes other than its path: by the path, another submodule's clone went,
 its unpushed commits with it, and the key stayed to be handed to the next submodule added by
-that name, another repository signing in as the deleted one's account.
+that name, another repository signing in as the deleted one's account. One `.gitmodules` no
+longer declares has no name but the clone its folder's `.git` points into, and never one
+another submodule goes by: named by its path, an undeclared neighbour's clone went. A name that
+is no folder of its own, `.` say, names no clone: `.git/modules/.` is every submodule's.
 
 A repository that chose the agent over a key every other one is pinned to hands its submodules
 that choice too: a local `core.sshCommand` of plain `ssh`, which names no key. Handed nothing,

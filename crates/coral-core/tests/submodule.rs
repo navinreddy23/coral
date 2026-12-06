@@ -1391,3 +1391,91 @@ fn removing_an_undeclared_submodule_leaves_the_clone_another_goes_by_its_path() 
         "inner one"
     );
 }
+
+/// With no submodule declared, the clone is the one the folder's own `.git` points into: by the
+/// path, another undeclared submodule's clone went, its unpushed commits and its key with it.
+#[test]
+fn removing_a_submodule_none_declares_takes_the_clone_its_folder_points_into() {
+    let inner = TestRepo::new().write("lib.txt", "v1").commit("inner one");
+    let url = inner.path().to_str().unwrap();
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    let file = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "--name",
+    ];
+    repo.git([&file[..], &["x", url, "lib"]].concat());
+    repo.git([&file[..], &["lib", url, "vendor/lib"]].concat());
+    repo.git(["commit", "-q", "-m", "two submodules"]);
+    repo.git([
+        "-C",
+        "vendor/lib",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "unpushed",
+    ]);
+    repo.git(["rm", "-q", ".gitmodules"]);
+    let repo = repo.commit("nothing declared");
+    repo.git(["config", "coral.submodule.x.sshKey", "/keys/x"]);
+    repo.git(["config", "coral.submodule.lib.sshKey", "/keys/lib"]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_remove(&runner, "lib", true).await.unwrap();
+    });
+
+    assert!(!repo.path().join(".git/modules/x").exists(), "its own went");
+    assert_eq!(
+        repo.git(["-C", "vendor/lib", "log", "-1", "--format=%s"]),
+        "unpushed"
+    );
+    assert_eq!(
+        repo.git(["config", "coral.submodule.lib.sshKey"]),
+        "/keys/lib"
+    );
+    let own = repo
+        .command(["config", "--get", "coral.submodule.x.sshKey"])
+        .output()
+        .unwrap();
+    assert_eq!(own.status.code(), Some(1), "{own:?}");
+}
+
+/// A copy of a submodule's folder, staged as a gitlink of its own, points into the original's
+/// clone: deleting the copy leaves that clone to the submodule declared by its name.
+#[test]
+fn removing_a_copy_of_a_submodule_leaves_the_clone_it_shares() {
+    let inner = TestRepo::new().write("lib.txt", "v1").commit("inner one");
+    let url = inner.path().to_str().unwrap();
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    let file = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "--name",
+    ];
+    repo.git([&file[..], &["lib", url, "vendor/lib"]].concat());
+    repo.git(["commit", "-q", "-m", "a submodule"]);
+    let copy = repo.path().join("old");
+    std::fs::create_dir(&copy).unwrap();
+    let clone = repo.path().join(".git/modules/lib");
+    std::fs::write(copy.join(".git"), format!("gitdir: {}\n", clone.display())).unwrap();
+    let oid = repo.git(["-C", "vendor/lib", "rev-parse", "HEAD"]);
+    repo.git([
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{oid},old"),
+    ]);
+    let repo = repo.commit("a copy");
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_remove(&runner, "old", true).await.unwrap();
+    });
+
+    assert!(clone.exists(), "the clone vendor/lib goes by stayed");
+}

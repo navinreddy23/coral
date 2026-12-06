@@ -512,8 +512,9 @@ impl RepoLocation {
 
     // git keeps a submodule's clone, and Coral its key, under the submodule's name, which a
     // `git mv` or a `--name` given on adding makes other than its path: by the path, another
-    // submodule's clone went, its unpushed commits with it. Undeclared, the path is the name git
-    // gives, unless another submodule goes by it. Read before `rm` drops the stanza.
+    // submodule's clone went, its unpushed commits with it. Undeclared, it has no name but the
+    // clone its folder's `.git` points into, and none that another submodule goes by. Read
+    // before `rm` drops the stanza and the folder.
     async fn clone_name(
         &self,
         runner: &GitRunner,
@@ -523,7 +524,28 @@ impl RepoLocation {
         if let Some(own) = declared.iter().find(|s| s.path == path) {
             return Ok(Some(own.name.clone()));
         }
-        Ok((!declared.iter().any(|s| s.name == path)).then(|| path.to_owned()))
+        Ok(self
+            .clone_pointed_to(path)
+            .filter(|name| !declared.iter().any(|s| &s.name == name)))
+    }
+
+    // The name of the clone under `.git/modules` that the folder's `.git` file points into, or
+    // `None` where it is no such file or points elsewhere.
+    fn clone_pointed_to(&self, path: &str) -> Option<String> {
+        let folder = self.display_path().join(path);
+        let text = std::fs::read_to_string(folder.join(".git")).ok()?;
+        let clone = folder
+            .join(text.strip_prefix("gitdir:")?.trim())
+            .canonicalize()
+            .ok()?;
+        let modules = self.git_path("modules").canonicalize().ok()?;
+        let names = clone
+            .strip_prefix(&modules)
+            .ok()?
+            .components()
+            .map(|part| part.as_os_str().to_str())
+            .collect::<Option<Vec<_>>>()?;
+        (!names.is_empty()).then(|| names.join("/"))
     }
 
     // `rm` drops the stanza through a section matcher that stops at the first `]`, inside the
@@ -992,10 +1014,13 @@ fn add_command(
 /// could be any directory at all. git refuses such a path a step earlier, and this does not
 /// depend on it having done so.
 fn module_dir(modules: &Path, path: &str) -> Option<PathBuf> {
-    let full = modules.join(path);
-    full.starts_with(modules)
-        .then_some(full)
-        .filter(|f| !f.components().any(|c| c == std::path::Component::ParentDir))
+    // Names alone, and at least one: `.` named the modules directory itself, every clone in it.
+    let parts = Path::new(path).components();
+    let named = parts.clone().next().is_some()
+        && parts
+            .into_iter()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    named.then(|| modules.join(path))
 }
 
 /// What updating several submodules comes to when some of them could not be.
@@ -1172,5 +1197,15 @@ mod tests {
         assert_eq!(module_dir(modules, "../../../etc"), None);
         assert_eq!(module_dir(modules, "/etc"), None);
         assert_eq!(module_dir(modules, "vendor/../../.."), None);
+    }
+
+    #[test]
+    fn a_name_that_is_no_folder_of_its_own_names_nowhere() {
+        // A submodule named `.` in `.gitmodules` named the modules directory itself, and every
+        // submodule's clone went with the one deleted.
+        let modules = Path::new("/r/.git/modules");
+        for name in [".", "", "./", "./."] {
+            assert_eq!(module_dir(modules, name), None, "{name:?}");
+        }
     }
 }
