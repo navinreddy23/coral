@@ -342,6 +342,7 @@ impl RepoLocation {
         edited: &'a SigningOverrides,
         format: SigningFormat,
     ) -> Result<(Entries<'a>, Entries<'a>), CoralError> {
+        self.refuse_another_format(runner, format).await?;
         let read_format = read.format.unwrap_or(format);
         let was = self
             .program_key(runner, Scope::Repository, read_format)
@@ -352,6 +353,29 @@ impl RepoLocation {
             self.program_key(runner, Scope::Repository, format).await?
         };
         Ok((local_entries(read, &was), local_entries(edited, &program)))
+    }
+
+    // A form for another format than the working tree's own `config.worktree` sets, which git
+    // reads over the repository's file: a key picked or generated in an OpenPGP form there was
+    // saved as no change of format, and git handed it to ssh.
+    async fn refuse_another_format(
+        &self,
+        runner: &GitRunner,
+        format: SigningFormat,
+    ) -> Result<(), CoralError> {
+        if !self.config_worktree_sets(runner, "gpg.format").await? {
+            return Ok(());
+        }
+        let set = self.config_get_here(runner, "gpg.format").await?;
+        if set.is_none_or(|set| SigningFormat::parse(&set) == format) {
+            return Ok(());
+        }
+        Err(CoralError::Refused {
+            label: "save",
+            detail: "gpg.format is set in this working tree's own config.worktree, which git \
+                     reads over this repository's; change it there"
+                .to_owned(),
+        })
     }
 
     // With what a form read, only the settings it changes: it sends back every one it shows,

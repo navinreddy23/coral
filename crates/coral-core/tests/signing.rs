@@ -1373,3 +1373,44 @@ fn a_program_changed_after_a_format_switch_is_saved_as_shown_then() {
     let here = repo.git(["config", "--local", "--get-regexp", r"^gpg\."]);
     assert_eq!(here.trim(), "gpg.format ssh");
 }
+
+/// The repository's file says `openpgp` and the working tree's own `config.worktree` `ssh`,
+/// which git signs with: a key picked or generated in a form for gpg was saved as no change of
+/// format, and every signed commit failed on a gpg key handed to ssh.
+#[test]
+fn a_form_for_a_format_the_working_tree_does_not_sign_with_is_refused() {
+    let (repo, home) = hermetic();
+    let app_path = home.path().join("gitconfig");
+    repo.git(["config", "extensions.worktreeConfig", "true"]);
+    repo.git(["config", "--local", "gpg.format", "openpgp"]);
+    repo.git(["config", "--worktree", "gpg.format", "ssh"]);
+    let picked = |format: SigningFormat, key: &str| {
+        let key = key.to_owned();
+        saved(
+            &repo,
+            AppConfig(Some(&app_path)),
+            async move |runner, loc, read| {
+                let edited = SigningOverrides {
+                    key: Some(key),
+                    ..read.local.clone()
+                };
+                loc.edit_signing_local(runner, &read.local, &edited, format)
+                    .await
+            },
+        )
+    };
+
+    let refused = picked(SigningFormat::OpenPgp, "0633C12121B1A10F").unwrap_err();
+    assert!(refused.to_string().contains("config.worktree"), "{refused}");
+    let set = repo
+        .command(["config", "--local", "user.signingkey"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&set.stdout), "");
+
+    picked(SigningFormat::Ssh, "/keys/id_ed25519.pub").unwrap();
+    assert_eq!(
+        repo.git(["config", "--local", "user.signingkey"]).trim(),
+        "/keys/id_ed25519.pub"
+    );
+}
