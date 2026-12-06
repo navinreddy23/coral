@@ -837,7 +837,9 @@ What is handed is what git reads for this repository's working tree: its own
 `config.worktree`, once `extensions.worktreeConfig` is on, over the repository's file, which
 `--local` alone skips. Only into the submodule's own clone: a `.git` in its path that git does
 not take for a repository sent the lookup up to the superproject, and the submodule's key went
-over the superproject's own command.
+over the superproject's own command. Nor through a link in its path, which git will not use as
+the submodule (CVE-2024-32002): the clone it led to was another, the user's own, and its command
+was replaced.
 
 A repository that chose the agent over a key every other one is pinned to hands its submodules
 that choice too: a local `core.sshCommand` of plain `ssh`, which names no key. Handed nothing,

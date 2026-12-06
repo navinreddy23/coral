@@ -857,8 +857,28 @@ impl RepoLocation {
             // Nothing cloned yet; the update that clones it writes the key on its way through.
             return;
         }
-        let wrote = match RepoLocation::discover(runner, &at).await {
-            Ok(loc) if is_clone_at(&loc, &at) => loc.put_handed_command(runner, command).await,
+        let wrote = if through_a_link(workdir, path) {
+            Err(CoralError::Refused {
+                label: "hand the key down",
+                detail: format!("{path} is reached through a link, which git will not use"),
+            })
+        } else {
+            self.record_key_in(runner, path, &at, command).await
+        };
+        if let Err(e) = wrote {
+            tracing::warn!(error = %e, path, "could not record the key in the submodule");
+        }
+    }
+
+    async fn record_key_in(
+        &self,
+        runner: &GitRunner,
+        path: &str,
+        at: &Path,
+        command: Option<&str>,
+    ) -> Result<(), CoralError> {
+        match RepoLocation::discover(runner, at).await {
+            Ok(loc) if is_clone_at(&loc, at) => loc.put_handed_command(runner, command).await,
             // A `.git` git does not take for a repository: discovery went up to this one, and
             // the submodule's key went over its own command.
             Ok(_) => Err(CoralError::Refused {
@@ -866,9 +886,6 @@ impl RepoLocation {
                 detail: format!("{path}/.git is not a repository git can open"),
             }),
             Err(e) => Err(e),
-        };
-        if let Err(e) = wrote {
-            tracing::warn!(error = %e, path, "could not record the key in the submodule");
         }
     }
 
@@ -971,6 +988,18 @@ fn partly(updated: &[String], failed: Vec<(String, CoralError)>) -> Result<(), C
             names.join(", "),
             verb(names.len()),
         ),
+    })
+}
+
+// git will not take a submodule whose path goes through a link (submodule--helper's "expected
+// submodule path not to be a symbolic link", CVE-2024-32002): through one, the clone written
+// into was another, a clone of the user's own whose command the superproject's replaced.
+fn through_a_link(top: &Path, path: &str) -> bool {
+    let mut at = top.to_path_buf();
+    Path::new(path).components().any(|part| {
+        at.push(part);
+        at.symlink_metadata()
+            .is_ok_and(|meta| meta.file_type().is_symlink())
     })
 }
 

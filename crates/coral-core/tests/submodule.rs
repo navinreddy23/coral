@@ -796,6 +796,55 @@ fn a_key_for_a_submodule_with_a_broken_clone_goes_nowhere_else() {
     assert!(!note.status.success(), "{note:?}");
 }
 
+/// A submodule's path, or a folder above it, replaced by a link to a clone of the user's own:
+/// git will not use it as the submodule, and the superproject's key went over that clone's own
+/// command.
+#[cfg(unix)]
+#[test]
+fn a_key_for_a_submodule_reached_through_a_link_goes_nowhere() {
+    for linked in ["external/dev-scripts", "external"] {
+        let (repo, inner) = with_submodule();
+        let at = "external/dev-scripts";
+        let elsewhere = tempfile::tempdir().unwrap();
+        let mine = elsewhere.path().join("external/dev-scripts");
+        inner.git(["clone", "--quiet", ".", mine.to_str().unwrap()]);
+        let own = "ssh -i /keys/personal -p 2222";
+        let config = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&mine)
+                .args(["config", "--local"])
+                .args(args)
+                .output()
+                .expect("spawn git")
+        };
+        config(&["core.sshCommand", own]);
+        repo.git(["submodule", "deinit", "--quiet", "--force", at]);
+        std::fs::remove_dir_all(repo.path().join(linked)).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path().join(linked), repo.path().join(linked))
+            .unwrap();
+
+        run(async {
+            let (runner, loc) = located(&repo).await;
+            loc.set_submodule_ssh(&runner, at, Some("/keys/work"))
+                .await
+                .unwrap();
+        });
+
+        let kept = config(&["--get", "core.sshCommand"]);
+        assert_eq!(
+            String::from_utf8_lossy(&kept.stdout).trim(),
+            own,
+            "{linked}"
+        );
+        assert!(
+            !config(&["--get", "coral.handedSshCommand"])
+                .status
+                .success()
+        );
+    }
+}
+
 /// A key handed down and then dropped in the superproject still goes from the submodule.
 #[test]
 fn a_key_handed_down_is_cleared_when_the_superproject_drops_it() {
