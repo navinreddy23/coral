@@ -805,10 +805,11 @@ impl RepoLocation {
         // app level's away. See gitcredentials(7). Only those its own file lists: one a file it
         // includes lists is that file's, and asking to clear it refused following the app level
         // whole. The field emptied in the form is refused where the helper it showed is one, as
-        // an emptied public key is: the save said it was done while git went on asking it.
+        // an emptied public key is: the save said it was done while git went on asking it. And
+        // where git asks another last since, which the form never showed and the clear dropped.
         if matches!(at, Scope::Repository) && form.helper.is_none() {
-            if read.is_some() {
-                self.no_included_entry(runner, at, "credential.helper")
+            if let Some(read) = read {
+                self.last_entry_is_own(runner, at, "credential.helper", read.helper)
                     .await?;
             }
             let own = self.config_sets(runner, at, "credential.helper").await?;

@@ -506,30 +506,37 @@ impl RepoLocation {
         }
     }
 
-    /// Refuses where the entry of `key` git reads last at the level, the one a form shows, is
-    /// listed by a file the level includes: emptied at the level, that one stays and is asked.
-    /// One the level's own file lists last goes; an included one before it was asked already.
-    pub(crate) async fn no_included_entry(
+    /// Refuses unless the entry of `key` git reads last at the level is still the one a form
+    /// `shown`, and the level's own file lists it: emptied at the level, an included one stays
+    /// and is asked, and one a terminal added since was never shown to be emptied. An included
+    /// one before the own last was asked already.
+    pub(crate) async fn last_entry_is_own(
         &self,
         runner: &GitRunner,
         scope: Scope<'_>,
         key: &str,
+        shown: Option<&str>,
     ) -> Result<(), CoralError> {
         let dir = self.display_path();
         let own = origins(runner, dir, scope, key, false).await?;
         let read = origins(runner, dir, scope, key, true).await?;
-        match read.last() {
-            Some((file, value))
-                if !value.is_empty() && !own.iter().any(|(origin, _)| origin == file) =>
-            {
-                Err(refused(format!(
-                    "{key} is also listed in {file}, which {} includes; emptied here, git would \
-                     go on asking that one. Change it there",
-                    scope.named()
-                )))
-            }
-            _ => Ok(()),
+        let Some((file, value)) = read.last().filter(|(_, value)| !value.is_empty()) else {
+            return Ok(());
+        };
+        if shown != Some(value.as_str()) {
+            return Err(refused(format!(
+                "{key} has changed since this was read: git asks {value} last now. Read it \
+                 again before emptying it"
+            )));
         }
+        if own.iter().any(|(origin, _)| origin == file) {
+            return Ok(());
+        }
+        Err(refused(format!(
+            "{key} is also listed in {file}, which {} includes; emptied here, git would go on \
+             asking that one. Change it there",
+            scope.named()
+        )))
     }
 
     /// Whether git reads `key` here from the working tree's own `config.worktree`, over the

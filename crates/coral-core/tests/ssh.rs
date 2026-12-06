@@ -618,6 +618,42 @@ fn a_helper_emptied_where_only_an_include_lists_one_is_refused_naming_it() {
     assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
 }
 
+/// The form showed a helper an included file lists, and a terminal has added one to the
+/// repository's own file since: emptied, the save dropped the terminal's helper, which the form
+/// never showed, kept the included one that was emptied, and said it was done.
+#[test]
+fn a_helper_emptied_once_a_terminal_has_added_one_since_is_refused() {
+    let repo = fixture();
+    std::fs::write(
+        repo.path().join(".git/team.inc"),
+        "[credential]\n\thelper = team-helper\n",
+    )
+    .unwrap();
+    repo.git(["config", "--local", "include.path", "team.inc"]);
+    let config = repo.path().join(".git/config");
+
+    let (refused, before) = run(async {
+        let (runner, loc) = located(&repo).await;
+        let read = loc
+            .ssh_scopes(&runner, AppConfig::default())
+            .await
+            .unwrap()
+            .local;
+        assert_eq!(read.credential_helper.as_deref(), Some("team-helper"));
+        repo.git(["config", "--local", "--add", "credential.helper", "mine"]);
+        let before = std::fs::read_to_string(&config).unwrap();
+        let edited = SshOverrides {
+            credential_helper: None,
+            ..read.clone()
+        };
+        (loc.edit_ssh_local(&runner, &read, &edited).await, before)
+    });
+
+    let refused = refused.unwrap_err();
+    assert!(refused.to_string().contains("mine"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+}
+
 /// An include holding only git's empty entry, which turns the helpers before it away and is
 /// none itself: emptied past it, the repository asks no helper, as the form says. Counted as
 /// a helper, the save was refused naming a file with nothing in it to change.

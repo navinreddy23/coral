@@ -461,7 +461,9 @@ read, and so is the helper field emptied where the helper it showed, the one git
 is listed by a file the repository includes: the save said it was done, wrote nothing, and git
 went on asking the include's helper. One the repository's own file lists last goes, beside an
 include's ahead of it that was asked all along; an include holding only git's empty entry
-lists no helper, and counted as one it refused a save that did what it said. Following the
+lists no helper, and counted as one it refused a save that did what it said. The entry weighed
+is the one the form showed: where git reads another last since, from a terminal, the clear is
+refused, where it dropped the helper the form never showed and kept the one emptied. Following the
 app level drops the repository's own helpers even where an include after them lists one of
 its own, which stays. One the working tree's own `config.worktree` sets is refused, naming
 that file: left there, it went on being used under a save that said it was done.
