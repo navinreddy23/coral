@@ -78,6 +78,47 @@ async fn a_name_spelled_like_an_option_is_not_read_as_one() {
     );
 }
 
+/// `git checkout docs`, with no branch of that name, restores the folder from the index: the
+/// edits under it went, said "checked out", and moved nothing an undo could bring back.
+#[tokio::test]
+async fn a_name_that_is_only_a_folder_is_not_checked_out_over_its_edits() {
+    let repo = TestRepo::new()
+        .write("docs/a", "one\n")
+        .write("docs/b", "two\n")
+        .commit("docs");
+    std::fs::write(repo.path().join("docs/a"), "edited\n").unwrap();
+    std::fs::write(repo.path().join("docs/b"), "edited too\n").unwrap();
+    let (runner, loc) = open(&repo).await;
+
+    assert!(loc.checkout(&runner, "docs").await.is_err());
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("docs/a")).unwrap(),
+        "edited\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("docs/b")).unwrap(),
+        "edited too\n"
+    );
+}
+
+/// The name of a branch only a remote has makes one that follows it, as `git checkout` does.
+#[tokio::test]
+async fn a_branch_only_a_remote_has_is_made_and_checked_out() {
+    let (repo, _home, _origin) = coral_core::testutil::with_origin();
+    repo.git(["push", "--quiet", "origin", "main:feature"]);
+    repo.git(["fetch", "--quiet", "origin"]);
+    let (runner, loc) = open(&repo).await;
+
+    loc.checkout(&runner, "feature").await.unwrap();
+
+    assert_eq!(repo.git(["symbolic-ref", "HEAD"]), "refs/heads/feature");
+    assert_eq!(
+        repo.git(["rev-parse", "--abbrev-ref", "feature@{upstream}"]),
+        "origin/feature"
+    );
+}
+
 /// A rebase, cherry-pick or revert stopped on a conflict, with its resolution staged, and the
 /// same operation asked for again with `--skip` as its revision: git read it as the option and
 /// dropped the commit along with the resolution.

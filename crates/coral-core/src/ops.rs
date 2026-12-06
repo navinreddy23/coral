@@ -297,11 +297,15 @@ impl RepoLocation {
     /// # Errors
     /// Propagates git failures, including a dirty worktree that would be overwritten.
     pub async fn checkout(&self, runner: &GitRunner, rev: &str) -> Result<(), CoralError> {
+        // `--` after it: with no branch of the name, git read a folder of that name as paths to
+        // restore from the index, and the edits under it went. A branch only a remote has is
+        // still made into a local one with it.
         runner
             .output(
                 GitCommand::write("checkout", self.display_path())
                     .args(["checkout", "--quiet", "--end-of-options"])
-                    .arg(rev),
+                    .arg(rev)
+                    .arg("--"),
             )
             .await
             .map(|_| ())
