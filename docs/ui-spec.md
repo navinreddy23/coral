@@ -498,7 +498,8 @@ not a new one opened since in the same repository; so does a submodule added, an
 interactive rebase stopping in a repository left closes no other's picker and says it stopped
 under its own name; refused there, it says so in a toast naming it, not in the picker up. A
 sign-in closes only the account sheet it was typed in, a submodule deleted only its own panel,
-and the fold box is off while a rebase list runs. Asked who the user is after a refused commit or merge step, the answer is
+and only once it went, its refusal in a toast where another panel is up; and while a rebase
+list runs its picker stays up, Cancel, the backdrop, Escape and the fold box all doing nothing. Asked who the user is after a refused commit or merge step, the answer is
 written into, and the step tried again in, only the repository it was asked for, while it is
 still in front. A repository opened through a link, or by its `.git`, is put away by the same
 rule as by its own path, and one still open in a tab not yet shown, through a link, by its

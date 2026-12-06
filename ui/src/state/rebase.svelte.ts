@@ -88,6 +88,14 @@ export class RebaseState {
    * Folds the fixups in or lays them out as plain picks again. The list is read afresh, so
    * any steps already chosen go back to what the range says.
    */
+  /**
+   * Closes the picker the user is done with, unless its list is running: closed then and opened
+   * again, the list read mid-run stayed up once the run ended, offering to start it again.
+   */
+  dismiss(): void {
+    if (!this.busy) this.close();
+  }
+
   async setFolded(on: boolean): Promise<void> {
     const onto = this.onto;
     // Not while the list is running: read again, it was another read than the run's, which

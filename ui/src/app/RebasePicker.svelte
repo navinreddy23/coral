@@ -64,10 +64,10 @@
   handBackFocus();
 </script>
 
-<div class="scrim" role="presentation" onclick={() => rebase.close()}>
+<div class="scrim" role="presentation" onclick={() => rebase.dismiss()}>
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_interactive_supports_focus -->
-  <div class="panel" role="dialog" {@attach modal} {@attach closesOnEscape(() => { if (!rebase.busy) rebase.close(); })} aria-modal="true" aria-label="Rebase" onclick={(e) => e.stopPropagation()}>
+  <div class="panel" role="dialog" {@attach modal} {@attach closesOnEscape(() => rebase.dismiss())} aria-modal="true" aria-label="Rebase" onclick={(e) => e.stopPropagation()}>
     <header>
       <span>Rebase onto <strong>{shorten(rebase.onto)}</strong></span>
       <span class="muted">
@@ -143,7 +143,7 @@
         <span class="warn">{rebase.whyNotReady}</span>
       {/if}
       <span class="spacer"></span>
-      <button onclick={() => rebase.close()}>Cancel</button>
+      <button disabled={rebase.busy} onclick={() => rebase.dismiss()}>Cancel</button>
       <button
         class="primary"
         disabled={rebase.busy || rebase.invalid || rebase.items.length === 0}

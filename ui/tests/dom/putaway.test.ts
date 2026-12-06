@@ -3170,3 +3170,76 @@ describe('a submodule deletion refused while a panel is opened meanwhile', () =>
     });
   }
 });
+
+describe('an interactive rebase whose picker is dismissed while the list runs', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  for (const how of ['Cancel', 'scrim', 'Escape'] as const) {
+    it(`stays up through ${how} and closes once the run ends`, async () => {
+      let finish: (v: unknown) => void = () => undefined;
+      const started: Array<{ path: string; todo: unknown }> = [];
+      let reads = 0;
+      const todo = () => {
+        reads += 1;
+        return { items: [
+          { step: 'pick', oid: 'a'.repeat(40), summary: 'add parser', message: null },
+          { step: 'pick', oid: 'b'.repeat(40), summary: 'debug print', message: null },
+        ] };
+      };
+      const { view } = tabsOf([{ id: 1, path: REPO }, { id: 2, path: OTHER }], 1, (p) => p, {
+        rev_ancestry: 'diverged',
+        commit_note: null,
+        repo_notes: [],
+        rebase_todo: todo,
+        rebase_start: (a: { path: string; todo: unknown }) => {
+          started.push({ path: a.path, todo: a.todo });
+          if (started.length === 1) return new Promise((r) => { finish = r; });
+          return { what: 'rebase onto x', conflicted: false, stopped: false, message: '' };
+        },
+      });
+      const { container } = view;
+      await rowsUp(container);
+      const openPicker = async () => {
+        const row = container.querySelectorAll<HTMLElement>('li.row')[2] as HTMLElement;
+        await fireEvent.contextMenu(row);
+        const item = await waitFor(() => {
+          const found = [...document.querySelectorAll<HTMLButtonElement>('.menu button')].find((b) => /interactively/u.test(b.textContent ?? ''));
+          if (!found || found.disabled) throw new Error('no interactive item');
+          return found;
+        });
+        await fireEvent.click(item);
+        return waitFor(() => {
+          const d = document.querySelector<HTMLElement>('[aria-label="Rebase"]');
+          if (!d || d.querySelectorAll('li').length === 0) throw new Error('no picker');
+          return d;
+        });
+      };
+      const picker = await openPicker();
+      // The user drops "debug print" and starts.
+      const selects = picker.querySelectorAll<HTMLSelectElement>('select');
+      (selects[1] as HTMLSelectElement).value = 'drop';
+      await fireEvent.change(selects[1] as HTMLSelectElement);
+      await fireEvent.click([...picker.querySelectorAll<HTMLButtonElement>('button.primary')][0] as HTMLButtonElement);
+      await waitFor(() => expect(started.length).toBe(1));
+      if (how === 'Cancel') {
+        await fireEvent.click([...picker.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Cancel') as HTMLButtonElement);
+      } else if (how === 'scrim') {
+        await fireEvent.click(picker.parentElement as HTMLElement);
+      } else {
+        await fireEvent.keyDown(window, { key: 'Escape' });
+      }
+      await new Promise((r) => setTimeout(r, 50));
+      const closedMidRun = document.querySelector('[aria-label="Rebase"]') === null;
+      if (closedMidRun) await openPicker();
+      finish({ what: 'rebase onto x', conflicted: false, stopped: false, message: '' });
+      await new Promise((r) => setTimeout(r, 300));
+      const after = document.querySelector<HTMLElement>('[aria-label="Rebase"]');
+      const startButton = after ? [...after.querySelectorAll<HTMLButtonElement>('button.primary')][0] : null;
+      const state = { how, closedMidRun, reads, pickerUpAfterRun: after !== null, startEnabled: startButton ? !startButton.disabled : null, listed: after ? [...after.querySelectorAll('li .summary')].map((s) => s.textContent) : null };
+      expect(state.pickerUpAfterRun).toBe(false);
+    });
+  }
+});
