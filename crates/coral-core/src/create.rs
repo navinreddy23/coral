@@ -161,7 +161,7 @@ where
 {
     // git refuses a source it can take no name from, `.git` alone; named nothing, the clone
     // went into the folder chosen for it.
-    if what.folder_name().trim().is_empty() {
+    if what.folder_name().is_empty() {
         return Err(CoralError::Refused {
             label: "clone",
             detail: format!("no folder name can be taken from {}; name one", what.url),

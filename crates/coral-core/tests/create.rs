@@ -611,3 +611,29 @@ fn a_bundle_file_is_told_from_a_repository() {
     };
     assert_eq!(what.destination(), dir.path().join("into/b"));
 }
+
+/// git takes only its own spaces off a name, so a source named by a no-break space names its
+/// folder that way: refused as naming nothing, it could not be cloned.
+#[tokio::test]
+async fn a_source_named_by_a_space_git_keeps_is_cloned_by_that_name() {
+    let source = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let dir = tempfile::tempdir().unwrap();
+    let named = dir.path().join("\u{a0}");
+    std::fs::rename(source.path(), &named).unwrap();
+    let into = dir.path().join("into");
+    let runner = GitRunner::discover().await.unwrap();
+    let what = Cloned {
+        url: named.display().to_string(),
+        parent: into.clone(),
+        name: None,
+        ssh_key: None,
+        depth: None,
+        blobless: false,
+        sparse: false,
+    };
+
+    let made = clone(&runner, &what, |_| {}).await;
+
+    assert!(made.is_ok(), "{made:?}");
+    assert!(into.join("\u{a0}/a.txt").exists());
+}
