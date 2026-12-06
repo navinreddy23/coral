@@ -935,6 +935,13 @@ impl RepoLocation {
                 }
             },
         };
+        // git has no `merge --skip`, and its "unknown option" came back as a stop.
+        if matches!(action, OpAction::Skip) && subcommand == "merge" {
+            return Err(CoralError::Refused {
+                label: "skip",
+                detail: "a merge has no commit to skip; continue it, or abort it".to_owned(),
+            });
+        }
 
         // An interactive rebase can owe a new message to the commit it is stopped on. Written
         // in before continuing, because continuing is what records that commit: a reword whose

@@ -606,6 +606,24 @@ async fn merges_cleanly_and_records_a_merge_commit() {
     assert_eq!(repo.git(["rev-list", "--count", "--merges", "HEAD"]), "1");
 }
 
+/// git has no `merge --skip`: asked for, its "unknown option" came back as a stop.
+#[tokio::test]
+async fn skipping_a_merge_is_refused_and_leaves_it_stopped() {
+    let repo = conflicting();
+    let (runner, loc) = open(&repo).await;
+    loc.merge(&runner, "side", MergeMode::Auto, None)
+        .await
+        .unwrap();
+
+    let skipped = loc.op(&runner, OpAction::Skip).await;
+
+    assert!(
+        matches!(skipped, Err(coral_core::CoralError::Refused { .. })),
+        "{skipped:?}"
+    );
+    assert_eq!(loc.op_state(), OpState::Merge);
+}
+
 /// A merge asked for by a ref's full name is recorded as git records one typed by its short
 /// name, the shortest that still means that ref: handed on, the full name went into the message
 /// for good, `Merge branch 'refs/heads/side'`.
