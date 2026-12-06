@@ -654,7 +654,9 @@ emptied the file there too. A patch file named `-` is applied as `./-`, since `a
 `apply` read `-` as their input even after `--`. Two branch names are past the reach of any
 of this: `git checkout` reads `@` as HEAD and `-` as the branch checked out before, wherever
 they stand, so an undo or redo that would go back to a branch of either name is refused
-before anything moves. A name is a name and never a path: `coral checkout docs`, with no
+before anything moves, and so is the window's checkout of one: a branch named `@` "checked
+out" left HEAD where it was, and the reset to `origin/@` that follows moved the branch HEAD was
+on. A name is a name and never a path: `coral checkout docs`, with no
 branch of that name, restored the folder from the index over its edits, `coral reset docs`
 unstaged it, and a file named for the commit an undo resets to made the reset read the name as
 both, so all three end in `--`. A detached HEAD is gone back to as `<oid>^{commit}`, and a full

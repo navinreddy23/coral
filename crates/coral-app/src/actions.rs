@@ -911,6 +911,21 @@ async fn checked_out(
     Err(coral_core::CoralError::Refused { label, detail })
 }
 
+// The window checks out what it lists by name, and git reads two names as somewhere else
+// whatever stands under them (git-checkout(1)): a branch named `@` "checked out" left HEAD on
+// its branch, and the reset to `origin/@` that follows a checkout moved that branch instead.
+fn read_as_another(rev: &str) -> Result<(), coral_core::CoralError> {
+    let reads_as = match rev {
+        "@" => "HEAD",
+        "-" => "the branch checked out before",
+        _ => return Ok(()),
+    };
+    Err(coral_core::CoralError::Refused {
+        label: "check out",
+        detail: format!("git reads {rev} as {reads_as}, not as a branch of that name"),
+    })
+}
+
 /// The actions that reach the network.
 async fn run_remote(
     loc: &RepoLocation,
@@ -996,7 +1011,10 @@ async fn run_refs(
     action: Action,
 ) -> Result<Done, coral_core::CoralError> {
     match action {
-        Action::Checkout { rev } => loc.checkout(runner, &rev).await?,
+        Action::Checkout { rev } => {
+            read_as_another(&rev)?;
+            loc.checkout(runner, &rev).await?;
+        }
         Action::BranchCreate { name, at, checkout } => {
             loc.branch_create(runner, &name, at.as_deref(), checkout)
                 .await?;
