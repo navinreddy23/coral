@@ -88,8 +88,9 @@ export function baseName(path: string): string {
  * Follows `git_url_basename` in git's `dir.c`, so the name the form shows is the one git, and
  * the engine, would choose: the scheme and everything to the last `@` before the path are
  * skipped, trailing slashes and a `/.git` dropped, a port after a host with no path dropped,
- * and a colon separates components as a slash does, for `host:repo.git`. A bundle file, which
- * loses `.bundle` instead, is the engine's to tell, from the disk.
+ * a colon separates components as a slash does, for `host:repo.git`, and a run of spaces or
+ * control characters is one space. A bundle file, which loses `.bundle` instead, only the engine
+ * can tell, from the disk: the form shows such a clone's name as a URL's.
  */
 export function nameFromUrl(url: string): string {
   let rest = url.trim();
@@ -101,5 +102,15 @@ export function nameFromUrl(url: string): string {
   rest = rest.replace(/[/\\\s]+$/u, '').replace(/[/\\]\.git$/u, '').replace(/[/\\]+$/u, '');
   if (!/[/\\]/u.test(rest)) rest = rest.replace(/:\d*$/u, '');
   const last = Math.max(rest.lastIndexOf('/'), rest.lastIndexOf('\\'), rest.lastIndexOf(':'));
-  return rest.slice(last + 1).replace(/\.git$/u, '');
+  return folded(rest.slice(last + 1).replace(/\.git$/u, ''));
+}
+
+/** git's last step: a control character is a space, a run of spaces one, and none at either end. */
+function folded(name: string): string {
+  return [...name]
+    .map((c) => (c <= ' ' ? ' ' : c))
+    .join('')
+    .split(' ')
+    .filter((word) => word !== '')
+    .join(' ');
 }

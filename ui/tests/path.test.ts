@@ -162,6 +162,12 @@ describe('nameFromUrl', () => {
     expect(nameFromUrl('ssh://a@b@host')).toBe('host');
   });
 
+  it('turns control characters and runs of spaces into one space, as git does', () => {
+    expect(nameFromUrl('/x/my  repo.git')).toBe('my repo');
+    expect(nameFromUrl('/x/\ttab.git')).toBe('tab');
+    expect(nameFromUrl('/x/a\u0001b.git')).toBe('a b');
+  });
+
   it('is empty for nothing yet typed', () => {
     expect(nameFromUrl('')).toBe('');
     expect(nameFromUrl('   ')).toBe('');
