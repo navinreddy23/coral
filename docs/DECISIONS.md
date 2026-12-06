@@ -1333,7 +1333,9 @@ there as `git grep` does: the folder's own names literally, where joined in as t
 named `[id]` matched `d` and `i` too, and magic from there, where `:!foo` left as typed ran from
 the top; `:/` is the top, and no path at all is the folder. A trailing `/` is kept, as git
 matches it to a folder alone: dropped, `discard foo/` threw away the file `foo`'s edit. So is
-a `..` last, which climbs back out of a name: `foo/x/..` is `foo/`. `--file` takes `--hunk`:
+a `..` last, which climbs back out of a name: `foo/x/..` is `foo/`, and a `.` last: `.` typed in
+`foo` is `foo/`, where a file `foo` the index still held was written back over the folder that
+replaced it, and the new work in it went. `--file` takes `--hunk`:
 alone it staged the whole tree. A clone's local source is read from the folder it was typed in
 rather than the one cloned into, and so is a repository there whose name reads as `host:path`,
 which git takes first: `x:y` went to an ssh host `x`. The clone is named after the source as

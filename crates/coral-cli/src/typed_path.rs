@@ -197,10 +197,14 @@ fn inside(top: &Path, prefix: &Path, typed: &str) -> Result<Placed, CoralError> 
         };
         names.push(name.to_owned());
     }
-    // A `..` last is a folder's too, climbing back out of a name: git reads `foo/x/..` as `foo/`.
+    // A `.` or `..` last is a folder's too: git reads `.` typed in `foo` as `foo/`, and climbing
+    // back out of a name, `foo/x/..`, the same way.
     let folder_only = typed.ends_with(std::path::is_separator)
         || typed.ends_with("/.")
-        || path.components().next_back() == Some(Component::ParentDir);
+        || matches!(
+            path.components().next_back(),
+            Some(Component::CurDir | Component::ParentDir)
+        );
     Ok(Placed { names, folder_only })
 }
 

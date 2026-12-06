@@ -662,6 +662,21 @@ fn a_file_typed_as_a_folder_is_not_thrown_away() {
     }
 }
 
+/// `.` typed in `foo` is `foo/` to git, a folder alone: read as `foo`, the file `foo` the index
+/// still holds was written back over the folder that replaced it, and the new work in it went.
+#[test]
+fn the_folder_typed_in_as_a_dot_is_that_folder_alone() {
+    let repo = TestRepo::new().write("foo", "file\n").commit("base");
+    std::fs::remove_file(repo.path().join("foo")).unwrap();
+    std::fs::create_dir(repo.path().join("foo")).unwrap();
+    std::fs::write(repo.path().join("foo/new.txt"), "new work\n").unwrap();
+
+    let out = coral_in(&repo.path().join("foo"), &["discard", "."]);
+
+    assert!(!out.status.success());
+    assert_eq!(read(&repo, "foo/new.txt"), "new work\n");
+}
+
 /// git reads a URL like `../lib` against the superproject's remote, and refuses it outside the
 /// top: read at the top here, it added another repository than the one meant.
 #[test]
