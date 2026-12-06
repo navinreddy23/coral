@@ -7691,3 +7691,506 @@ describe('keys typed in the terminal', () => {
     expect(invoke.mock.calls.filter(([cmd]) => cmd === 'terminal_write')).toEqual([]);
   });
 });
+
+describe('a force, a tag deletion, a refusal and a request answering after their repository was put away', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+  const BLANK = {
+    user: { name: null, email: null },
+    ssh: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
+    signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
+  };
+  const registry = (current: string) => ({
+    current,
+    profiles: [
+      { id: 'personal', name: 'Personal', colour: 'lane1', settings: BLANK },
+      { id: 'work', name: 'Work', colour: 'lane3', settings: BLANK },
+    ],
+  });
+
+  async function switchToPersonal(container: HTMLElement) {
+    await fireEvent.click(container.querySelector('.strip .chip') as HTMLElement);
+    await fireEvent.click(await waitFor(() => {
+      const found = [...container.querySelectorAll('.menu button')].find((b) => b.textContent?.includes('Personal'));
+      if (!found) throw new Error('no personal entry');
+      return found as HTMLElement;
+    }));
+    await waitFor(() => {
+      if (!container.querySelector('.strip .chip')?.textContent?.includes('Personal')) throw new Error('still work');
+    });
+    await waitFor(() => {
+      if (container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+  }
+
+  function mount(table: Record<string, unknown>) {
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+      const answer = table[cmd];
+      if (answer instanceof Error) throw answer;
+      return typeof answer === 'function' ? (answer as (x: unknown) => unknown)(args) : answer;
+    });
+    return render(App);
+  }
+
+  it('asks no force from the push menu read under the other profile', async () => {
+    let profile = 'work';
+    let release: (v: unknown) => void = () => undefined;
+    const planned = new Promise((resolve) => {
+      release = resolve;
+    });
+    const sentUnder: string[] = [];
+    const table = answers({
+      profile_list: () => registry(profile),
+      profile_switch: () => {
+        profile = 'personal';
+        return { registry: registry('personal'), session: { tabs: [{ id: 9, path: REPO, group: null }], groups: [], active: 9 }, recents: [] };
+      },
+      repo_refs: [bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0, 'origin/master'), bref('refs/remotes/origin/master', 'origin/master', { kind: 'remote_branch', remote: 'origin' }, 1)],
+      force_plan: () => planned,
+      unpushed_merges: false,
+      repo_action: (args: { action: { kind: string } }) => {
+        sentUnder.push(`${args.action.kind}@${profile}`);
+        return { what: args.action.kind, conflicted: false, stopped: false, message: '' };
+      },
+    });
+    const { container } = mount(table);
+    await waitFor(() => {
+      if (container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+    const caret = [...container.querySelectorAll('button.caret')].find((b) => b.getAttribute('title') === 'Choose what to push') as HTMLButtonElement;
+    await fireEvent.click(caret);
+    const item = await waitFor(() => {
+      const found = [...container.querySelectorAll('.menu .label')].find((e) => e.textContent?.trim() === 'Force push this branch');
+      if (!found) throw new Error('no menu');
+      return found;
+    });
+    await fireEvent.click(item.closest('button') as HTMLButtonElement);
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'force_plan')).toBe(true));
+
+    await switchToPersonal(container);
+    await new Promise((r) => setTimeout(r, 50));
+    release({
+      lease: { remote: 'origin', branch: 'master', expect: 'a'.repeat(40), tip: 'b'.repeat(40), urls: ['/srv/origin.git'] },
+      replaces: { kind: 'unproven' },
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    const dialog = [...container.querySelectorAll('[role="dialog"]')].find((d) => d.getAttribute('aria-label')?.startsWith('Force push'));
+    const title = dialog?.getAttribute('aria-label') ?? null;
+    const force = dialog ? [...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Force push') : undefined;
+    if (force) await fireEvent.click(force);
+    await new Promise((r) => setTimeout(r, 200));
+    expect({ title, sentUnder }).toEqual({ title: null, sentUnder: [] });
+  });
+
+  it('deletes no tag from a remote once read under the other profile', async () => {
+    let profile = 'work';
+    let release: (v: unknown) => void = () => undefined;
+    const asked = new Promise((resolve) => {
+      release = resolve;
+    });
+    const sentUnder: string[] = [];
+    const table = answers({
+      profile_list: () => registry(profile),
+      profile_switch: () => {
+        profile = 'personal';
+        return { registry: registry('personal'), session: { tabs: [{ id: 9, path: REPO, group: null }], groups: [], active: 9 }, recents: [] };
+      },
+      repo_refs: [
+        bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0, 'origin/master'),
+        bref('refs/remotes/origin/master', 'origin/master', { kind: 'remote_branch', remote: 'origin' }, 1),
+        bref('refs/tags/v1', 'v1', { kind: 'tag' }, 2),
+      ],
+      remote_has_tag: () => asked,
+      repo_action: (args: { action: { kind: string; delete?: boolean } }) => {
+        sentUnder.push(`${args.action.kind}${args.action.delete ? '-delete' : ''}@${profile}`);
+        return { what: args.action.kind, conflicted: false, stopped: false, message: '' };
+      },
+    });
+    const { container } = mount(table);
+    await waitFor(() => {
+      if (container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+    await new Promise((r) => setTimeout(r, 30));
+    const pill = await waitFor(() => {
+      const found = [...container.querySelectorAll('button.pill')].find((b) => b.getAttribute('title')?.startsWith('v1\n'));
+      if (!found) throw new Error('no v1 pill: ' + [...container.querySelectorAll('button.pill')].map((b) => b.getAttribute('title')).join('|'));
+      return found as HTMLElement;
+    });
+    await fireEvent.contextMenu(pill);
+    const item = await waitFor(() => {
+      const found = [...container.querySelectorAll('.menu .label')].find((e) => e.textContent?.trim() === 'Delete v1 from origin…');
+      if (!found) throw new Error(`no delete item: ${[...container.querySelectorAll('.menu .label')].map((e) => e.textContent?.trim()).join('|')}`);
+      return found.closest('button') as HTMLButtonElement;
+    });
+    await fireEvent.click(item);
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_has_tag')).toBe(true));
+
+    await switchToPersonal(container);
+    await new Promise((r) => setTimeout(r, 50));
+    release(true);
+    await new Promise((r) => setTimeout(r, 200));
+    const dialog = [...container.querySelectorAll('[role="dialog"]')].find((d) => d.getAttribute('aria-label')?.startsWith('Delete v1'));
+    const title = dialog?.getAttribute('aria-label') ?? null;
+    const go = dialog ? [...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Delete v1 from origin') : undefined;
+    await new Promise((r) => setTimeout(r, 600));
+    if (go) await fireEvent.click(go);
+    await new Promise((r) => setTimeout(r, 200));
+    expect({ title, sentUnder }).toEqual({ title: null, sentUnder: [] });
+  });
+
+  it('asks no force from the push menu once the last tab closed and the repository reopened', async () => {
+    let open = true;
+    let release: (v: unknown) => void = () => undefined;
+    const planned = new Promise((resolve) => {
+      release = resolve;
+    });
+    const sent: string[] = [];
+    const table = answers({
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      recent_repos: [{ path: REPO, name: 'repo', opened: 1_756_000_000, missing: false }],
+      ssh_keys: [],
+      session_get: () => (open ? { tabs: [{ id: 1, path: REPO, group: null }], active: 1, groups: [] } : { tabs: [], active: null, groups: [] }),
+      tab_close: () => {
+        open = false;
+        return { tabs: [], active: null, groups: [] };
+      },
+      tab_open: () => {
+        open = true;
+        return { tabs: [{ id: 2, path: REPO, group: null }], active: 2, groups: [] };
+      },
+      tab_activate: { tabs: [{ id: 2, path: REPO, group: null }], active: 2, groups: [] },
+      repo_refs: [bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0, 'origin/master'), bref('refs/remotes/origin/master', 'origin/master', { kind: 'remote_branch', remote: 'origin' }, 1)],
+      force_plan: () => planned,
+      unpushed_merges: false,
+      repo_action: (args: { action: { kind: string } }) => {
+        sent.push(args.action.kind);
+        return { what: args.action.kind, conflicted: false, stopped: false, message: '' };
+      },
+    });
+    const { container } = mount(table);
+    await waitFor(() => {
+      if (container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+    const caret = [...container.querySelectorAll('button.caret')].find((b) => b.getAttribute('title') === 'Choose what to push') as HTMLButtonElement;
+    await fireEvent.click(caret);
+    const item = await waitFor(() => {
+      const found = [...container.querySelectorAll('.menu .label')].find((e) => e.textContent?.trim() === 'Force push this branch');
+      if (!found) throw new Error('no menu');
+      return found;
+    });
+    await fireEvent.click(item.closest('button') as HTMLButtonElement);
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'force_plan')).toBe(true));
+
+    const close = [...document.querySelectorAll<HTMLElement>('button')].find((b) => /^Close .* \(Ctrl W\)$/u.test(b.getAttribute('aria-label') ?? ''));
+    await fireEvent.click(close as HTMLElement);
+    await waitFor(() => {
+      if (!container.querySelector('.start')) throw new Error('no start page yet');
+    });
+    const opens = invoke.mock.calls.filter(([cmd]) => cmd === 'open_repo').length;
+    const line = await waitFor(() => {
+      const found = [...container.querySelectorAll<HTMLButtonElement>('.start button.repo')].find((b) => b.title === REPO);
+      if (!found) throw new Error('no recent entry');
+      return found;
+    });
+    await fireEvent.click(line);
+    await waitFor(() => {
+      if (invoke.mock.calls.filter(([cmd]) => cmd === 'open_repo').length <= opens) throw new Error('not reopened');
+    });
+    await waitFor(() => {
+      if (container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    release({
+      lease: { remote: 'origin', branch: 'master', expect: 'a'.repeat(40), tip: 'b'.repeat(40), urls: ['/srv/origin.git'] },
+      replaces: { kind: 'unproven' },
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    const dialog = [...container.querySelectorAll('[role="dialog"]')].find((d) => d.getAttribute('aria-label')?.startsWith('Force push'));
+    const title = dialog?.getAttribute('aria-label') ?? null;
+    const force = dialog ? [...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Force push') : undefined;
+    if (force) await fireEvent.click(force);
+    await new Promise((r) => setTimeout(r, 200));
+    expect({ title, sent }).toEqual({ title: null, sent: [] });
+  });
+
+  it('asks nothing about a push whose tab closed beside another and was reopened', async () => {
+    const OTHER = '/other';
+    let tabsNow = [
+      { id: 1, path: REPO, group: null },
+      { id: 2, path: OTHER, group: null },
+    ];
+    let active = 1;
+    const session = () => ({ tabs: tabsNow, active, groups: [] });
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const table = answers({
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      recent_repos: [{ path: REPO, name: 'repo', opened: 1_756_000_000, missing: false }],
+      ssh_keys: [],
+      session_get: () => session(),
+      tab_activate: (args: { id: number }) => {
+        active = Number(args.id);
+        return session();
+      },
+      tab_close: (args: { id: number }) => {
+        tabsNow = tabsNow.filter((t) => t.id !== Number(args.id));
+        active = tabsNow[0]?.id ?? 0;
+        return session();
+      },
+      tab_open: (args: { path: string }) => {
+        const there = tabsNow.find((t) => t.path === args.path);
+        if (there) active = there.id;
+        else {
+          tabsNow = [...tabsNow, { id: 3, path: args.path, group: null }];
+          active = 3;
+        }
+        return session();
+      },
+      open_repo: (args: { path: string }) => ({ path: args.path, gitDir: `${args.path}/.git`, gitVersion: '2.43.0', head: { kind: 'branch', name: 'master' }, state: 'clean', commitGraph: true }),
+      repo_refs: (args: { path: string }) => (args.path === REPO ? [bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0, 'origin/master'), bref('refs/remotes/origin/master', 'origin/master', { kind: 'remote_branch', remote: 'origin' }, 1)] : []),
+      force_plan: { lease: { remote: 'origin', branch: 'master', expect: 'a'.repeat(40), tip: 'b'.repeat(40), urls: ['/srv/origin.git'] }, replaces: { kind: 'unproven' } },
+      unpushed_merges: false,
+      repo_action: async (args: { action: { kind: string } }) => {
+        if (args.action.kind !== 'push') return { what: args.action.kind, conflicted: false, stopped: false, message: '' };
+        await held;
+        return { what: 'push', conflicted: true, stopped: false, message: 'refs/heads/master -> refs/heads/master [rejected] (non-fast-forward)' };
+      },
+    });
+    const { container } = mount(table);
+    await waitFor(() => {
+      if (container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+    const push = [...container.querySelectorAll('.actions button')].find((b) => b.textContent?.trim() === 'Push') as HTMLButtonElement;
+    await fireEvent.click(push);
+    await waitFor(() => {
+      if (!sentActions().some((a) => a.kind === 'push')) throw new Error('no push yet');
+    });
+    const close = [...document.querySelectorAll<HTMLElement>('button')].find((b) => b.getAttribute('aria-label') === 'Close repo (Ctrl W)');
+    if (!close) throw new Error('no close for repo: ' + [...document.querySelectorAll<HTMLElement>('button')].map((b) => b.getAttribute('aria-label')).filter(Boolean).join('|'));
+    await fireEvent.click(close);
+    await waitFor(() => {
+      if (!invoke.mock.calls.some(([cmd, a]) => cmd === 'open_repo' && (a as { path: string }).path === OTHER)) throw new Error('other not open');
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    // Ctrl+T, then the recent entry: the same repository in a new tab.
+    await fireEvent.keyDown(window, { key: 't', ctrlKey: true });
+    const line = await waitFor(() => {
+      const found = [...container.querySelectorAll<HTMLButtonElement>('.start button.repo')].find((b) => b.title === REPO);
+      if (!found) throw new Error('no recent entry');
+      return found;
+    });
+    await fireEvent.click(line);
+    await waitFor(() => {
+      if (invoke.mock.calls.filter(([cmd, a]) => cmd === 'open_repo' && (a as { path: string }).path === REPO).length < 2) throw new Error('not reopened: ' + invoke.mock.calls.slice(invoke.mock.calls.findIndex(([c]) => c === 'tab_open')).map(([c, a]) => c + JSON.stringify(a)).join(' / '));
+    });
+    await waitFor(() => {
+      if (container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    await new Promise((r) => setTimeout(r, 300));
+    const dialog = [...container.querySelectorAll('[role="dialog"]')].find((d) => d.textContent?.includes('The remote refused it'));
+    const buttons = dialog ? [...dialog.querySelectorAll('button')].map((b) => b.textContent?.trim()) : 'no question';
+    expect(buttons).toEqual('no question');
+  });
+
+  it('asks no host-trust question for a pull whose tab closed beside another and was reopened', async () => {
+    const OTHER = '/other';
+    let tabsNow = [
+      { id: 1, path: REPO, group: null },
+      { id: 2, path: OTHER, group: null },
+    ];
+    let active = 1;
+    const session = () => ({ tabs: tabsNow, active, groups: [] });
+    let fail: (e: unknown) => void = () => undefined;
+    const table = answers({
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      recent_repos: [{ path: REPO, name: 'repo', opened: 1_756_000_000, missing: false }],
+      ssh_keys: [],
+      session_get: () => session(),
+      tab_activate: (args: { id: number }) => {
+        active = Number(args.id);
+        return session();
+      },
+      tab_close: (args: { id: number }) => {
+        tabsNow = tabsNow.filter((t) => t.id !== Number(args.id));
+        active = tabsNow[0]?.id ?? 0;
+        return session();
+      },
+      tab_open: (args: { path: string }) => {
+        const there = tabsNow.find((t) => t.path === args.path);
+        if (there) active = there.id;
+        else {
+          tabsNow = [...tabsNow, { id: 3, path: args.path, group: null }];
+          active = 3;
+        }
+        return session();
+      },
+      open_repo: (args: { path: string }) => ({ path: args.path, gitDir: `${args.path}/.git`, gitVersion: '2.43.0', head: { kind: 'branch', name: 'master' }, state: 'clean', commitGraph: true }),
+      repo_refs: (args: { path: string }) => (args.path === REPO ? [bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0, 'origin/master'), bref('refs/remotes/origin/master', 'origin/master', { kind: 'remote_branch', remote: 'origin' }, 1)] : []),
+      force_plan: { lease: { remote: 'origin', branch: 'master', expect: 'a'.repeat(40), tip: 'b'.repeat(40), urls: ['/srv/origin.git'] }, replaces: { kind: 'unproven' } },
+      unpushed_merges: false,
+      ssh_trust_host_key: null,
+      repo_action: () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    });
+    const { container } = mount(table);
+    await waitFor(() => {
+      if (container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+    await fireEvent.click(container.querySelector('[aria-label="Pull"]') as HTMLButtonElement);
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'repo_action')).toBe(true));
+    const close = [...document.querySelectorAll<HTMLElement>('button')].find((b) => b.getAttribute('aria-label') === 'Close repo (Ctrl W)');
+    if (!close) throw new Error('no close for repo: ' + [...document.querySelectorAll<HTMLElement>('button')].map((b) => b.getAttribute('aria-label')).filter(Boolean).join('|'));
+    await fireEvent.click(close);
+    await waitFor(() => {
+      if (!invoke.mock.calls.some(([cmd, a]) => cmd === 'open_repo' && (a as { path: string }).path === OTHER)) throw new Error('other not open');
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    // Ctrl+T, then the recent entry: the same repository in a new tab.
+    await fireEvent.keyDown(window, { key: 't', ctrlKey: true });
+    const line = await waitFor(() => {
+      const found = [...container.querySelectorAll<HTMLButtonElement>('.start button.repo')].find((b) => b.title === REPO);
+      if (!found) throw new Error('no recent entry');
+      return found;
+    });
+    await fireEvent.click(line);
+    await waitFor(() => {
+      if (invoke.mock.calls.filter(([cmd, a]) => cmd === 'open_repo' && (a as { path: string }).path === REPO).length < 2) throw new Error('not reopened: ' + invoke.mock.calls.slice(invoke.mock.calls.findIndex(([c]) => c === 'tab_open')).map(([c, a]) => c + JSON.stringify(a)).join(' / '));
+    });
+    await waitFor(() => {
+      if (container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    fail({
+      code: 'unknown_host_key',
+      message: 'Host key verification failed.',
+      hostKey: { host: 'git.example.invalid', kind: 'ED25519', fingerprint: 'SHA256:abc' },
+    });
+    await new Promise((r) => setTimeout(r, 100));
+
+    expect(document.body.textContent).not.toContain('SHA256:abc');
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'repo_action')).toHaveLength(1);
+  });
+
+  it('opens no request once its tab closed beside another and the push landed', async () => {
+    const OTHER = '/other';
+    let tabsNow = [
+      { id: 1, path: REPO, group: null },
+      { id: 2, path: OTHER, group: null },
+    ];
+    let active = 1;
+    const session = () => ({ tabs: tabsNow, active, groups: [] });
+    let pushed = false;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const table = answers({
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      recent_repos: [{ path: REPO, name: 'repo', opened: 1_756_000_000, missing: false }],
+      ssh_keys: [],
+      session_get: () => session(),
+      tab_activate: (args: { id: number }) => {
+        active = Number(args.id);
+        return session();
+      },
+      tab_close: (args: { id: number }) => {
+        tabsNow = tabsNow.filter((t) => t.id !== Number(args.id));
+        active = tabsNow[0]?.id ?? 0;
+        return session();
+      },
+      tab_open: (args: { path: string }) => {
+        const there = tabsNow.find((t) => t.path === args.path);
+        if (there) active = there.id;
+        else {
+          tabsNow = [...tabsNow, { id: 3, path: args.path, group: null }];
+          active = 3;
+        }
+        return session();
+      },
+      open_repo: (args: { path: string }) => ({ path: args.path, gitDir: `${args.path}/.git`, gitVersion: '2.43.0', head: { kind: 'branch', name: 'master' }, state: 'clean', commitGraph: true }),
+      hosting_status: { host: { kind: 'github', origin: 'https://github.com', owner: 'ada', repo: 'notes' }, detail: null, token: 'shared' },
+      hosting_open_requests: [],
+      hosting_everywhere: [],
+      repo_refs: (args: { path: string }) =>
+        args.path === REPO
+          ? [
+              bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0, 'origin/master'),
+              bref('refs/remotes/origin/master', 'origin/master', { kind: 'remote_branch', remote: 'origin' }, 1),
+              bref('refs/heads/topic', 'topic', { kind: 'local_branch' }, 2),
+              ...(pushed ? [bref('refs/remotes/origin/topic', 'origin/topic', { kind: 'remote_branch', remote: 'origin' }, 2)] : []),
+            ]
+          : [],
+      repo_action: async (args: { action: { kind: string } }) => {
+        if (args.action.kind !== 'push') return { what: args.action.kind, conflicted: false, stopped: false, message: '' };
+        await held;
+        pushed = true;
+        return { what: 'push', conflicted: false, stopped: false, message: 'refs/heads/topic -> refs/heads/topic [new branch]' };
+      },
+      force_plan: null,
+      unpushed_merges: false,
+      hosting_create: { number: 7, title: 'topic', url: '', state: 'open', author: '', draft: false },
+    });
+    const { container } = mount(table);
+    await waitFor(() => {
+      if (container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+    await new Promise((r) => setTimeout(r, 20));
+    await fireEvent.click(await waitFor(() => {
+      const found = container.querySelector('[title="What can be done with topic"]');
+      if (!found) throw new Error('no topic yet');
+      return found as HTMLElement;
+    }));
+    await fireEvent.click(await waitFor(() => {
+      const found = [...container.querySelectorAll('.menu .label')].find((e) => e.textContent?.trim() === 'Open a pull request from topic');
+      if (!found) throw new Error('no request item');
+      return found.closest('button') as HTMLButtonElement;
+    }));
+    await fireEvent.click(await waitFor(() => {
+      const found = container.querySelector('button.go');
+      if (!found) throw new Error('no form');
+      return found as HTMLButtonElement;
+    }));
+    await waitFor(() => {
+      if (!sentActions().some((a) => a.kind === 'push')) throw new Error('no push yet');
+    });
+    const close = [...document.querySelectorAll<HTMLElement>('button')].find((b) => b.getAttribute('aria-label') === 'Close repo (Ctrl W)');
+    await fireEvent.click(close as HTMLElement);
+    await waitFor(() => {
+      if (!invoke.mock.calls.some(([cmd, a]) => cmd === 'open_repo' && (a as { path: string }).path === OTHER)) throw new Error('other not open');
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    await fireEvent.keyDown(window, { key: 't', ctrlKey: true });
+    const line = await waitFor(() => {
+      const found = [...container.querySelectorAll<HTMLButtonElement>('.start button.repo')].find((b) => b.title === REPO);
+      if (!found) throw new Error('no recent entry');
+      return found;
+    });
+    await fireEvent.click(line);
+    await waitFor(() => {
+      if (invoke.mock.calls.filter(([cmd, a]) => cmd === 'open_repo' && (a as { path: string }).path === REPO).length < 2) throw new Error('not reopened');
+    });
+    await waitFor(() => {
+      if (container.querySelectorAll('li.row').length === 0) throw new Error('no rows yet');
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    const formUp = container.querySelector('button.go') !== null;
+    release();
+    await new Promise((r) => setTimeout(r, 300));
+    expect({ formUp, created: invoke.mock.calls.filter(([cmd]) => cmd === 'hosting_create').length }).toEqual({ formUp: false, created: 0 });
+  });
+});

@@ -1218,8 +1218,9 @@
    * that answered after another tab was chosen put the first repository's branches, graph or
    * undo under the second tab's name, and what was done to them next went to the second.
    */
-  function inFront(path: string | undefined, visit = visits): boolean {
-    return path !== undefined && info?.path === path && visit === visits;
+  function inFront(path: string | undefined, visit?: number): boolean {
+    if (path === undefined || info?.path !== path) return false;
+    return visit === undefined || visit === visitOf(path);
   }
 
   /**
@@ -1230,6 +1231,18 @@
    * push forced with its key, a question asked over the tab reopened.
    */
   let visits = 0;
+  /**
+   * How many times each repository has been put away by the last tab showing it closing while
+   * others stayed open: reopened, a push that answered there asked its question in the new tab.
+   */
+  const closedAway = new Map<string, number>();
+  /** What the tabs showed when last looked at, to tell which one no tab shows now. */
+  let shown = new Set<string>();
+
+  /** The count a wait for `path` begins under; both only grow, so their sum moves with either. */
+  function visitOf(path: string | undefined): number {
+    return visits + (path === undefined ? 0 : (closedAway.get(path) ?? 0));
+  }
 
   async function readJournal(path: string) {
     let read: typeof journal;
@@ -1440,6 +1453,7 @@
     const paths = row !== null ? pathsOf(row, stage) : open !== null ? [open] : [];
     if (!info || paths.length === 0) return;
     const repo = info.path;
+    const visit = visitOf(repo);
     const place = list !== null && row !== null ? placeOf(list, row) : -1;
     const next = list !== null && row !== null ? stayOn(list, row, paths) : null;
     await worktree.stage(paths, stage);
@@ -1451,7 +1465,7 @@
       if (next !== null && landOn(list, next) !== null) return;
       if (land(list, place) !== null) return;
     }
-    if (!inFront(repo)) return;
+    if (!inFront(repo, visit)) return;
     await reloadDiff(repo);
     if (place < 0 || topModal() !== undefined) return;
     await tick();
@@ -1777,11 +1791,11 @@
   async function act(action: Action, at: string | null = null): Promise<boolean> {
     const path = at ?? info?.path;
     if (path === undefined) return false;
-    const visit = visits;
+    const visit = visitOf(path);
     const before = refSignature();
     failure = null;
     // Asked over another tab, which names the host; not once the repository is put away.
-    const outcome = await actions.run(path, action, () => visit === visits);
+    const outcome = await actions.run(path, action, () => visit === visitOf(path));
     // Another tab came to the front while this ran. Its toast says how it went and names the
     // repository; the rest is left alone. Reading this repository again put its branches and
     // files into the window showing the other one, and a follow-up offered here — merge or
@@ -2646,6 +2660,7 @@
    */
   async function deleteRemoteTag(name: string, remote: string) {
     const at = info?.path;
+    const visit = visitOf(at);
     if (at === undefined) return;
     // Asked first, because the menu cannot know: a tag never pushed was offered for deletion
     // from the remote, and confirming it ended in git's "remote ref does not exist".
@@ -2654,7 +2669,7 @@
     // Another repository came to the front while the remote was asked. The question would be
     // put under its name, and confirming it deleted that repository's tag of the same name
     // from its own remote.
-    if (!inFront(at)) return;
+    if (!inFront(at, visit)) return;
     if (!held) {
       toasts.push(
         'info',
@@ -2803,6 +2818,7 @@
   async function openCleanup() {
     if (!info || headName === null) return;
     const repo = info.path;
+    const visit = visitOf(repo);
     const into = headName;
     const before = openDialogs();
     let merged: string[];
@@ -2814,7 +2830,7 @@
     }
     // The sheet deletes in whatever repository is in front: opened over another tab, it listed
     // this one's branches and deleted that one's of the same names.
-    if (!inFront(repo)) return;
+    if (!inFront(repo, visit)) return;
     // A dialog that opened while the branches were read is on top, a question or the tab
     // search: opened now, the sheet sat beneath it holding its keys, and Tab and Enter reached
     // "Delete" behind it. Only one that opened since: the palette offers this over
@@ -2892,13 +2908,14 @@
   /** How the local branch and its remote differ, in the words the reset dialog needs. */
   async function deleteBranch(name: string) {
     const at = info?.path;
+    const visit = visitOf(at);
     // Coral deletes with `-D`, so git's own refusal never arrives and this question is the
     // only thing between a misclick and an orphaned commit. It said the same alarming
     // sentence either way, which is wrong twice over: a branch this one already contains
     // loses nothing at all, and a warning that always fires is one nobody reads.
     const where = await standingOf(name);
     // The question belongs to the tab it was asked about; one chosen meanwhile is not it.
-    if (!inFront(at)) return;
+    if (!inFront(at, visit)) return;
     const contained = where === 'behind' || where === 'same';
     const { choice } = await ask({
       title: `Delete ${name}?`,
@@ -2942,11 +2959,12 @@
   async function mainlineFor(oid: string, verb: string): Promise<number | null | undefined> {
     if (!info) return undefined;
     const path = info.path;
+    const visit = visitOf(path);
     const parents = await commitDetail(path, oid)
       .then((d) => d.commit.parents)
       .catch(() => []);
     // Read in another repository than the one in front now: the commit is not this one's.
-    if (!inFront(path)) return null;
+    if (!inFront(path, visit)) return null;
     if (parents.length < 2) return undefined;
 
     const { choice } = await ask({
@@ -3407,9 +3425,10 @@
   async function applyPatch() {
     if (!info) return;
     const at = info.path;
+    const visit = visitOf(at);
     const files = await pickPatchFiles('Which patch files should be applied?', at);
     // Picked for the repository the picker was opened over, not whichever is in front now.
-    if (files.length === 0 || !inFront(at)) return;
+    if (files.length === 0 || !inFront(at, visit)) return;
     const { choice } = await ask({
       title: files.length === 1 ? 'Commit the patch?' : `Commit the ${files.length} patches?`,
       detail:
@@ -3452,8 +3471,9 @@
     // commit between them, and on a repository the size of the kernel that is very nearly a
     // million and a half files written into whichever folder was clicked.
     const at = info.path;
+    const visit = visitOf(at);
     const count = await patchRangeSize(at, pair.from.oid, pair.to.oid).catch(() => -1);
-    if (!inFront(at)) return;
+    if (!inFront(at, visit)) return;
     if (count === 0) {
       toasts.push('warn', 'Nothing to write', 'There are no commits between those two.');
       return;
@@ -3476,14 +3496,15 @@
     }
 
     const where = await pickDirectory('Where should the patches be written?', at);
-    if (where === null || !inFront(at)) return;
+    if (where === null || !inFront(at, visit)) return;
     await act({ kind: 'patch', rev: pair.to.oid, from: pair.from.oid, directory: where }, at);
   }
 
   async function patchOf(oid: string) {
     const at = info?.path;
+    const visit = visitOf(at);
     const where = await pickDirectory('Where should the patch be written?', at);
-    if (where === null || at === undefined || !inFront(at)) return;
+    if (where === null || at === undefined || !inFront(at, visit)) return;
     await act({ kind: 'patch', rev: oid, from: null, directory: where }, at);
   }
 
@@ -3498,10 +3519,11 @@
   async function reword(oid: string, summary: string) {
     if (!info) return;
     const at = info.path;
+    const visit = visitOf(at);
     const whole = await commitDetail(at, oid)
       .then((d) => (d.commit.body === '' ? d.commit.summary : `${d.commit.summary}\n\n${d.commit.body}`))
       .catch(() => summary);
-    if (!inFront(at)) return;
+    if (!inFront(at, visit)) return;
     const message = await askText(
       'Edit commit message',
       'Everything above this commit is replayed, so their object ids change.',
@@ -3521,9 +3543,10 @@
     const number = Number((typed ?? '').replace(/^\D+/u, ''));
     if (!Number.isInteger(number) || number <= 0) return;
     const at = info?.path;
+    const visit = visitOf(at);
     const found = await hosting.issue(number);
     // The issue is on the host of the repository that was in front when it was asked for.
-    if (at === undefined || !inFront(at)) return;
+    if (at === undefined || !inFront(at, visit)) return;
     if (found === null) {
       toasts.push('error', `Could not read issue ${number}`, 'It may not exist, or the token cannot see it.');
       return;
@@ -3625,8 +3648,9 @@
   async function fixupInto(oid: string, summary: string) {
     if (!info) return;
     const path = info.path;
+    const visit = visitOf(path);
     await worktree.fixup(oid);
-    if (!inFront(path)) return;
+    if (!inFront(path, visit)) return;
     if (worktree.error !== null) {
       toasts.push('error', 'The fixup was not made', worktree.error);
       return;
@@ -4091,15 +4115,16 @@
    */
   async function confirmForcePush() {
     const at = info?.path;
+    const visit = visitOf(at);
     if (at === undefined) return;
     let plan: ForcePlan | null;
     try {
       plan = await forcePlan(at, null, null);
     } catch (e) {
-      if (inFront(at)) toasts.push('error', 'Could not read what a force would replace', messageOf(e), at);
+      if (inFront(at, visit)) toasts.push('error', 'Could not read what a force would replace', messageOf(e), at);
       return;
     }
-    if (!inFront(at)) return;
+    if (!inFront(at, visit)) return;
     if (plan === null) {
       toasts.push(
         'warn',
@@ -4261,8 +4286,9 @@
   async function editNote(oid: string) {
     if (!info) return;
     const path = info.path;
+    const visit = visitOf(path);
     const current = await commitNote(path, oid).catch(() => null);
-    if (!inFront(path)) return;
+    if (!inFront(path, visit)) return;
     const { choice, text } = await ask({
       title: current === null ? `Add a note to ${oid.slice(0, 8)}` : `Note on ${oid.slice(0, 8)}`,
       detail:
@@ -5782,6 +5808,16 @@
     void setZoom(views.current.zoom);
   });
 
+  // A repository no tab shows any more is put away, as one is with the window's last tab: its
+  // count moves, so a wait begun there asks nothing once it is opened again.
+  $effect(() => {
+    const now = new Set(tabs.session.tabs.map((tab) => TabsState.workingPath(tab)));
+    for (const path of shown) {
+      if (!now.has(path)) closedAway.set(path, (closedAway.get(path) ?? 0) + 1);
+    }
+    shown = now;
+  });
+
   // Switching tabs loads that repository, and closing the last one puts it away; nothing else
   // in the shell needs to know.
   let loadedPath = $state('');
@@ -7006,7 +7042,7 @@
           const branch = proposing;
           const at = info?.path;
           if (branch === null || at === undefined) return true;
-          const visit = visits;
+          const visit = visitOf(at);
           // Read again: a push URL added in a terminal since the tab opened is pushed to too,
           // and git filed the branch as pushed once it took the push the host turned away.
           await remotes.load(at);
