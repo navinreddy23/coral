@@ -3243,3 +3243,92 @@ describe('an interactive rebase whose picker is dismissed while the list runs', 
     });
   }
 });
+
+describe('a remote renamed and re-pointed, another tab chosen while the rename runs', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  for (const how of ['Ctrl+Tab to OTHER', 'REPO tab closed beside OTHER', 'control: REPO left in front'] as const) {
+    it(`${how}: the URL change goes only to REPO`, async () => {
+      let release: (v: unknown) => void = () => undefined;
+      const edits: string[] = [];
+      const lists: Record<string, Array<{ name: string; fetchUrl: string; pushUrls: string[]; pushesWhereItFetches: boolean }>> = {
+        [REPO]: [{ name: 'github', fetchUrl: '/srv/github.git', pushUrls: ['/srv/github.git'], pushesWhereItFetches: true }],
+        [OTHER]: [{ name: 'origin', fetchUrl: '/srv/other.git', pushUrls: ['/srv/other.git'], pushesWhereItFetches: true }],
+      };
+      const { container } = twoTabs({
+        remote_list: (a: { path: string }) => lists[a.path] ?? [],
+        repo_refs: (a: { path: string }) =>
+          a.path === REPO
+            ? [bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0, 'github/master'), bref('refs/remotes/github/master', 'github/master', { kind: 'remote_branch', remote: 'github' }, 1)]
+            : [bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0, 'origin/master'), bref('refs/remotes/origin/master', 'origin/master', { kind: 'remote_branch', remote: 'origin' }, 1)],
+        remote_edit: (a: { path: string; edit: { kind: string; name: string; to?: string; url?: string } }) => {
+          edits.push(`${a.edit.kind} ${a.edit.name}${a.edit.to ? `->${a.edit.to}` : ''}${a.edit.url ? ` url=${a.edit.url}` : ''} @${a.path}`);
+          if (a.edit.kind === 'rename') {
+            return new Promise((r) => { release = r; }).then(() => {
+              lists[REPO] = [{ name: 'origin', fetchUrl: '/srv/github.git', pushUrls: ['/srv/github.git'], pushesWhereItFetches: true }];
+              return lists[REPO];
+            });
+          }
+          if (a.edit.kind === 'setUrl') {
+            const list = lists[a.path] ?? [];
+            lists[a.path] = list.map((r) => (r.name === a.edit.name ? { ...r, fetchUrl: a.edit.url ?? '', pushUrls: [a.edit.url ?? ''] } : r));
+            return lists[a.path];
+          }
+          return lists[a.path] ?? [];
+        },
+      });
+      await rowsUp(container);
+      const head = container.querySelector<HTMLElement>('[data-section="remote"] button.head[title="Remotes"]') as HTMLElement;
+      if (head.getAttribute('aria-expanded') === 'false') await fireEvent.click(head);
+      const dots = await waitFor(() => {
+        const found = container.querySelector<HTMLElement>('[title="What can be done with github"]');
+        if (!found) throw new Error('no github row: ' + (container.querySelector('[data-section="remote"]')?.textContent ?? 'no section'));
+        return found;
+      });
+      await fireEvent.click(dots);
+      await fireEvent.click(await waitFor(() => {
+        const found = [...document.querySelectorAll('.menu button')].find((e) => /Edit URL or rename/u.test(e.textContent ?? ''));
+        if (!found) throw new Error('no edit item');
+        return found as HTMLElement;
+      }));
+      const sheet = await waitFor(() => {
+        const s = document.querySelector<HTMLElement>('[aria-label="Remotes"]');
+        const inputs = s?.querySelectorAll<HTMLInputElement>('.form input') ?? [];
+        if (!s || inputs.length < 2 || (inputs[0] as HTMLInputElement).value !== 'github') throw new Error('no edit form');
+        return s;
+      });
+      const [nameField, urlField] = [...sheet.querySelectorAll<HTMLInputElement>('.form input')];
+      await fireEvent.input(nameField as HTMLInputElement, { target: { value: 'origin' } });
+      await fireEvent.input(urlField as HTMLInputElement, { target: { value: 'git@new-home.example.invalid:me/repo.git' } });
+      const save = [...sheet.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Save changes') as HTMLButtonElement;
+      await fireEvent.click(save);
+      await waitFor(() => expect(edits.length).toBe(1));
+      if (how === 'Ctrl+Tab to OTHER') {
+        await fireEvent.keyDown(window, { key: 'Tab', ctrlKey: true });
+        await waitFor(() => {
+          if (opensOf(OTHER) < 1) throw new Error('other not open');
+        });
+        await rowsUp(container);
+        await waitFor(() => expect(invoke.mock.calls.some(([c, a]) => c === 'remote_list' && (a as { path: string }).path === OTHER)).toBe(true));
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      if (how === 'REPO tab closed beside OTHER') {
+        const close = [...document.querySelectorAll<HTMLElement>('button')].find((b) => b.getAttribute('aria-label') === 'Close repo (Ctrl W)');
+        await fireEvent.click(close as HTMLElement);
+        await waitFor(() => {
+          if (opensOf(OTHER) < 1) throw new Error('other not open');
+        });
+        await rowsUp(container);
+        await waitFor(() => expect(invoke.mock.calls.some(([c, a]) => c === 'remote_list' && (a as { path: string }).path === OTHER)).toBe(true));
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      release(null);
+      await new Promise((r) => setTimeout(r, 200));
+      expect(edits.filter((e) => e.endsWith(`@${OTHER}`))).toEqual([]);
+      expect(edits).toContain(`setUrl origin url=git@new-home.example.invalid:me/repo.git @${REPO}`);
+    });
+  }
+});

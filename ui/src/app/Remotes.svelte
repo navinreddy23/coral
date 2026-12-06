@@ -89,14 +89,15 @@
     }
     if (!chosen) return;
 
+    const at = remotes.path;
     let current = chosen.name;
     if (name.trim() !== '' && name.trim() !== current) {
-      if (!(await remotes.edit({ kind: 'rename', name: current, to: name.trim() }))) return;
+      if (!(await remotes.edit({ kind: 'rename', name: current, to: name.trim() }, at))) return;
       current = name.trim();
       editing = current;
     }
     if (url.trim() !== '' && url.trim() !== chosen.fetchUrl) {
-      if (!(await remotes.edit({ kind: 'setUrl', name: current, url: url.trim() }))) return;
+      if (!(await remotes.edit({ kind: 'setUrl', name: current, url: url.trim() }, at))) return;
     }
     onChanged();
   }
