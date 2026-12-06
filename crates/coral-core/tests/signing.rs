@@ -492,6 +492,43 @@ fn the_program_is_stored_per_format() {
     });
 }
 
+/// Each format's program at both levels, for a form switched to another format: it showed the
+/// old format's, listed its keys with it, and left it to the old format on Save.
+#[test]
+fn every_format_s_program_is_read_at_both_levels() {
+    let (repo, home) = hermetic();
+    let app_path = home.path().join("gitconfig");
+    std::fs::write(
+        &app_path,
+        "[gpg]\n\tprogram = /opt/gpg\n[gpg \"ssh\"]\n\tprogram = /opt/op-ssh-sign\n",
+    )
+    .unwrap();
+    repo.git(["config", "gpg.x509.program", "/opt/gpgsm"]);
+    repo.git(["config", "gpg.ssh.program", "/opt/ssh-sign"]);
+    let app = AppConfig(Some(&app_path));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let runner = GitRunner::discover().await.unwrap();
+        let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+        let scopes = loc.signing_scopes(&runner, app).await.unwrap();
+
+        let global = &scopes.global_programs;
+        assert_eq!(
+            (
+                global.openpgp.as_str(),
+                global.x509.as_str(),
+                global.ssh.as_str()
+            ),
+            ("/opt/gpg", "", "/opt/op-ssh-sign")
+        );
+        let here = &scopes.effective_programs;
+        assert_eq!(
+            (here.openpgp.as_str(), here.x509.as_str(), here.ssh.as_str()),
+            ("/opt/gpg", "/opt/gpgsm", "/opt/ssh-sign")
+        );
+    });
+}
+
 /// A gpg that uses a keyring of its own, as a wrapper script.
 ///
 /// gpg is told which keyring to use through the environment, and the engine deliberately does

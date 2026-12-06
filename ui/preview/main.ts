@@ -353,6 +353,8 @@ signing.scopes = {
     signCommits: true,
     signTags: null,
   },
+  effectivePrograms: { openpgp: "gpg", x509: "", ssh: "" },
+  globalPrograms: { openpgp: "", x509: "", ssh: "" },
 };
 signing.keys = [
   {

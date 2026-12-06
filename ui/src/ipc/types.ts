@@ -730,6 +730,11 @@ expired: boolean, };
 export type SigningOverrides = { format: SigningFormat | null, program: string | null, key: string | null, signCommits: boolean | null, signTags: boolean | null, };
 
 /**
+ * The program each format signs with at one level, empty for git's default.
+ */
+export type SigningPrograms = { openpgp: string, x509: string, ssh: string, };
+
+/**
  * Signing as it stands for one repository: what will happen, what it inherits, what it sets.
  */
 export type SigningScopes = { 
@@ -744,7 +749,16 @@ global: SigningConfig,
 /**
  * What this repository sets for itself.
  */
-local: SigningOverrides, };
+local: SigningOverrides, 
+/**
+ * Each format's program as git runs it here: git keeps one per format, and a form switched
+ * to another shows that format's own.
+ */
+effectivePrograms: SigningPrograms, 
+/**
+ * Each format's program at the app level.
+ */
+globalPrograms: SigningPrograms, };
 
 /**
  * What a repository's own `core.sshCommand` says.

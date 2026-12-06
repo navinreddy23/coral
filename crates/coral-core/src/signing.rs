@@ -114,6 +114,15 @@ impl SigningOverrides {
     }
 }
 
+/// The program each format signs with at one level, empty for git's default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct SigningPrograms {
+    pub openpgp: String,
+    pub x509: String,
+    pub ssh: String,
+}
+
 /// Signing as it stands for one repository: what will happen, what it inherits, what it sets.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
@@ -125,6 +134,11 @@ pub struct SigningScopes {
     pub global: SigningConfig,
     /// What this repository sets for itself.
     pub local: SigningOverrides,
+    /// Each format's program as git runs it here: git keeps one per format, and a form switched
+    /// to another shows that format's own.
+    pub effective_programs: SigningPrograms,
+    /// Each format's program at the app level.
+    pub global_programs: SigningPrograms,
 }
 
 impl RepoLocation {
@@ -170,6 +184,8 @@ impl RepoLocation {
             effective,
             global,
             local,
+            effective_programs: self.programs_in(runner, Scope::Effective(app)).await?,
+            global_programs: self.programs_in(runner, Scope::App(app)).await?,
         })
     }
 
@@ -415,6 +431,23 @@ impl RepoLocation {
             .config_last(runner, scope, OPENPGP_PROGRAM)
             .await?
             .map(|(_, program)| program))
+    }
+
+    async fn programs_in(
+        &self,
+        runner: &GitRunner,
+        scope: Scope<'_>,
+    ) -> Result<SigningPrograms, CoralError> {
+        let of = async |format| {
+            self.program_in(runner, scope, format)
+                .await
+                .map(Option::unwrap_or_default)
+        };
+        Ok(SigningPrograms {
+            openpgp: of(SigningFormat::OpenPgp).await?,
+            x509: of(SigningFormat::X509).await?,
+            ssh: of(SigningFormat::Ssh).await?,
+        })
     }
 
     // The name a level's program is written under: for openpgp, the one of its two git reads

@@ -20,6 +20,11 @@ import { open } from '@tauri-apps/plugin-dialog';
 const WORK = '0633C12121B1A10FADE103E39E9BC1B3B7C4AA29';
 const PERSONAL = 'AAAA111122223333444455556666777788889999';
 const OLD = 'BBBB111122223333444455556666777788889999';
+/** Every format on git's default program, at both levels. */
+const DEFAULTS = {
+  effectivePrograms: { openpgp: '', x509: '', ssh: '' },
+  globalPrograms: { openpgp: '', x509: '', ssh: '' },
+};
 
 const KEYS: SigningKey[] = [
   { id: WORK, label: 'Ada Lovelace <ada@work.example>', expires: 4_000_000_000n, expired: false },
@@ -45,6 +50,7 @@ function scopes(over: Partial<SigningScopes> = {}): SigningScopes {
       signTags: false,
     },
     local: { format: null, program: null, key: null, signCommits: null, signTags: null },
+    ...DEFAULTS,
     ...over,
   };
 }
@@ -560,6 +566,7 @@ describe('keys listed for a repository left meanwhile', () => {
       effective: config,
       global: config,
       local: { format: null, program: null, key: null, signCommits: null, signTags: null },
+      ...DEFAULTS,
     };
   };
 
@@ -638,6 +645,7 @@ const SSH_HERE: SigningScopes = {
   effective: { format: 'ssh', program: '', key: '/home/ada/.ssh/id_ed25519.pub', signCommits: true, signTags: false },
   global: { format: 'openpgp', program: '', key: 'AAAA111122223333444455556666777788889999', signCommits: true, signTags: false },
   local: { format: 'ssh', program: null, key: '/home/ada/.ssh/id_ed25519.pub', signCommits: null, signTags: null },
+  ...DEFAULTS,
 };
 
 describe('keys listed for the format the form shows', () => {
@@ -728,6 +736,7 @@ describe('keys listed for the form shown, whatever answers late', () => {
       effective: PGP,
       global: APP_SSH,
       local: { ...NONE, format: 'openpgp', key: PGP.key },
+      ...DEFAULTS,
     };
     let made: (key: SigningKey) => void = () => undefined;
     invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
@@ -754,7 +763,7 @@ describe('keys listed for the form shown, whatever answers late', () => {
   });
 
   it('lists the inherited format’s keys once the repository inherits', async () => {
-    const inherited: SigningScopes = { effective: PGP, global: PGP, local: NONE };
+    const inherited: SigningScopes = { effective: PGP, global: PGP, local: NONE, ...DEFAULTS };
     invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
       if (cmd === 'signing_read') return SSH_HERE;
       if (cmd === 'signing_set_repo') return inherited;
@@ -807,6 +816,7 @@ describe('keys listed for the form shown, whatever answers late', () => {
       effective: PGP,
       global: APP_SSH,
       local: { ...NONE, format: 'openpgp', key: PGP.key },
+      ...DEFAULTS,
     };
     invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
       if (cmd === 'signing_read') return scopes;
@@ -826,8 +836,8 @@ describe('keys listed for the form shown, whatever answers late', () => {
   });
 
   it('offers none of the last repository’s keys while the next one’s are being listed', async () => {
-    const here: SigningScopes = { effective: APP_SSH, global: APP_SSH, local: NONE };
-    const there: SigningScopes = { effective: PGP, global: APP_SSH, local: { ...NONE, format: 'openpgp' } };
+    const here: SigningScopes = { effective: APP_SSH, global: APP_SSH, local: NONE, ...DEFAULTS };
+    const there: SigningScopes = { effective: PGP, global: APP_SSH, local: { ...NONE, format: 'openpgp' }, ...DEFAULTS };
     invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
       if (cmd === 'signing_read') return args['path'] === '/here' ? here : there;
       if (cmd === 'signing_keys') {
@@ -847,7 +857,7 @@ describe('keys listed for the form shown, whatever answers late', () => {
   });
 
   it('puts a program picked for one level into neither once the other level is shown', async () => {
-    const scopes: SigningScopes = { effective: PGP, global: PGP, local: NONE };
+    const scopes: SigningScopes = { effective: PGP, global: PGP, local: NONE, ...DEFAULTS };
     let picked: (path: string) => void = () => undefined;
     vi.mocked(open).mockImplementation(() => new Promise((r) => (picked = r)));
     invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
