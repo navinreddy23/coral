@@ -148,13 +148,13 @@ describe('pullAnswering', () => {
     // A bare pull reads the upstream as it is when the pull runs: one set in the terminal since
     // the window read it, `git branch -u upstream/feature`, rebased onto that and took the
     // refusal down while the push was still turned away.
-    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, 'feature', SAME)).toEqual({ remote: 'origin' });
+    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, 'feature', SAME)).toEqual({ remote: 'origin', into: 'feature' });
   });
 
   it('names the remote when the branch follows another name than the one it was pushed to', () => {
     // feature follows origin/main and goes to origin/feature: a bare pull rebased it onto main.
     const main = { remote: 'origin', branch: 'main' };
-    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, 'feature', SAME)).toEqual({ remote: 'origin' });
+    expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, 'feature', SAME)).toEqual({ remote: 'origin', into: 'feature' });
   });
 
   it('offers none when another branch the push sent was turned away', () => {
@@ -177,6 +177,7 @@ describe('pullAnswering', () => {
     expect(pullAnswering(BEHIND, OWN, TOOLBAR, null, 'feature', split)).toBeNull();
     expect(pullAnswering(BEHIND, null, CHECKED_OUT, 'mine', 'feature', split)).toEqual({
       remote: 'mine',
+      into: 'feature',
     });
   });
 
@@ -186,7 +187,7 @@ describe('pullAnswering', () => {
   });
 
   it('pulls from the remote named for the branch checked out', () => {
-    expect(pullAnswering(BEHIND, OWN, CHECKED_OUT, 'origin', 'feature', SAME)).toEqual({ remote: 'origin' });
+    expect(pullAnswering(BEHIND, OWN, CHECKED_OUT, 'origin', 'feature', SAME)).toEqual({ remote: 'origin', into: 'feature' });
   });
 
   it('offers none for a branch that is not checked out, or with none checked out', () => {

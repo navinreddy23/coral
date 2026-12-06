@@ -2,7 +2,7 @@ use coral_core::ops::MergeMode;
 use coral_core::process::GitRunner;
 use coral_core::proposal::CheckedOut;
 use coral_core::remote::{PullMode, PushOpts};
-use coral_core::repo::RepoLocation;
+use coral_core::repo::{Head, RepoLocation};
 
 use crate::commands::IpcError;
 
@@ -39,6 +39,9 @@ pub enum Action {
         /// Stash uncommitted work around the pull and put it back after.
         #[serde(default)]
         autostash: bool,
+        /// The branch the pull is for, refused with another checked out when it runs.
+        #[serde(default)]
+        into: Option<String>,
     },
     Push {
         remote: Option<String>,
@@ -874,6 +877,27 @@ async fn run(
     }
 }
 
+// A pull goes into whatever is checked out when it runs, read from git then: the window's own
+// reading follows a checkout in the terminal only once a status has been read, a second or
+// more on a large tree, and a pull answering a refused push of one branch rebased another.
+async fn checked_out(
+    loc: &RepoLocation,
+    runner: &GitRunner,
+    branch: &str,
+) -> Result<(), coral_core::CoralError> {
+    let now = match loc.head(runner).await? {
+        Head::Branch { name } if name == branch => return Ok(()),
+        Head::Branch { name } | Head::Unborn { name } => name,
+        Head::Detached { .. } => "a detached HEAD".to_owned(),
+    };
+    Err(coral_core::CoralError::Refused {
+        label: "pull",
+        detail: format!(
+            "{now} is checked out now, not {branch}; check {branch} out to pull into it"
+        ),
+    })
+}
+
 /// The actions that reach the network.
 async fn run_remote(
     loc: &RepoLocation,
@@ -898,7 +922,11 @@ async fn run_remote(
             remote,
             mode,
             autostash,
+            into,
         } => {
+            if let Some(branch) = into {
+                checked_out(loc, runner, &branch).await?;
+            }
             let out = loc
                 .pull(runner, remote.as_deref(), mode.into(), autostash, |p| {
                     report(p);

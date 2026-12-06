@@ -409,6 +409,8 @@ export type Action =
       mode: 'ffOnly' | 'merge' | 'rebase';
       /** Stash uncommitted work around the pull and put it back after. */
       autostash?: boolean;
+      /** The branch the pull is for: refused with another checked out when it runs. */
+      into?: string;
     }
   | {
       kind: 'push';

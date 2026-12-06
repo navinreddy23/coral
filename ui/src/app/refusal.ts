@@ -76,7 +76,8 @@ export interface RemoteBranch {
  * and the refusal called settled. The remote is named even when the branch follows that very
  * branch: a bare pull reads the upstream when it runs, and one set in a terminal since the
  * window read it was pulled instead. Nor does a pull answer a remote that pushes to a URL of
- * its own: it reads the other one.
+ * its own: it reads the other one. The branch is named too, so the pull is refused where
+ * another is checked out by the time it runs.
  */
 export function pullAnswering(
   message: string,
@@ -85,17 +86,17 @@ export function pullAnswering(
   pushedTo: string | null,
   head: string | null,
   pullsWherePushed: (remote: string) => boolean,
-): { remote: string } | null {
+): { remote: string; into: string } | null {
   if (from.kind === 'elsewhere' || head === null) return null;
   const behind = behindRefs(message);
   const turnedAway = (branch: string) => behind.includes(`refs/heads/${branch}`);
   if (from.kind === 'checkedOut' && pushedTo !== null) {
-    return turnedAway(head) && pullsWherePushed(pushedTo) ? { remote: pushedTo } : null;
+    return turnedAway(head) && pullsWherePushed(pushedTo) ? { remote: pushedTo, into: head } : null;
   }
   if (plan !== null) {
     const { remote, branch } = plan.lease;
     if (branch !== head || !turnedAway(branch) || !pullsWherePushed(remote)) return null;
-    return { remote };
+    return { remote, into: branch };
   }
   return null;
 }

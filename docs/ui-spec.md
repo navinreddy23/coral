@@ -193,28 +193,28 @@ branch git's push sent and had turned away, or one a hook declined. A pull answe
 branch it brings in: one following another name than it was pushed to pulls from where it was
 pushed, and none is offered where the window cannot tell where the push went, or from a remote
 that pushes to any URL it does not pull from, as read when the push is refused. A pull chosen
-after another branch was checked out pulls nothing. The rejection stays up until what it names
-has landed, through a pull that stops on conflicts and a force or a tag's Replace git turns
-away, with this tab in front or another, and a burst of later toasts drops those that go by
-themselves first, the newest included. Past five that wait to be dismissed, the oldest of them
-goes; the stack is a corner of the window, not a log. A question asked while a menu or
-another question is up closes every menu open, the tab bar's and a diff's too, and the tab
-search and icon picker, and starts with a dialog of its own, drawn above any sheet that was
-open when it came. A key a
-menu still open over it takes, Escape or Enter on its row, is the menu's, as is the Enter of
-the palette that ran the command asking it, and while a dialog stands over the question its
-keys are that dialog's. A question that comes when an operation ends starts on none of its
-buttons and takes no Enter or Space until it has been up for half a second with no key pressed,
-a Tab that moves the focus inside it counted too; asking for text, it starts on itself, not in its field, and keeps a space or a newline typed
-there. Escape puts it away at once, and Shift+Tab goes round inside it. A sheet whose contents
-are read first, Clean up branches or the host account after its server is placed, does not
-open under a question or another dialog that came meanwhile; it is opened again from where it
-was. A request opened from a branch the remote
-does not hold as it is here pushes it first, and opens once that push lands, whether or not
-the clone files a remote branch for it; a push turned away and answered opens it only once
-the remote holds the branch as it is here. A remote that pushes anywhere but where it fetches
-is taken to hold nothing: git files the branch as pushed once any push URL takes it, and the
-request opened from the host's own branch, which had turned it away.
+after another branch was checked out pulls nothing, even one the window has yet to see: the pull
+names its branch, and is refused with another checked out when it runs. The rejection stays up
+until what it names has landed, through a pull that stops on conflicts and a force or a tag's
+Replace git turns away, with this tab in front or another, and a burst of later toasts drops
+those that go by themselves first, the newest included. Past five that wait to be dismissed, the
+oldest of them goes; the stack is a corner of the window, not a log. A question asked while a
+menu or another question is up closes every menu open, the tab bar's and a diff's too, and the
+tab search and icon picker, and starts with a dialog of its own, drawn above any sheet that was
+open when it came. A key a menu still open over it takes, Escape or Enter on its row, is the
+menu's, as is the Enter of the palette that ran the command asking it, and while a dialog stands
+over the question its keys are that dialog's. A question that comes when an operation ends
+starts on none of its buttons and takes no Enter or Space until it has been up for half a second
+with no key pressed, a Tab that moves the focus inside it counted too; asking for text, it
+starts on itself, not in its field, and keeps a space or a newline typed there. Escape puts it
+away at once, and Shift+Tab goes round inside it. A sheet whose contents are read first, Clean
+up branches or the host account after its server is placed, does not open under a question or
+another dialog that came meanwhile; it is opened again from where it was. A request opened from
+a branch the remote does not hold as it is here pushes it first, and opens once that push lands,
+whether or not the clone files a remote branch for it; a push turned away and answered opens it
+only once the remote holds the branch as it is here. A remote that pushes anywhere but where it
+fetches is taken to hold nothing: git files the branch as pushed once any push URL takes it, and
+the request opened from the host's own branch, which had turned it away.
 
 Context menus — local branch: checkout, rename, delete, push, pull, set upstream, stop tracking
 it, merge into current, rebase current onto, compare with another ref, create PR/MR, hide, solo,

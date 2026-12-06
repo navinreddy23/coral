@@ -2126,14 +2126,15 @@
     const settled = refused.length === 1;
     if ((choice === 'rebase' || choice === 'merge') && pull !== null) {
       // A pull goes into whatever is checked out when it runs, and a checkout in the terminal
-      // while the question was open rebased that branch instead.
+      // while the question was open rebased that branch instead. Named, it is refused where
+      // the window has yet to see such a checkout, which waits on a status of the whole tree.
       if (!inFront(at)) return;
       if (headName !== head) {
         const now = headName ?? 'a detached HEAD';
         toasts.push('info', 'Nothing pulled', `${now} is checked out now, not ${head}. Check ${head} out to pull into it.`, at);
         return;
       }
-      const pulled = await act({ kind: 'pull', remote: pull.remote, mode: choice }, at);
+      const pulled = await act({ kind: 'pull', remote: pull.remote, mode: choice, into: pull.into }, at);
       // A pull that stopped on conflicts has not settled anything yet, and the notice is the
       // record of what still did not land.
       if (pulled && settled && inFront(at) && !merge.inProgress) toasts.dismiss(notice);

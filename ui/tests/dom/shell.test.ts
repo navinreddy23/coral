@@ -2284,13 +2284,16 @@ describe('the shell', () => {
       await fireEvent.click(button as HTMLButtonElement);
     };
 
-    it('pulls the branch it was pushed to, not the one it follows', async () => {
+    it('pulls the branch it was pushed to, not the one it follows, and only into it', async () => {
       // feature follows origin/main and was pushed to origin/feature: the pull rebased it
-      // onto main, and its success took the notice down.
+      // onto main, and its success took the notice down. Named, the pull is refused where
+      // a checkout the window has not seen yet put another branch under it.
       const { container } = await shell({ ...refusedThenForced({ kind: 'unproven' }), ...onFeature('origin/main') });
       await choose(await refusal(container), 'Pull and rebase');
 
-      await waitFor(() => expect(sent().at(-1)).toEqual({ kind: 'pull', remote: 'origin', mode: 'rebase' }));
+      await waitFor(() =>
+        expect(sent().at(-1)).toEqual({ kind: 'pull', remote: 'origin', mode: 'rebase', into: 'feature' }),
+      );
     });
 
     it('asks nothing when the branch turned away is not the one checked out', async () => {
