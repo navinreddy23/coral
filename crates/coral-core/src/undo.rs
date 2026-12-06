@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::error::CoralError;
@@ -1855,7 +1855,8 @@ impl RepoLocation {
     // name of a file it puts or takes away: `read-tree` takes the entry for up to date and
     // drops it, or swaps it for the step's, without a word, as `git checkout` does, and its
     // only copies go with it. One at the step's own path is `read-tree`'s to refuse, or to keep
-    // where the two agree. What the step leaves as it was, `read-tree` leaves too.
+    // where the two agree. What the step leaves as it was, `read-tree` leaves too, and one the
+    // step puts as it stands is kept: counted, the step's own file turned it away.
     async fn staged_in_the_way(
         &self,
         runner: &GitRunner,
@@ -1865,23 +1866,16 @@ impl RepoLocation {
         let Some(to) = to else {
             return Ok(false);
         };
-        let staged = runner
-            .output(GitCommand::read("diff-index", self.display_path()).args([
-                "diff-index",
-                "--cached",
-                "--no-renames",
-                "--diff-filter=A",
-                "--name-only",
-                "-z",
-                from,
-                "--",
-            ]))
-            .await?;
-        let staged: Vec<&[u8]> = staged
-            .stdout
-            .split(|b| *b == 0)
-            .filter(|p| !p.is_empty())
+        let added = self.staged_against(runner, from, "--diff-filter=A").await?;
+        if added.is_empty() {
+            return Ok(false);
+        }
+        let unlike: HashSet<Vec<u8>> = self
+            .staged_against(runner, to, "--diff-filter=AMT")
+            .await?
+            .into_iter()
             .collect();
+        let staged: Vec<Vec<u8>> = added.into_iter().filter(|p| unlike.contains(p)).collect();
         if staged.is_empty() {
             return Ok(false);
         }
@@ -1903,6 +1897,33 @@ impl RepoLocation {
                 .iter()
                 .any(|s| inside(put, s, fold_case) || inside(s, put, fold_case))
         }))
+    }
+
+    // The staged paths that differ from `tree` in the ways `filter` names.
+    async fn staged_against(
+        &self,
+        runner: &GitRunner,
+        tree: &str,
+        filter: &str,
+    ) -> Result<Vec<Vec<u8>>, CoralError> {
+        let out = runner
+            .output(GitCommand::read("diff-index", self.display_path()).args([
+                "diff-index",
+                "--cached",
+                "--no-renames",
+                filter,
+                "--name-only",
+                "-z",
+                tree,
+                "--",
+            ]))
+            .await?;
+        Ok(out
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect())
     }
 
     // `status` lists nothing git ignores, and `reset --hard` writes over an ignored file as

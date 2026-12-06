@@ -4414,6 +4414,36 @@ async fn undoing_a_reset_keeps_a_staged_file_where_it_puts_a_folder_or_a_file() 
     }
 }
 
+/// The commit a soft reset took away turned the file `d` into the folder `d`, so `d/x` stays
+/// staged and in no commit; undoing the reset puts back that very file, which `read-tree`
+/// keeps as it is. Refused as a staged file in the way, with an edit elsewhere to carry.
+#[tokio::test]
+async fn undoing_a_soft_reset_carries_a_staged_file_the_step_puts_back_as_it_is() {
+    let repo = TestRepo::new()
+        .write("a", "a\n")
+        .write("d", "file\n")
+        .commit("c0");
+    repo.git(["rm", "-q", "d"]);
+    let repo = repo.write("d/x", "x\n").commit("c1");
+    let c1 = repo.git(["rev-parse", "HEAD"]);
+    let (runner, loc) = open(&repo).await;
+    step(
+        &repo,
+        &loc,
+        &runner,
+        "reset",
+        &["reset", "-q", "--soft", "HEAD~1"],
+    )
+    .await;
+    std::fs::write(repo.path().join("a"), "a\nedit\n").unwrap();
+
+    loc.undo_step(&runner, true).await.unwrap();
+
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), c1);
+    assert_eq!(repo.git(["show", ":d/x"]), "x");
+    assert_eq!(read(&repo, "a"), "a\nedit\n");
+}
+
 #[tokio::test]
 async fn redoing_a_commit_keeps_a_staged_file_in_a_folder_where_it_puts_a_file() {
     let repo = TestRepo::new().write("a", "a\n").commit("c0");
