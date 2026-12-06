@@ -606,6 +606,40 @@ async fn merges_cleanly_and_records_a_merge_commit() {
     assert_eq!(repo.git(["rev-list", "--count", "--merges", "HEAD"]), "1");
 }
 
+/// A merge asked for by a ref's full name is recorded as git records one typed by its short
+/// name, the shortest that still means that ref: handed on, the full name went into the message
+/// for good, `Merge branch 'refs/heads/side'`.
+#[tokio::test]
+async fn a_merge_by_full_name_is_recorded_by_the_shortest_name_that_means_it() {
+    let repo = TestRepo::new().write("shared.txt", "base\n").commit("base");
+    repo.git(["checkout", "--quiet", "-b", "side"]);
+    let repo = repo.write("side.txt", "s\n").commit("side");
+    repo.git(["checkout", "--quiet", "-b", "v1"]);
+    let repo = repo.write("v1.txt", "v\n").commit("v1 branch");
+    repo.git(["tag", "v1", "main"]);
+    repo.git(["checkout", "--quiet", "main"]);
+    let repo = repo.write("main.txt", "m\n").commit("main");
+    let (runner, loc) = open(&repo).await;
+
+    for (full, said) in [
+        ("refs/heads/side", "Merge branch 'side'"),
+        ("refs/heads/v1", "Merge branch 'heads/v1'"),
+    ] {
+        repo.git(["reset", "--quiet", "--hard", "main"]);
+        let outcome = loc
+            .merge(&runner, full, MergeMode::NoFf, None)
+            .await
+            .unwrap();
+
+        assert!(outcome.completed);
+        assert_eq!(repo.git(["log", "-1", "--format=%s"]), said);
+        assert_eq!(
+            repo.git(["rev-parse", "HEAD^2"]),
+            repo.git(["rev-parse", full])
+        );
+    }
+}
+
 /// A merge that conflicts is an outcome, not an error: git exits non-zero for both a conflict
 /// and a genuine failure, so only the repository's own state tells them apart.
 #[tokio::test]

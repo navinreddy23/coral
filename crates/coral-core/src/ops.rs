@@ -723,8 +723,37 @@ impl RepoLocation {
             cmd = cmd.args(["-m", m]);
         }
         // Without this git opens an editor for the merge message and hangs.
+        let rev = self.shortest_name(runner, rev).await?;
         cmd = cmd.args(["--no-edit", "--end-of-options"]).arg(rev);
         self.run_stoppable(runner, cmd).await
+    }
+
+    // git names what it merged in the message by the name it was given, so a full one went into
+    // history as `Merge branch 'refs/heads/x'`. The shortest name that still means the ref, as
+    // git's own `%(refname:short)` finds it, is the one a user would have typed: `heads/v1`
+    // beside a tag `v1`. Anything else, a commit id or a name not found, is handed on as given.
+    async fn shortest_name(&self, runner: &GitRunner, rev: &str) -> Result<String, CoralError> {
+        if !rev.starts_with("refs/") {
+            return Ok(rev.to_owned());
+        }
+        let out = runner
+            .output(
+                GitCommand::read("for-each-ref", self.display_path())
+                    .args([
+                        "for-each-ref",
+                        "--count=1",
+                        "--format=%(refname) %(refname:short)",
+                    ])
+                    .arg(rev),
+            )
+            .await?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let short = text
+            .trim_end_matches('\n')
+            .strip_prefix(rev)
+            .and_then(|rest| rest.strip_prefix(' '))
+            .filter(|short| !short.is_empty());
+        Ok(short.unwrap_or(rev).to_owned())
     }
 
     /// Replays the current branch onto `onto`.
