@@ -484,7 +484,9 @@ it, and nothing still being read or run there opens a sheet, asks a question or 
 over the page or over the same repository open again by then. Nor does anything begun in a
 repository whose last tab closed while others stayed open, once it is opened again; stepping
 into a submodule and back in the same tab, or removing a profile not in use, puts nothing away.
-A server's kind told to the window offers its sign-in only in its own tab. The palette
+A repository is put away when the last tab to have shown it closes, so a submodule a tab still
+open once stepped into stays, as a tab switched away from does. A server's kind told to the
+window, and a sign-in or sign-out, land only in their own tab. The palette
 offers only what acts on the window there, and Recover is not among it. That page has no
 toolbar or status bar of the closed repository, and Preferences there leaves out the panes about
 one repository. An item chosen from a menu once a dialog has come up beneath it runs nothing;

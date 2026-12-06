@@ -166,12 +166,19 @@ export class HostingState {
 
   /** Stores a token for the profile at the window. Never touches the shared one. */
   async signIn(tokenValue: string): Promise<void> {
+    const path = this.#path;
+    // Stored for this repository's server whichever tab is in front by the answer, and shown
+    // only in its own: written over another tab's view, that tab named this server, and its
+    // Sign out then dropped its own token.
+    const current = () => this.#path === path && front.admits(path);
     this.error = null;
     try {
-      this.view = await hostingLogin(this.#path, tokenValue);
+      const view = await hostingLogin(path, tokenValue);
+      if (!current()) return;
+      this.view = view;
       if (this.available) await this.refresh();
     } catch (e) {
-      this.error = messageOf(e);
+      if (current()) this.error = messageOf(e);
     }
   }
 
@@ -179,11 +186,15 @@ export class HostingState {
     // The last failure was about the token being forgotten. Left up, the panel reported a
     // rejection of a token that is no longer there.
     this.error = null;
+    const path = this.#path;
+    const current = () => this.#path === path && front.admits(path);
     try {
-      this.view = await hostingLogout(this.#path);
+      const view = await hostingLogout(path);
+      if (!current()) return;
+      this.view = view;
       this.pullRequests = [];
     } catch (e) {
-      this.error = messageOf(e);
+      if (current()) this.error = messageOf(e);
     }
   }
 }

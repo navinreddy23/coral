@@ -732,3 +732,344 @@ describe('a host-trust question for a pull, with a submodule or another tab in f
     });
   }
 });
+
+
+const BLANK_P = {
+  user: { name: null, email: null },
+  ssh: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
+  signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
+};
+const registryOf = (current: string) => ({
+  current,
+  profiles: [
+    { id: 'work', name: 'Work', colour: 'lane1', settings: BLANK_P },
+    { id: 'personal', name: 'Personal', colour: 'lane3', settings: BLANK_P },
+  ],
+});
+
+type T = { id: number; path: string; group: null; submodule: string | null };
+
+/** Two profiles, each with its own session file and its own id counter, as the app keeps them. */
+function twoProfiles(personalFirstId: number, over: Record<string, unknown> = {}) {
+  const sessions: Record<string, { tabs: T[]; active: number; next: number }> = {
+    work: { tabs: [{ id: 1, path: REPO, group: null, submodule: null }], active: 1, next: 2 },
+    personal: {
+      tabs: [{ id: personalFirstId, path: OTHER, group: null, submodule: null }],
+      active: personalFirstId,
+      next: personalFirstId + 1,
+    },
+  };
+  let profile = 'work';
+  const cur = () => sessions[profile] as { tabs: T[]; active: number; next: number };
+  const session = () => ({ tabs: cur().tabs.map((t) => ({ ...t })), active: cur().active, groups: [] });
+  const table = answers({
+    profile_list: () => registryOf(profile),
+    profile_switch: (a: { id: string }) => {
+      profile = a.id;
+      return { registry: registryOf(profile), session: session(), recents: [] };
+    },
+    start_page: { recent: [], cloneDefault: '/home/me' },
+    recent_repos: [{ path: REPO, name: 'repo', opened: 1_756_000_000, missing: false }],
+    ssh_keys: [],
+    session_get: () => session(),
+    tab_activate: (a: { id: number }) => {
+      cur().active = Number(a.id);
+      return session();
+    },
+    tab_close: (a: { id: number }) => {
+      cur().tabs = cur().tabs.filter((t) => t.id !== Number(a.id));
+      cur().active = cur().tabs[0]?.id ?? 0;
+      return session();
+    },
+    tab_open: (a: { path: string }) => {
+      const c = cur();
+      const there = c.tabs.find((t) => t.path === a.path);
+      if (there) {
+        there.submodule = null;
+        c.active = there.id;
+      } else {
+        c.tabs = [...c.tabs, { id: c.next, path: a.path, group: null, submodule: null }];
+        c.active = c.next;
+        c.next += 1;
+      }
+      return session();
+    },
+    open_repo: (a: { path: string }) => ({ path: a.path, gitDir: `${a.path}/.git`, gitVersion: '2.43.0', head: { kind: 'branch', name: 'master' }, state: 'clean', commitGraph: true }),
+    repo_refs: (a: { path: string }) =>
+      a.path === REPO
+        ? [bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0, 'origin/master'), bref('refs/remotes/origin/master', 'origin/master', { kind: 'remote_branch', remote: 'origin' }, 1)]
+        : [],
+    force_plan: { lease: { remote: 'origin', branch: 'master', expect: 'a'.repeat(40), tip: 'b'.repeat(40), urls: ['/srv/origin.git'] }, replaces: { kind: 'unproven' } },
+    unpushed_merges: false,
+    ...over,
+  });
+  invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+    if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+    const answer = table[cmd];
+    if (answer instanceof Error) throw answer;
+    return typeof answer === 'function' ? (answer as (x: unknown) => unknown)(args) : answer;
+  });
+  return { view: render(App), tabIds: () => cur().tabs.map((t) => `${t.id}:${t.path}`) };
+}
+
+async function reopenFromRecent(container: HTMLElement, path: string, before: number) {
+  await fireEvent.keyDown(window, { key: 't', ctrlKey: true });
+  const line = await waitFor(() => {
+    const found = [...container.querySelectorAll<HTMLButtonElement>('.start button.repo')].find((b) => b.title === path);
+    if (!found) throw new Error('no recent entry');
+    return found;
+  });
+  await fireEvent.click(line);
+  await waitFor(() => {
+    if (opensOf(path) <= before) throw new Error('not reopened');
+  });
+  await rowsUp(container);
+}
+
+async function closeActive(name: string) {
+  const close = [...document.querySelectorAll<HTMLElement>('button')].find((b) => b.getAttribute('aria-label') === `Close ${name} (Ctrl W)`);
+  if (!close) throw new Error(`no close for ${name}`);
+  await fireEvent.click(close);
+}
+
+describe('a tab id the other profile used too', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  for (const firstId of [1, 50]) {
+    // Each profile keeps its own session, and each numbers its tabs from 1: the new profile's
+    // tab 1 inherited what the old one's had shown, and closing REPO's tab put nothing away.
+    it(`asks nothing once REPO's only tab closed and it was reopened, the other profile's first tab id ${firstId}`, async () => {
+      const push = heldPush();
+      const { view, tabIds } = twoProfiles(firstId, { repo_action: push.repo_action });
+      const { container } = view;
+      await rowsUp(container);
+      // Work -> Personal from the chip.
+      await waitFor(() => {
+        if (!container.querySelector('.strip .chip')?.textContent?.includes('Work')) throw new Error('chip not Work');
+      });
+      await fireEvent.click(container.querySelector('.strip .chip') as HTMLElement);
+      const personal = [...container.querySelectorAll('.menu button')].find((b) => b.textContent?.includes('Personal'));
+      await fireEvent.click(personal as HTMLElement);
+      await waitFor(() => {
+        if (!container.querySelector('.strip .chip')?.textContent?.includes('Personal')) throw new Error('still work');
+      });
+      await waitFor(() => {
+        if (opensOf(OTHER) < 1) throw new Error('other not open');
+      });
+      await rowsUp(container);
+      // In Personal, REPO opened in a tab of its own, pushed from, and that tab closed.
+      await reopenFromRecent(container, REPO, opensOf(REPO));
+      await pushFromToolbar(container);
+      await closeActive('repo');
+      await waitFor(() => {
+        if (opensOf(OTHER) < 2) throw new Error('other not in front again');
+      });
+      await rowsUp(container);
+      await new Promise((r) => setTimeout(r, 50));
+      await reopenFromRecent(container, REPO, opensOf(REPO));
+      await new Promise((r) => setTimeout(r, 50));
+      push.release();
+      await new Promise((r) => setTimeout(r, 300));
+      const asked = refusalQuestion(container);
+      let forced = 0;
+      if (asked === 'asked') {
+        const force = [...container.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => /force/iu.test(b.textContent ?? ''));
+        if (force) {
+          await fireEvent.click(force);
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        forced = sentActions().filter((a) => a.kind === 'forcePush').length;
+      }
+      expect({ asked, forced, tabs: tabIds().length }).toEqual({ asked: 'not asked', forced: 0, tabs: 2 });
+    });
+  }
+});
+
+describe('a submodule once stepped into by another tab', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  const LIB = `${REPO}/lib`;
+  const LIBREFS = [bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0, 'origin/master'), bref('refs/remotes/origin/master', 'origin/master', { kind: 'remote_branch', remote: 'origin' }, 1)];
+
+  for (const stepped of [false, true]) {
+    // Put away when the last tab to have shown it closes: a tab that stepped into it can step in
+    // again, as a tab switched away from can be switched back to.
+    it(`${stepped ? 'still asks' : 'asks nothing'} once lib's own tab closed, ${stepped ? 'with' : 'without'} tab 1 having stepped into lib`, async () => {
+      const push = heldPush();
+      const { container } = twoTabs({
+        repo_action: push.repo_action,
+        recent_repos: [
+          { path: REPO, name: 'repo', opened: 1_756_000_000, missing: false },
+          { path: LIB, name: 'lib', opened: 1_756_000_000, missing: false },
+        ],
+        repo_refs: (a: { path: string }) => (a.path === OTHER ? [] : LIBREFS),
+      });
+      await rowsUp(container);
+      if (stepped) {
+        const row = await waitFor(() => {
+          const found = [...container.querySelectorAll('[data-section="submodules"] li .row')];
+          if (found.length === 0) throw new Error('no submodules listed');
+          return found[0] as HTMLElement;
+        });
+        await fireEvent.click(row.querySelector('.dots') as HTMLElement);
+        await fireEvent.click(await waitFor(() => {
+          const found = [...document.querySelectorAll('.menu .label')].find((e) => e.textContent?.trim() === 'Open this submodule');
+          if (!found) throw new Error('no open item');
+          return found as HTMLElement;
+        }));
+        await waitFor(() => {
+          if (opensOf(LIB) < 1) throw new Error('submodule not open');
+        });
+        await rowsUp(container);
+        await fireEvent.click(await waitFor(() => {
+          const found = container.querySelector<HTMLElement>('[aria-label="Back to repo"]');
+          if (!found) throw new Error('no back');
+          return found;
+        }));
+        await waitFor(() => {
+          if (opensOf(REPO) < 2) throw new Error('repo not back');
+        });
+        await rowsUp(container);
+      }
+      await reopenFromRecent(container, LIB, opensOf(LIB));
+      await pushFromToolbar(container);
+      await closeActive('lib');
+      await new Promise((r) => setTimeout(r, 100));
+      await rowsUp(container);
+      await reopenFromRecent(container, LIB, opensOf(LIB));
+      await new Promise((r) => setTimeout(r, 50));
+      push.release();
+      await new Promise((r) => setTimeout(r, 300));
+      const asked = refusalQuestion(container);
+      expect(asked).toBe(stepped ? 'asked' : 'not asked');
+    });
+  }
+});
+
+describe('a key test, and a tab switch away and back', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+  const AGENT = { useAgent: true, privateKey: '', publicKey: '', command: null, credentialHelper: '' };
+  const SCOPES = {
+    effective: AGENT,
+    global: AGENT,
+    local: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
+    inherited: null,
+    remotes: ['origin'],
+  };
+
+  for (const away of [false, true]) {
+    it(`asks about the host ${away ? 'after a switch to OTHER and back' : 'with the tab left alone'}`, async () => {
+      let fail: (e: unknown) => void = () => undefined;
+      const { container } = twoTabs({
+        profile_list: registryOf('work'),
+        ssh_read: SCOPES,
+        ssh_read_app: AGENT,
+        signing_read: signingScopes(),
+        repo_config_read: null,
+        experimental_git: { chosen: { kind: 'system' }, candidates: [], effective: '/usr/bin/git' },
+        repo_identity: { effective: { name: 'Ada', email: 'ada@example.invalid' }, local: { name: null, email: null } },
+        ssh_test: () =>
+          new Promise((_, reject) => {
+            fail = reject;
+          }),
+        ssh_trust_host_key: null,
+      });
+      await rowsUp(container);
+      await openSettings({ getByLabelText: (l: string) => container.querySelector(`[aria-label="${l}"]`) as HTMLElement });
+      const button = await waitFor(() => {
+        const found = [...document.querySelectorAll<HTMLButtonElement>('nav button.pane')].find((b) => b.textContent?.trim() === 'SSH');
+        if (!found) throw new Error('no SSH pane');
+        return found;
+      });
+      await fireEvent.click(button);
+      const test = await waitFor(() => {
+        const found = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Test this key');
+        if (!found || found.disabled) throw new Error('no test button');
+        return found;
+      });
+      await fireEvent.click(test);
+      await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'ssh_test')).toBe(true));
+      const reads = (p: string) => invoke.mock.calls.filter(([cmd, a]) => cmd === 'ssh_read' && (a as { path: string }).path === p).length;
+      if (away) {
+        await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][1] as HTMLElement);
+        await waitFor(() => {
+          if (reads(OTHER) < 1) throw new Error('other not read');
+        });
+        const back = reads(REPO);
+        await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][0] as HTMLElement);
+        await waitFor(() => {
+          if (reads(REPO) <= back) throw new Error('repo not read again');
+        });
+        await rowsUp(container);
+      }
+      await new Promise((r) => setTimeout(r, 50));
+      fail({
+        code: 'unknown_host_key',
+        message: 'Host key verification failed.',
+        hostKey: { host: 'git.example.invalid', kind: 'ED25519', fingerprint: 'SHA256:abc' },
+      });
+      await new Promise((r) => setTimeout(r, 150));
+      const asked = document.body.textContent?.includes('Trust git.example.invalid?') ?? false;
+      // A tab switch away and back is not putting the repository away.
+      expect(asked).toBe(true);
+    });
+  }
+});
+
+describe('a sign-in answering after another tab was chosen', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+  const GITEA = { host: { kind: 'gitea', origin: 'https://git.example.invalid', owner: 'ada', repo: 'notes' }, detail: null, token: 'none' };
+  const GITHUB = { host: { kind: 'github', origin: 'https://github.com', owner: 'bob', repo: 'other' }, detail: null, token: 'none' };
+
+  it('leaves OTHER showing its own host', async () => {
+    let release: (v: unknown) => void = () => undefined;
+    const { container } = twoTabs({
+      hosting_status: (a: { path: string }) => (a.path === REPO ? GITEA : GITHUB),
+      hosting_login: () => new Promise((resolve) => { release = resolve; }),
+      hosting_pull_requests: [],
+      hosting_checks: { state: 'none', runs: [] },
+      hosting_logout: (a: { path: string }) => (a.path === OTHER ? GITHUB : GITEA),
+    });
+    await rowsUp(container);
+    const chip = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[title="ada/notes at https://git.example.invalid"]');
+      if (!found) throw new Error('no host chip');
+      return found;
+    });
+    await fireEvent.click(chip);
+    const field = await waitFor(() => {
+      const f = document.querySelector<HTMLInputElement>('[aria-label$=" account"] input[type="password"]');
+      if (!f) throw new Error('no sheet');
+      return f;
+    });
+    await fireEvent.input(field, { target: { value: 'tok-for-gitea' } });
+    await fireEvent.click([...document.querySelectorAll<HTMLButtonElement>('[aria-label$=" account"] button')].find((b) => b.textContent?.trim() === 'Sign in') as HTMLElement);
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'hosting_login')).toBe(true));
+    await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][1] as HTMLElement);
+    await waitFor(() => {
+      if (opensOf(OTHER) < 1) throw new Error('other not open');
+    });
+    await rowsUp(container);
+    await waitFor(() => {
+      if (!container.querySelector('[title="bob/other at https://github.com"]')) throw new Error('other host not shown');
+    });
+    release({ ...GITEA, token: 'own' });
+    await new Promise((r) => setTimeout(r, 200));
+    // Written over OTHER's view, its chip named REPO's server, and its sheet's Sign out dropped
+    // OTHER's own token.
+    const chipNow = [...container.querySelectorAll<HTMLElement>('[title$="github.com"], [title$="git.example.invalid"]')].map((e) => e.title);
+    expect(chipNow).toEqual(['bob/other at https://github.com']);
+  });
+});

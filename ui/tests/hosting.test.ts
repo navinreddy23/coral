@@ -76,3 +76,29 @@ describe('a server placed while another tab came to the front', () => {
     expect(hosting.view?.host?.origin).toBe(HOST.origin);
   });
 });
+
+describe('a sign-in or sign-out answering after another tab came to the front', () => {
+  const OTHER = { kind: 'github', origin: 'https://github.com', owner: 'bob', repo: 'other' };
+
+  for (const step of ['signIn', 'signOut'] as const) {
+    it(`keeps the tab in front showing its own host after ${step}`, async () => {
+      let answer: (view: unknown) => void = () => undefined;
+      invoke.mockImplementation((name: string, args: { path?: string } = {}) => {
+        if (name === 'hosting_status') {
+          return Promise.resolve({ host: args.path === '/x' ? HOST : OTHER, detail: null, token: 'none', unplaced: null });
+        }
+        if (name === 'hosting_login' || name === 'hosting_logout') return new Promise((r) => (answer = r));
+        return Promise.resolve([]);
+      });
+      const hosting = new HostingState();
+      await hosting.load('/x');
+      const asked = step === 'signIn' ? hosting.signIn('tok') : hosting.signOut();
+      await hosting.load('/y');
+
+      answer({ host: HOST, detail: null, token: step === 'signIn' ? 'own' : 'none', unplaced: null });
+      await asked;
+
+      expect(hosting.view?.host?.origin).toBe(OTHER.origin);
+    });
+  }
+});

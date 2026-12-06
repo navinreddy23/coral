@@ -111,7 +111,6 @@ export class SshState {
       // Waiting on another repository's test or save, which keeps nothing here waiting.
       this.testing = false;
       this.busy = false;
-      this.#left += 1;
     }
     this.#path = path;
     this.error = null;

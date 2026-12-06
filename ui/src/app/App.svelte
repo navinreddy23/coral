@@ -5802,6 +5802,9 @@
     // it never sees one, and a question asked about it would be answered there.
     putTheRepositoryAway();
     terminal.open = false;
+    // Each profile numbers its tabs from 1: kept, the incoming profile's tab 1 held what the
+    // outgoing one's had shown, and closing a repository's only tab put nothing away.
+    shownBy = new Map();
     tabs.session = session;
     startPage.form = 'none';
     showStart = session.tabs.length === 0;
