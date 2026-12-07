@@ -490,7 +490,8 @@ open once stepped into stays, as a tab switched away from does. A server's kind 
 window, and a sign-in or sign-out, land only in their own tab and profile; under another
 profile on the same repository the server is read again with that profile's token. A key
 test's host question, and a merge step's refusal, are not asked in another tab, or over the
-repository put away and opened again. A commit refused once another tab is in front says so in
+repository put away and opened again. A merge, rebase, pull or reset that follows a checkout is
+not run once the repository was put away during the checkout. A commit refused once another tab is in front says so in
 a toast and keeps its message. Stage all and commit, with another tab brought to the front while
 it staged, stops there, staged, and says so in the tab it was asked in, and a fixup refused by
 its hook says so there too. A request opened in one repository closes only its own form, and

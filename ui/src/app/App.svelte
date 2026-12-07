@@ -1255,6 +1255,15 @@
     return visits + (path === undefined ? 0 : closedAway.count(path));
   }
 
+  /**
+   * Whether the repository a chain of steps began in has been put away since. The next step is
+   * not wanted there any more: a merge after a checkout once ran in a repository closed while
+   * the checkout did.
+   */
+  function putAwaySince(at: string | null, visit: number): boolean {
+    return at !== null && visitOf(at) !== visit;
+  }
+
   async function readJournal(path: string) {
     let read: typeof journal;
     try {
@@ -2916,6 +2925,7 @@
    */
   async function goTo(ref: PlacedRef) {
     const at = info?.path ?? null;
+    const visit = visitOf(at ?? undefined);
     const name = withoutRemote(ref.short);
     if (ref.kind.kind !== 'remote_branch' || name === '') {
       // A tag by its full name, which detaches at it: by its short one, a branch of the same
@@ -2954,6 +2964,7 @@
     // other way, or running it regardless, resets whatever HEAD was left on when the checkout
     // failed — which is the one outcome nobody asked for.
     if (!(await act({ kind: 'checkout', rev: name }, at)) || choice !== 'reset') return;
+    if (putAwaySince(at, visit)) return;
     // The remote's by its full name: a local branch named `origin/foo` was reset to instead.
     await act({ kind: 'reset', rev: ref.name, mode: 'hard' }, at);
   }
@@ -5289,6 +5300,7 @@
     // checked out, which was the branch of that name where there was one.
     if (!isBranch(dropped) || !isBranch(on)) return;
     const at = info?.path ?? null;
+    const visit = visitOf(at ?? undefined);
     // Read before the question: after it, another tab may be the one in front.
     const head = headName;
     const from = remoteBranchOf(dropped);
@@ -5308,6 +5320,7 @@
     // From the remote dragged, which the branch need not follow.
     if (sameBranch && from !== null && onto === null) {
       if (target !== head && !(await act({ kind: 'checkout', rev: target }, at))) return;
+      if (putAwaySince(at, visit)) return;
       // Named: a checkout in the terminal the window has not read yet left `head` stale, and
       // the pull fast-forwarded whatever was checked out instead.
       await act({ kind: 'pull', remote: from.remote, mode: 'ffOnly', into: target }, at);
@@ -5358,6 +5371,7 @@
     // it failed is the very thing checking it out first is for. By its short name, which
     // switches to the branch.
     if (target !== head && !(await act({ kind: 'checkout', rev: target }, at))) return;
+    if (putAwaySince(at, visit)) return;
     // Named: one checked out in the terminal meanwhile is refused by the app, where it took the
     // merge or rebase the question asked of `target`. The one dropped by its full name, which
     // git cannot read as a tag of the same name, or as a local branch called like a remote one.

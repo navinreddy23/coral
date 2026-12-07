@@ -3904,3 +3904,119 @@ describe('a repository made under one profile, ending under another', () => {
     expect(document.body.textContent).toContain('/home/me/src/fresh was created under Work');
   });
 });
+
+describe('a step after a checkout, its repository put away during the checkout', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+  const transfer = { setData: () => undefined, getData: () => '', dropEffect: 'move', effectAllowed: 'all' };
+  const pill = (container: HTMLElement, name: string) =>
+    waitFor(() => {
+      const found = [...container.querySelectorAll('button.pill')].find((b) => b.getAttribute('title')?.endsWith(`\n${name}`));
+      if (!found) throw new Error(`no ${name} pill`);
+      return found as HTMLElement;
+    });
+  const heldCheckout = () => {
+    let release: () => void = () => undefined;
+    const repo_action = (args: { action: { kind: string } }) => {
+      if (args.action.kind === 'checkout') return new Promise((r) => { release = () => r({ what: 'checkout', conflicted: false, stopped: false, message: '' }); });
+      return { what: args.action.kind, conflicted: false, stopped: false, message: '' };
+    };
+    return { release: () => release(), repo_action };
+  };
+  const answer = async (container: HTMLElement, title: string, button: string) => {
+    const dialog = await waitFor(() => {
+      const d = [...container.querySelectorAll('[role="dialog"]')].find((x) => x.textContent?.includes(title));
+      if (!d) throw new Error(`no ${title}`);
+      return d as HTMLElement;
+    });
+    await fireEvent.click([...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === button) as HTMLButtonElement);
+  };
+  const putAwayThenLand = async (container: HTMLElement, release: () => void) => {
+    await waitFor(() => expect(sentActions().some((a) => a.kind === 'checkout')).toBe(true));
+    await closeActive('repo');
+    await waitFor(() => { if (opensOf(OTHER) < 1) throw new Error('other not up'); });
+    await rowsUp(container);
+    release();
+    await new Promise((r) => setTimeout(r, 300));
+  };
+
+  for (const choice of ['Merge', 'Rebase'] as const) {
+    it(`does not ${choice.toLowerCase()} a branch dropped onto another`, async () => {
+      const held = heldCheckout();
+      const { container } = twoTabs({
+        repo_refs: (a: { path: string }) =>
+          a.path === REPO
+            ? [bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0), bref('refs/heads/feature', 'feature', { kind: 'local_branch' }, 1), bref('refs/heads/dev', 'dev', { kind: 'local_branch' }, 2)]
+            : [],
+        repo_action: held.repo_action,
+      });
+      await rowsUp(container);
+      await fireEvent.dragStart(await pill(container, 'refs/heads/feature'), { dataTransfer: transfer });
+      const target = await pill(container, 'refs/heads/dev');
+      await fireEvent.dragOver(target, { dataTransfer: transfer });
+      await fireEvent.drop(target, { dataTransfer: transfer });
+      await answer(container, 'Bring feature into dev?', choice);
+      await putAwayThenLand(container, held.release);
+
+      expect(sentActions().map((a) => a.kind)).toEqual(['checkout']);
+    });
+  }
+
+  // Another tab in front puts nothing away: the merge was asked of its own repository.
+  it('merges a branch dropped onto another once another tab is chosen', async () => {
+    const held = heldCheckout();
+    const { container } = twoTabs({
+      repo_refs: (a: { path: string }) =>
+        a.path === REPO
+          ? [bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0), bref('refs/heads/feature', 'feature', { kind: 'local_branch' }, 1), bref('refs/heads/dev', 'dev', { kind: 'local_branch' }, 2)]
+          : [],
+      repo_action: held.repo_action,
+    });
+    await rowsUp(container);
+    await fireEvent.dragStart(await pill(container, 'refs/heads/feature'), { dataTransfer: transfer });
+    const target = await pill(container, 'refs/heads/dev');
+    await fireEvent.dragOver(target, { dataTransfer: transfer });
+    await fireEvent.drop(target, { dataTransfer: transfer });
+    await answer(container, 'Bring feature into dev?', 'Merge');
+    await waitFor(() => expect(sentActions().some((a) => a.kind === 'checkout')).toBe(true));
+    await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][1] as HTMLElement);
+    await waitFor(() => { if (opensOf(OTHER) < 1) throw new Error('other not up'); });
+    held.release();
+
+    await waitFor(() => expect(sentActions().map((a) => a.kind)).toEqual(['checkout', 'merge']));
+    const merge = invoke.mock.calls.find(([c, a]) => c === 'repo_action' && (a as { action: { kind: string } }).action.kind === 'merge');
+    expect((merge?.[1] as { path: string }).path).toBe(REPO);
+  });
+
+  it('does not pull a branch its remote one was dropped onto', async () => {
+    const held = heldCheckout();
+    const { container } = twoTabs({
+      repo_refs: (a: { path: string }) =>
+        a.path === REPO
+          ? [bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0), bref('refs/heads/feature', 'feature', { kind: 'local_branch' }, 2, 'origin/feature'), bref('refs/remotes/origin/feature', 'origin/feature', { kind: 'remote_branch', remote: 'origin' }, 1)]
+          : [],
+      repo_action: held.repo_action,
+    });
+    await rowsUp(container);
+    await fireEvent.dragStart(await pill(container, 'refs/remotes/origin/feature'), { dataTransfer: transfer });
+    const target = await pill(container, 'refs/heads/feature');
+    await fireEvent.dragOver(target, { dataTransfer: transfer });
+    await fireEvent.drop(target, { dataTransfer: transfer });
+    await putAwayThenLand(container, held.release);
+
+    expect(sentActions().map((a) => a.kind)).toEqual(['checkout']);
+  });
+
+  it('does not reset a branch to its remote one', async () => {
+    const held = heldCheckout();
+    const { container } = twoTabs({ repo_action: held.repo_action });
+    await rowsUp(container);
+    await fireEvent.dblClick(await pill(container, 'refs/remotes/origin/master'));
+    await answer(container, 'master is already here', 'Reset master to origin/master');
+    await putAwayThenLand(container, held.release);
+
+    expect(sentActions().map((a) => a.kind)).toEqual(['checkout']);
+  });
+});
