@@ -1,5 +1,448 @@
 # Changelog
 
+## 2.0.1
+
+### Changed
+
+- **Force after a refused push forces only what was read, and leads only for your own work.**
+  The window forced a branch with git's bare `--force-with-lease`, which trusts the
+  remote-tracking ref as it is when the push runs. Any fetch while the question was open (the
+  window's own timer, the terminal beside the graph, an editor) moved that ref, so a teammate's
+  commit that arrived meanwhile was replaced. Force now reads the remote commit and the branch's
+  tip once, when the push is refused, and sends exactly that: a fetch in between leaves the
+  remote alone and says it moved, and a branch moved here since is refused before git is asked.
+  It goes only where git's own push of the branch goes, never to another branch that
+  `push.default=upstream`, a `remote.<name>.push` mapping or a fork's settings would name; the
+  push menu's Force plans nothing under a remote's own push mapping, which a personal namespace
+  fetched back under `origin/` made look like the branch's own name, nor where the fetch files
+  another branch under the branch's tracking name, or the remote pushes to any URL it does not
+  fetch from, one of several included, or with a URL emptied in its list; a URL
+  `url.<base>.pushInsteadOf` rewrites for pushing, https to fetch and ssh to push, is the same
+  repository. Where the remote pushes, or what it fetches into, is read again before the force,
+  and a push URL added, or the remote pointed somewhere else, while the question was open
+  refuses it, even between a path that is not UTF-8 and one spelled with its escapes. Nothing is
+  planned where another remote's fetch files into the branch's tracking ref, as a fork's writing
+  under `origin/` does, whether the fork is in the configuration or a file of its own in
+  `.git/remotes` and however its destination is spelled, nor through a fetch refspec filing
+  outside `refs/`, which git's fetch and `@{push}` read as two different refs, nor for a branch
+  following two upstreams, an empty one among them, which git's own push refuses. Force is
+  offered first, and Enter answers nothing, only when every commit it would replace was pushed
+  from this clone, by you, and replaced since (an amend, a rebase, a reset); otherwise Pull
+  comes first, as before.
+- **`coral push --force-with-lease` plans and pins its lease the same way**, and refuses
+  `--tags`, `--delete` and `--set-upstream` beside it. A forced tag is unchanged. A remote or
+  branch named after `--` is never read as an option: `coral push origin -- --force` forced the
+  remote's branch with no lease at all.
+- **A `core.sshCommand` written by hand is a choice of its own in Settings → SSH.** One that
+  named no key read as "the ssh agent": the key test ran a bare `ssh` instead, and saving the
+  pane for any reason wrote plain `ssh` over it. It is now shown as written, tested as written,
+  and kept by every save unless another choice is picked, at the app level and in a repository.
+  Set to nothing, it says git cannot run it. A save over a setting given twice at its level
+  replaces both, where git had turned the save away and kept the old ones.
+- **Undo no longer offers to take back a push.** It moved only the remote-tracking ref here,
+  said "undid push", and the remote kept every commit.
+- Tauri 2.13; the toolchain is Rust 1.100.1.
+
+### Fixed
+
+- **A refused push asks only about what was refused, and about the branch that was sent.** A
+  branch dragged onto its own remote branch pushed whatever was checked out instead; a branch
+  pushed while another was checked out was offered a pull into the other; a tag turned away
+  beside a branch that went through got the branch's question, and so did another branch a
+  matching push sent, or a branch a server hook declined. A branch following another name than
+  the one it is pushed to pulls from where it was pushed, not onto its upstream, and where the
+  window cannot tell where the push went, or the remote pushes to any URL it does not pull from,
+  as configured when the push is refused, it offers no pull: a fork's branch was pulled from
+  `upstream` and the rejection taken down, and so was a branch pushed to a fork and to origin
+  both, or to a push URL set in the terminal after the window opened. A partial clone, whose
+  remote git lists with its filter after the URL, read as pushing somewhere else and was asked
+  nothing at all, and could never force. A pull chosen after another branch was checked out in
+  the terminal pulls nothing, where it rebased that branch, even before the window has seen the
+  checkout, and so does a remote branch dropped onto its own branch, where it fast-forwarded the
+  branch checked out instead. Enter on Cancel is Cancel. The rejection stays up through a pull
+  that stops on conflicts, a force or a tag's Replace git turns away (with this tab in front or
+  another), and a burst of later toasts, even when the newest goes by itself. A question asked
+  over a menu or another question starts afresh, where Enter answered the old one, and a key
+  meant for a menu still open over it, or the palette's Enter that ran the command asking it, no
+  longer answers it: Enter on a tab menu's row pulled. A branch with a slash dropped onto its
+  own remote branch is pushed, and one dropped onto a remote branch of its last part,
+  `wip/login` onto `origin/login`, is no longer pushed beside it as `origin/wip/login`.
+- **The pull a refused push offers pulls from where the push went**, even when the branch
+  follows that very branch: an upstream changed in the terminal since was pulled instead, and
+  the refusal taken down while the push was still turned away.
+- **A branch pushed by name goes to the remote's branch of that name.** Dragged onto a remote,
+  pushed from the remote's menu, or pushed to open a request, it was named at one end and git
+  chose the other: under `push.default=upstream` a branch following `origin/main` went to main,
+  and a `remote.<name>.push` mapping with a `+` forced it with no lease.
+- **A branch named like a tag is pulled and pushed as the branch.** A pull of `v1.0` from a
+  named remote brought down the release tag, and the toolbar's push to a chosen remote was
+  refused as matching more than one.
+- **A name or revision given to `coral` is never read as an option.** A branch or tag named `-f`
+  moved the one named as where it goes, a rename from `-M` took another branch's name, `coral
+  checkout -- -f` and a soft reset to `--hard` threw an edit away, a fetch from `--prune-tags`
+  deleted tags only here, `coral rebase -- --skip` while a rebase was stopped dropped the commit
+  and its staged resolution, as did `coral apply-patch --file=--skip` while a series waited, a
+  log, line history or comparison from `--output=FILE` wrote over the file, undoing a checkout
+  from a branch named `-f` moved the branch checked out to its commit, a patch from
+  `--rev=--output=FILE`, or from a range starting there, emptied the file, as did the list of an
+  interactive rebase onto it, a working tree added at `--no-checkout` was made with no files,
+  and a code search in `--open-files-in-pager=…` or a tag asked of a remote named
+  `--upload-pack=…` ran the command. `coral apply-patch --file=-` applies the file named `-`,
+  which git read as its input and reported as already applied. Undo and redo refuse to go back
+  to a branch named `@` or `-`, which git's checkout reads as HEAD and as the branch checked out
+  before, where the reset after it moved the branch checked out to the other's commit. Blame and
+  pull refuse a name starting with `-`, which git cannot be told is not an option there, and so,
+  on a git before 2.43.1 such as Ubuntu 24.04's, do checkout, reset, search, cherry-pick and
+  revert. `coral cherry-pick -` and `coral revert -` still mean the branch checked out before.
+- **A request is opened only from a branch the remote has as it is here.** A push refused and
+  answered with a pull left the remote's own branch of that name, and the request opened from it
+  without the commits it was meant to carry, at once or on the next Create, which sent no push.
+  Where the remote pushes is read again as the request is opened: a push URL added in a terminal
+  since, which took the push the host turned away, left the branch looking pushed. A request
+  opens once its push lands, and after a refusal that was answered, once the remote has the
+  branch as it is here. A branch only behind its remote branch opens one at once, and a request
+  whose push answers with another tab in front is not opened there. Where the remote pushes to
+  several URLs, not all of them where it fetches, the push is made every time and the request
+  opens only once it lands: git files the branch as pushed once any of them takes it, and the
+  request opened from the host's own, which had turned it away.
+- **Undo and Redo do a whole step or refuse and change nothing.** A step that cannot finish, on a
+  lock another git holds or a branch another working tree has, leaves everything as it was and can
+  be tried again. Nothing is undone while a merge, rebase, cherry-pick, revert or bisect is under
+  way, nor while the rest of a cherry-pick or revert of several commits waits after its stop was
+  finished with a plain commit, or once HEAD has moved in a way the step would undo under you, or
+  while a `HEAD.lock` another git holds or one left behind stands, where the files were switched
+  and HEAD was not. A step that moved a branch and checked it out, as checking out a request whose
+  branch is here does, is undone, where git refused it every time and no step before it could be
+  undone either. Undoing or redoing a checkout no longer moves the branch it goes back to when that
+  branch has moved since, from a fetch or a commit in another working tree, which left what it
+  gained on no branch; one deleted since is no longer taken for a folder of that name, which moved
+  the branch checked out instead. A file git ignores where the undo puts a tracked one back refuses
+  the undo, as an untracked one does, where it was written over, whatever bytes its name is made
+  of, and so does an edit to a file marked `--assume-unchanged`. A step whose checkout hook fails
+  after the switch, as git-lfs's does where it is not installed, is done, and one that fails after
+  it can be redone. Undoing a stash no longer deletes every stash. A branch another working tree
+  has checked out, is rebasing or will update is left alone, even once that tree has been moved
+  with `mv`, and undoing a new working tree no longer deletes its branch. Checking out a remote's
+  branch as a new one, or any branch made at another commit and checked out, can be undone, where
+  it was refused every time over changes nobody had; and a tracked folder that a step made a file,
+  or the other way about, is put back rather than refused over a file git did not track. A `coral`
+  step that fails after switching branches can be undone, and one that fails after its checkout
+  still deletes the branch it left, or leaves it for the redo. A submodule checked out where the
+  undo puts a file back, at its path, above it or inside it, refuses the undo whatever its own
+  status says, where git took its folder and everything in it; with `submodule.recurse` set, Undo
+  no longer forced every submodule's files back over their edits, and a file or link standing where
+  the index has a submodule refuses it too. A deleted branch comes back with all its settings, and
+  one made again by hand since is not taken for it; a step that brings one back or deletes it is
+  refused under a `config.lock`, where the settings were lost. In a reftable repository a stale
+  lock refuses the step as a `HEAD.lock` does. A branch made since where the undo needs its name or
+  its folder, `foo/x` beside a `foo` coming back, is refused before anything moves, where the
+  branch the undo would have moved lost its reflog; and should putting back fail on a lock, the
+  error names each branch gone with its commit. An ignored file standing where a skip-worktree
+  folder was is no longer deleted. `coral pull`, `coral apply-patch` and `coral rewrite` are
+  journaled, where `coral undo` after a pull took back the step before it. A stale
+  `packed-refs.lock`, a branch's own lock, a linked working tree's reftable lock or the index's
+  refuses the step before anything moves, where the files switched and the branch stayed, or a
+  renamed branch lost its reflog. A rebase stopped and aborted in a terminal no longer blocks every
+  undo after it, and a patch series stopped and aborted comes to nothing, however often it stopped.
+  A stale lock on the branch the undo goes back to refuses it before anything moves, where the step
+  was done and said it failed. Undoing a pull into a new repository, or a checkout from an orphan
+  branch, takes away what it brought rather than leaving it staged, and keeps what was staged there
+  before it, where every file `git checkout --orphan` kept staged was deleted; such an undo, and a
+  commit redone, refuse over an ignored file or a checked-out submodule where they put files back,
+  as every other undo does, where the file was written over. A file staged and in no commit where
+  an undo or redo puts a file at its folder, takes away a file named as that folder, or puts one
+  beneath it once it is gone from the disk refuses the step, where it was lost without a word,
+  unless it is just what the step puts there, and a link to a file holding what the step puts there
+  is no longer taken for that file and written over. A branch named `refs/heads/...` checked out in
+  another working tree is no longer deleted under it. Undo works before the first commit and on a
+  detached HEAD; a commit or merge undone beside other edits keeps them, and a commit redone brings
+  its files back rather than staging the change in reverse. `coral undo` after `coral commit` keeps
+  the commit's change staged, as Undo in the window does, where it put the files back as they were
+  before the commit. A continue that commits and then stops on the next commit is recorded, where
+  Undo stepped past the commit it made.
+- **A submodule or file whose name holds `[`, `*` or `?` is named literally.** Removing `lib[1]`
+  also removed `lib1`, the diff tool opened on `pages/[id].tsx` also opened `pages/d.tsx`, and a
+  deleted `lib[1]` stayed declared in `.gitmodules`. The merge tool, whose own script expands
+  such names, is not handed them.
+- **The ssh key test stops when nothing answers**, after a minute, and says whether a key was
+  offered and left unanswered, ssh was still signing with a key the server would take (a
+  security key waiting for a touch, a token waiting for its PIN, or the agent asking to
+  confirm), the server stalled after signing in, or nothing connected; a key from a file the
+  server took and then left waiting is the server not answering, and a key that failed to sign
+  before ssh went on to ask for a password is said to have failed. A remote URL beginning with a
+  dash is no longer read as an option.
+- **A key a dialog takes is the dialog's alone.** Ctrl+Enter that ran a command from the palette
+  or picked a tab from the tab search also committed the staged files, and Ctrl+Shift+Enter
+  staged everything first; Escape in the palette or the code search also closed the find bar
+  beneath.
+- **Keys reach only the dialog on top.** Ctrl+Z under a question undid the operation behind it,
+  and arrows and letters moved and staged under the scrim; Escape in the palette closed
+  Preferences beneath it too, and so did Escape in a menu, the tab search, the icon picker or a
+  profile's name being edited, losing what was typed in the sheet; the palette, Preferences and
+  the shortcuts sheet could open beneath a question and take the keys there. Escape closes the
+  interactive rebase list and the palette wherever the focus is in them, and leaving a profile's
+  rename no longer renames it. Ctrl+/ over a dialog no longer selects the whole page. Enter
+  answers no question that loses something. Over the request form, a review or Preferences, the
+  palette and menus offer nothing that would open beneath it, and under any dialog the gear's
+  Settings, Manage profiles, the status bar's logs and update and the new-tab button open
+  nothing; the new tab took the place of a half-written request. A question puts away every menu
+  open, the tab bar's and a diff's too, and the tab search and the icon picker, where Escape
+  there cancelled it; it is drawn above a sheet that was open when it came, where the branch
+  clean-up sheet covered it and took its keys. A question that comes when a push, pull or switch
+  ends, while you are typing in the terminal or a field, takes no Enter or Space until it has
+  been up half a second with no key pressed, and starts on none of its buttons, where the next
+  space pressed "Pull and rebase" and an Enter ending a terminal command trusted an unknown host
+  key. The same goes for the offer to stash around work in the way of a pull, deleting a tag
+  from a remote, forcing a working tree's removal and folding a fixup in, and the name of a
+  branch for an issue, asked once the host answers. Such a question starts on itself rather than
+  in its field, keeps a space or a newline typed there, and keeps Shift+Tab inside it, where the
+  focus went to the sheet behind. On Linux, Shift+Tab stays inside every dialog, where it went
+  to whatever was behind it. Every key counts toward the half second, a Tab going round inside
+  it, and an arrow walking a list behind it that a staging finished meanwhile had put the focus
+  on, where the Enter after it answered Pull and rebase; a staging that finishes under a
+  question leaves the focus where it is. Clean up branches and the host account no longer open
+  beneath a question, the tab search or another sheet that came while they were being read.
+  Closing a question asked over another, or one that put a menu away, gives the keys back to
+  what had them, where they fell to the window and Ctrl+Z undid the last operation.
+- **Keys act only where you are looking.** Committing and staging or unstaging everything answer
+  a field only in the commit box, where Ctrl+Enter in the code search committed the half-written
+  message. Over the start page, the new tab's or the one left when the last tab closes, no key
+  acts on a repository behind it, where Ctrl+Z undid there out of sight and Ctrl+Shift+S staged
+  everything; the palette offers only what acts on the window there, where Recover checked out
+  in the repository behind, and no shell starts for the repository whose tab closed last. That
+  page has no toolbar or status bar of the closed repository, whose Undo was a click away, and
+  Preferences there leaves its ssh, signing and repository panes out. A submodule's key read
+  landing under a question no longer takes the focus behind it. Closing the last tab puts its
+  repository away, as taking up another profile does: Recover left open closes with it, and a
+  question about a pull or a refused push, a host never seen before, or a clean-up sheet, still
+  on its way no longer comes up over the start page to act in the closed repository, which is no
+  longer watched behind it. Nor over the same repository opened again by then, where a refused
+  push was forced or a request opened with the other profile's token. Closing a repository's
+  only tab while other tabs stay open puts it away the same way. Telling the window what kind of
+  server a repository is on opens its sign-in only over that repository's tab, where over
+  another the token typed was checked against that tab's host, and a sign-in or sign-out that
+  answers after another tab came to the front lands in its own; a key test begun before taking
+  up another profile on the same repository asks nothing once it has. Nor does one whose
+  repository's only tab closed beside others. A sign-in, sign-out or server kind begun under one
+  profile lands only under it, a merge step answered after another tab came to the front acts
+  only in its own, and a commit refused there says so and keeps its message, where the message
+  was cleared as if committed. Ctrl+Shift+Enter with another tab brought to the front while it
+  staged commits nothing more and says so, where it committed, or amended with, the first
+  repository's message in the other. A fixup refused after another tab came to the front says
+  so, a request opened in one repository no longer closes the form open in another, nor a new
+  one opened since in its own, and a repository opened through a link or by its `.git` is put
+  away as by its own path, and not while a tab not yet shown holds it. A name given after a
+  refused commit or merge step goes only into the repository it was asked for, while it is in
+  front, where it went into the one chosen meanwhile and the commit was made there. A submodule
+  added no longer closes another repository's form, and an interactive rebase stopping no
+  longer closes another's picker, and is named as its own repository's; refused, it is said in
+  a toast naming its repository, not in the picker in front. A host question for a repository
+  closed beside tabs not yet shown waits to learn whether one of them holds it. A sign-in closes
+  only the account sheet it was typed in, a submodule deleted or added only its own panel or
+  form and only once done, and an interactive rebase's picker stays up while its list runs,
+  its fold box, Cancel and backdrop doing nothing, where it was left up after the run offering
+  the list again; another repository's picker is not held by it. A remote renamed and given a
+  new URL in one save is changed in its own repository, where a tab switch while the rename ran
+  wrote the URL into the other repository's remote. A key file chosen for a profile goes into
+  that profile's form alone. The start
+  page coming up beneath Preferences leaves the keys in Preferences. An item chosen from a menu
+  after a sheet came up beneath it runs nothing, where Settings… or Compare… opened under the
+  sheet and took its keys.
+- **The branch clean-up sheet deletes only in the repository it listed.** Finished after another
+  tab came to the front, it deleted the same names there. The commit file menu opens only on the
+  tab it was asked from. In the rebase list S picks squash rather than staging a file, and S
+  down a tree of changes stages each file in turn, where it skipped every other one.
+- - **An answer lands only where it was asked.** A key file chosen in the clone form goes only to
+  the profile it was chosen for, and a clone begun under one profile and done once another was
+  taken up is not opened there, where it joined that one's tabs with the first's identity and key.
+  A commit that lands after another tab came to the front leaves the message being typed there, and
+  so does a merge step. A submodule panel shows only its own submodule's commit and key. The pull
+  offered after one that diverged, or had work in the way, goes only into the branch it was for,
+  where a checkout in a terminal while the question was open had that branch rebased. A key browsed
+  to while the keys are being listed stays listed, and is offered after a restart.
+- **The terminal keeps what it showed** when it is hidden or its tab is left, shows its first
+  prompt without a key being pressed, types into one shell after a restart, and shows a
+  character that arrived in two pieces whole. Start the shell again pressed twice shows the new
+  shell's prompt, where the first press wiped it. A restart shows nothing the shell it replaced
+  wrote, however much of it was still being drawn and whatever it left half-written, and keys
+  typed after a shell exits go nowhere, even when it exits before the window has started
+  listening. A tab closed while its shell was starting or restarting no longer leaves that shell
+  running, a tab back meanwhile gets a shell, a repository opened through a link keeps its shell
+  across tab changes, and a tab coming up no longer takes the keys from an open menu. A key
+  typed in the terminal runs none of the repository's actions, where Ctrl+Shift+S staged every
+  file and Ctrl+Shift+U threw away a staging built hunk by hunk, and Ctrl with a digit changes
+  tab there as everywhere else, where the shell got an Escape or a Delete. Clean up branches
+  from the palette over Preferences opens again.
+- **Settings read each level as git does, the files it includes and all.** An `includeIf
+  "gitdir:..."` for one repository in your own config is no longer shown as every repository's
+  setting, nor written there for all of them by a save, however deep in included files it is. A
+  save no longer writes over every credential helper but the last, and a save that would change
+  a key kept in an included file is refused, naming the file, where it was half written and left
+  signing broken. The openpgp program is whichever of `gpg.program` and `gpg.openpgp.program`
+  git reads last, is changed and cleared under that name, and the include rules weigh the two
+  names as one. Changing only the signing format leaves every program as it was, where it wrote
+  the old format's program under the new one's name or cleared the new one's. A format picked in
+  the form shows that format's own program, where the old format's program listed keys for the
+  new one and made a key with it. A profile naming only a signing key keeps the repository's
+  other signing settings. Applying a profile that names no ssh key keeps the repository's own
+  command, one with an email alone keeps the repository's name, and a profile is applied whole
+  or not at all, and writes everything ahead of an include where the repository's name had been
+  emptied, where it wrote past it and was refused half way.
+- **The ssh and signing panes save only what you changed.** A setting changed in a terminal
+  since the pane was read is left as it is now: a command written since was unset by a save of
+  the credential helper, and saving the signing pane for every repository wrote `commit.gpgsign
+  = false` after an `includeIf` that turned signing on for work repositories, and they stopped
+  signing. A key that git would read from an include instead of where the save writes it, or
+  that an include would bring back once cleared, is refused with the file's name, as is a
+  repository setting this working tree's own `config.worktree` overrides. A repository's signing
+  form shows what applies there, where it showed the app level's settings and a save of the tags
+  box turned off signing an include had turned on. "Follow every repository's settings" drops
+  every credential helper the repository lists, and so does emptying the helper in a
+  repository's form, which is refused, naming the file, where the helper the form showed is one
+  an included file lists, which git would go on asking, or where git asks another last since,
+  which the form never showed; a helper changed there replaces the one the form showed, not one
+  added in a terminal since. A helper typed into the empty field goes after git's empty reset
+  entry, where it replaced it and the helpers it turned away answered first, and following the
+  app level again is refused where it would bring an included helper back. A helper typed where
+  the form showed none goes after one added in a terminal since, where it replaced that one.
+  Following the app level leaves a helper, key or signing setting only an included file sets,
+  where it was refused whole, and is refused, naming the file, over a command only an included
+  file sets, which git would go on signing in with; drops the repository's own helpers ahead of
+  an include that lists one, and says where a setting the working tree's own `config.worktree`
+  holds is, where the command there went on being used. With both `~/.config/git/config` and
+  `~/.gitconfig`, a save for every repository is refused where the first sets the key, itself or
+  through an `includeIf`, where git reads it: written to `~/.gitconfig`, it took over every work
+  repository, which signed in with the personal key; a `~/.gitconfig` that is a link to the
+  other file is one file, not refused against itself. It drops every format's signing program
+  too, where another format's came back with the next change of format. `coral signing-set`
+  changes only what it names, where it unset the rest and commits stopped being signed.
+- **Opening a submodule keeps the shell of the repository its tab belongs to**, with whatever
+  was running in it, where it was closed.
+- **The ssh and signing settings save nothing before the repository is read**, so a tab change
+  no longer wrote one repository's form into the next, nor does an ssh save still checking its
+  key when another tab comes to the front. A signing key generated for every repository is set
+  on the app level as it is, and as an openpgp key with the program that made it, never the
+  program kept for ssh signing; the keys listed after are openpgp's, even in a repository that
+  signs with ssh itself, and only in the repository the key was made in. The signing pane lists
+  the keys of the level and format it shows, where All repositories offered the repository's ssh
+  keys under its own OpenPGP format. An ssh key generated or browsed to is chosen only in the
+  repository whose form asked for it.
+- **A branch dropped onto another merges or rebases into that branch.** One checked out in the
+  terminal while the question was open took the merge instead; it is refused now.
+- **The window names a ref so git cannot read it as another.** A tag's Checkout switched to a
+  branch of the same name, Merge and Rebase onto a branch `v1` took the tag `v1`, and resetting a
+  branch to `origin/foo` took a local branch called `origin/foo`. A branch named `@` or `-` is not
+  checked out from the window: git reads them as HEAD and the branch checked out before, and the
+  reset to its remote that followed moved the branch HEAD was on. The same goes for a branch
+  dragged onto another, fast-forwarded or made to track a remote branch, and for a commit with no
+  branch, merged or rebased onto by its whole id. A branch only on the remote is checked out as a
+  branch of its own, where a tag of its name was checked out detached, and a branch is dropped only
+  onto a branch. A branch dropped onto a remote branch brings nothing in and says why: only a push
+  moves a remote branch, where it was checked out detached and the merge refused, or a local branch
+  named like it took the merge. A tag or remote branch whose full name a branch or tag also answers
+  to is refused, where git checked out a branch called `refs/tags/v1` in place of the tag, or wrote
+  a tag's files into the index and then failed.
+- **A name is a name, and a path typed in a folder is that folder's.** `coral checkout docs`,
+  with no branch of that name, put the folder back as committed over its edits. `coral apply-patch
+  --file fix.patch` run in a subfolder applied the top level's `fix.patch`, and `patch --out`,
+  `worktree-add` and `worktree-remove` read their paths at the top level too. `coral reset docs`
+  with no branch of that name unstaged the folder; `coral checkout` given a full commit id went to
+  a branch named for it; `--` is refused as a name. Every command that takes a path reads it from
+  the folder it was typed in, where `discard`, `stage` and `take` in a subfolder acted on the top
+  level's file of the same name; so do `stage --edited` for its file, and `clone`, `submodule-add`
+  and `ssh-test` for a key. An empty path is refused: `coral discard ''`, or a shell variable left
+  unset, threw away every edit. `foo/`, and `.` typed in `foo`, name the folder alone, as git reads
+  them, where a file `foo` the index still held was written back over the folder that replaced it,
+  with the new work in it. An undo back to a detached HEAD lands on the commit, not on a branch
+  named for it, and one that carries files back no longer stops part way beside a file named for
+  its commit.
+- **A repository's signing program is saved for the format the form showed.** A format set in a
+  terminal after the settings were read had the program filed under that format's name, over a
+  program the form never showed. Keys listed again by hand in one repository's pane no longer
+  appear in the next one's, and a key chosen with Browse lands in the form it was chosen for. A
+  program emptied after switching formats, or typed as the old format's, is saved, where it
+  passed for one left alone, and a key generated after a switch no longer pins the program the
+  repository inherited. A switch of format alone saves no program where `config.worktree` names
+  another than the repository's own file, where that one was saved as the new format's. Where
+  `config.worktree` sets the format or program, the form shows the one git signs with, and a key
+  for another format is refused, where it was saved as no change and every signed commit
+  failed. `coral signing-set --key` there sets the key for the format git signs with. A
+  failed key listing no longer stays once the keys are read.
+- **A repository watch ends when another takes over.** Every tab switch left the old one holding
+  its inotify watches until its repository next changed; enough switches used up the user's
+  budget and the window stopped following the terminal.
+- **A repository whose remote renamed its default branch draws again.** After a `fetch --prune`,
+  `origin/HEAD` was left naming the pruned `origin/master`, and the graph refused to draw
+  anything at all.
+- A signing program that cannot be started says so, where it read as malformed git output.
+- **A submodule's own `core.sshCommand` stays** when the superproject chooses no key, where
+  every update unset it, and so does a key or the agent chosen in the submodule's own settings;
+  a command Coral handed down is still cleared once it is dropped. A key the superproject sets
+  in its working tree's `config.worktree` is handed down, and a submodule whose `.git` git does
+  not take for a repository is handed nothing, where its key replaced the superproject's own
+  command; nor is one reached through a link, which git will not use, where the clone it led
+  to, one of the user's own, had its command replaced, nor a repository at a path `.gitmodules`
+  names that is not a submodule in the index.
+- **Deleting a submodule takes its own clone**, found by its name, where the clone under its path
+  went: after a `git mv`, or one added with `--name`, that was another submodule's, with its
+  unpushed commits. The key pinned to it stays, for another working tree or branch that still has
+  the submodule, where deleting it in a linked working tree took the main one's pin; a submodule
+  added by that name with no key chosen drops it, where it was handed the deleted one's, unless
+  another working tree still has one by the name. One `.gitmodules` no longer declares takes the
+  clone its folder points into, where another undeclared one's could go, a copy of such a folder
+  takes none, where the clone the first works in went, and a name like `.` takes none, where
+  every submodule's clone went.
+- **Leave it deleted keeps a conflicted submodule that has work in it**, as git does, where its
+  folder went with uncommitted edits and files of its own in it; so does one your side dropped,
+  as after a rebase onto an upstream that dropped it, and one holding its own repository, even
+  in an ignored folder, a bare repository, or an edit marked `--assume-unchanged` or
+  `--skip-worktree`. A submodule folder that is a link, or is reached through one, is refused,
+  where git emptied the folder
+  it pointed at, and so is taking a side there, which moved the repository it led to. Ours or
+  Theirs on a submodule takes the side's commit, where a branch named like its id was taken. A
+  submodule deleted on one side is said to be, where both sides were said to have moved it.
+- **A clone of `x/.git` is named `x`, as git names it**, where it was named nothing and went to
+  the folder chosen for it; a bundle file's clone loses `.bundle`, a run of spaces in the name is
+  one, only git's own spaces come off its end, a name of other spaces is kept as git keeps it, and
+  `.git` alone, or a source ending in `:`, is refused. `coral clone --into` a relative folder, and
+  `coral init` or `clone` with `--repo` naming a `.git`, land in the folder named, where the clone
+  went a second time further down and the new repository inside `.git`.
+- **`coral stage`, `unstage` and `discard` with `--file` and no `--hunk` are refused.** They acted
+  on every change in the repository. `coral clone ../x.git --into projects` reads the source from
+  the folder it was typed in, `spell -F` reads its file from the folder `--repo` names, a search in
+  a subfolder reads `:!` and the other magic from there, and `submodule-add` with a URL like
+  `../lib` is refused outside the top level, as git refuses it, however it is spaced. `coral op
+  skip` during a merge says a merge has nothing to skip, where git's refusal came back as a stop.
+  `coral conflict-resolve` refuses a path with no conflict, where `--delete` removed a mistyped
+  path's file, and `--how edited` staged one's working copy over what was staged; `coral take`
+  writes none of its paths when one is not there; and `submodule-init lib/` initialises `lib`, as
+  `conflict-resolve sub/` resolves the conflicted submodule `sub`. `coral take --stash` refuses a
+  path the stash never had, where a file committed since was deleted with its edits, and takes a
+  folder, the top included, from both the stash's tracked and untracked files, where its new files
+  were deleted. `coral signing-set --format` refuses a format git does not have, where a misspelt
+  one replaced the repository's with openpgp, and `submodule-add` keeps the spaces a path ends in,
+  where a repository already at the trimmed path was taken in.
+- `coral op abort` and `continue` end a cherry-pick of several commits that stopped with only
+  the rest of its commits waiting, where they said nothing was in progress; skip and abort are
+  refused there while anything is staged, which git would unstage.
+- An interactive rebase opened on one range and then another no longer lists the first range's
+  commits. A renamed word is marked however far its line is indented. The key form no longer
+  says a passphrase cannot be added later.
+
+### Known issues
+
+- `coral submodule-add` drops spaces at the end of a URL, so `'/x/lib '` adds `/x/lib`, as the
+  path did before this release.
+- A repository made from the start page while another profile is taken up opens under that
+  profile. It keeps the identity and key of the profile it was made under.
+- A branch dropped onto another and merged into it is still merged if its repository is put
+  away while the checkout before the merge runs.
+- A branch or tag name git refuses is not asked for again with git's reason, and removing a
+  working tree that has changes in it does not offer to remove it anyway: both only show the
+  refusal.
+- A branch made from a commit starts at another branch's commit when a branch is named exactly
+  as the first commit's full id.
+
 ## 2.0.0
 
 ### Changed
