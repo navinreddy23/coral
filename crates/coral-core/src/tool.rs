@@ -81,6 +81,14 @@ impl RepoLocation {
             Compared::Staged => cmd.arg("--cached"),
             Compared::Commit(rev) => cmd.arg(format!("{rev}^")).arg(rev),
         };
+        // Git for Windows runs the tool through its shell, whose runtime expands each argument a
+        // native program hands it as a pattern: `f[1].txt` reached the tool as `f1.txt`. `noglob`
+        // turns that off (https://cygwin.com/cygwin-ug-net/using-cygwinenv.html, read by MSYS2
+        // from `MSYS`).
+        if cfg!(windows) {
+            let set = std::env::var("MSYS").unwrap_or_default();
+            cmd = cmd.env("MSYS", format!("{set} noglob").trim_start());
+        }
         // Literal: `pages/[id].tsx` would also open `pages/d.tsx`.
         runner.launch(&cmd.literal_paths([file]))
     }
