@@ -3902,7 +3902,8 @@ async fn a_file_marked_assume_unchanged_and_left_alone_does_not_stop_an_undo() {
 
 /// The same for a file whose name is not UTF-8. Read as text, the name came back as another
 /// one, which was not on disk, and the file under the real one was written over.
-#[cfg(unix)]
+// Not on macOS, whose file system refuses a name that is not UTF-8.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[tokio::test]
 async fn an_ignored_file_with_a_name_that_is_not_utf8_where_the_undo_puts_one_refuses() {
     use std::os::unix::ffi::OsStrExt;
@@ -4146,7 +4147,8 @@ async fn being_rebased_at(
         "{}",
         String::from_utf8_lossy(&added.stderr)
     );
-    // Stopped at a `break` before anything is picked, as at an edit stop.
+    // Stopped at a `break` before anything is picked, as at an edit stop. Prepended by the shell:
+    // macOS's sed has no one-line insert.
     repo.command([
         "-C".as_ref(),
         tree.as_os_str(),
@@ -4154,7 +4156,10 @@ async fn being_rebased_at(
         "-i".as_ref(),
         "main".as_ref(),
     ])
-    .env("GIT_SEQUENCE_EDITOR", "sed -i 1ibreak")
+    .env(
+        "GIT_SEQUENCE_EDITOR",
+        r#"f() { { echo break; cat "$1"; } > "$1.new" && mv "$1.new" "$1"; }; f"#,
+    )
     .output()
     .unwrap();
     let attached = repo
@@ -4193,7 +4198,8 @@ async fn a_branch_rebased_in_a_tree_moved_since_is_not_undone() {
 }
 
 /// And one whose path is not UTF-8, which read as text named a folder that is not there.
-#[cfg(unix)]
+// Not on macOS, whose file system refuses a name that is not UTF-8.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[tokio::test]
 async fn a_branch_rebased_in_a_tree_whose_path_is_not_utf8_is_not_undone() {
     use std::os::unix::ffi::OsStrExt;

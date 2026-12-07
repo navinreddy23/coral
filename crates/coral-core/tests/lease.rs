@@ -1112,7 +1112,8 @@ async fn a_remote_defined_in_a_file_of_its_own_is_not_overlooked() {
 
 /// A URL that is not UTF-8 and one spelled with its escapes read the same, so the remote
 /// pointed from one to the other while the question was open took the force there.
-#[cfg(unix)]
+// Not on macOS, whose file system refuses a name that is not UTF-8.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[tokio::test]
 async fn a_remote_pointed_at_a_path_spelled_like_its_escapes_refuses_the_force() {
     use std::os::unix::ffi::OsStrExt as _;

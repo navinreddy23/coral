@@ -130,6 +130,14 @@ async fn cloning_files(dir: &std::path::Path) -> GitRunner {
     )
     .unwrap();
     std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Run the moment it is written, the script can still be open in a child another test thread
+    // forked meanwhile, and it cannot be run ("text file busy") until that child runs its own.
+    for _ in 0..40 {
+        if let Ok(runner) = GitRunner::at(git.clone()).await {
+            return runner;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
     GitRunner::at(git).await.unwrap()
 }
 

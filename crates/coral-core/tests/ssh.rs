@@ -12,6 +12,12 @@ use coral_core::sshlog::SshOutcome;
 use coral_core::testutil::TestRepo;
 use std::path::Path;
 
+// git matches `gitdir:` against the real path, and on macOS the temporary folder is reached
+// through a link (`/var` is `/private/var`): a pattern from the path as given never matched there.
+fn real(path: &std::path::Path) -> std::path::PathBuf {
+    path.canonicalize().unwrap()
+}
+
 fn run<F, T>(f: F) -> T
 where
     F: std::future::Future<Output = T>,
@@ -1776,7 +1782,7 @@ fn a_command_included_only_for_this_repository_is_not_the_app_levels() {
         &app,
         format!(
             "[includeIf \"gitdir:{}/\"]\n\tpath = {}\n",
-            repo.path().display(),
+            real(repo.path()).display(),
             included.display()
         ),
     )
@@ -2373,7 +2379,7 @@ fn work_included(repo: &TestRepo, dir: &Path, before: &str) -> std::path::PathBu
         &app,
         format!(
             "[user]\n\tname = Alice\n{before}[includeIf \"gitdir:{}/\"]\n\tpath = work.inc\n",
-            repo.path().display()
+            real(repo.path()).display()
         ),
     )
     .unwrap();
@@ -2471,7 +2477,7 @@ fn a_key_that_would_override_a_conditional_include_nested_in_another_is_refused(
         dir.path().join("shared.inc"),
         format!(
             "[includeIf \"gitdir:{}/\"]\n\tpath = work.inc\n",
-            work.path().display()
+            real(work.path()).display()
         ),
     )
     .unwrap();

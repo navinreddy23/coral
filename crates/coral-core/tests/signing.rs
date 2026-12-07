@@ -21,6 +21,12 @@ sec:u:4096:1:1111222233334444:1600000000:0::u:::eE:::+:::23::0:\n\
 fpr:::::::::AAAA111122223333444455556666777788889999:\n\
 uid:u::::1600000000::HASH::Encrypt Only <enc@example.invalid>::::::::::0:\n";
 
+// git matches `gitdir:` against the real path, and on macOS the temporary folder is reached
+// through a link (`/var` is `/private/var`): a pattern from the path as given never matched there.
+fn real(path: &std::path::Path) -> std::path::PathBuf {
+    path.canonicalize().unwrap()
+}
+
 #[test]
 fn only_keys_that_can_sign_are_offered() {
     // A key with no `s` capability cannot sign; offering it produces a failure at commit time
@@ -962,7 +968,7 @@ fn a_key_set_for_every_repository_leaves_signing_a_conditional_include_turned_on
         &app_path,
         format!(
             "[user]\n\tname = Alice\n[includeIf \"gitdir:{}/\"]\n\tpath = work.inc\n",
-            repo.path().display()
+            real(repo.path()).display()
         ),
     )
     .unwrap();
@@ -1071,7 +1077,7 @@ fn a_program_for_every_repository_is_refused_after_an_include_naming_it_the_olde
     .unwrap();
     let own = format!(
         "[user]\n\tname = Alice\n[includeIf \"gitdir:{}/\"]\n\tpath = work.inc\n",
-        repo.path().display()
+        real(repo.path()).display()
     );
     std::fs::write(&app_path, &own).unwrap();
     let app = AppConfig(Some(&app_path));
@@ -1103,7 +1109,7 @@ fn a_program_cleared_ahead_of_an_include_naming_it_the_older_way_is_refused() {
     .unwrap();
     let own = format!(
         "[includeIf \"gitdir:{}/\"]\n\tpath = work.inc\n[gpg \"openpgp\"]\n\tprogram = /usr/bin/gpg2\n",
-        repo.path().display()
+        real(repo.path()).display()
     );
     std::fs::write(&app_path, &own).unwrap();
     let app = AppConfig(Some(&app_path));
