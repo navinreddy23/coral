@@ -12,10 +12,16 @@ use coral_core::sshlog::SshOutcome;
 use coral_core::testutil::TestRepo;
 use std::path::Path;
 
-// git matches `gitdir:` against the real path, and on macOS the temporary folder is reached
-// through a link (`/var` is `/private/var`): a pattern from the path as given never matched there.
-fn real(path: &std::path::Path) -> std::path::PathBuf {
-    path.canonicalize().unwrap()
+// git puts `**/` ahead of a `gitdir:` pattern that does not start at a root, so a folder's own
+// name matches it however it is reached: through `/var` as `/private/var` on macOS, where a
+// pattern from the whole path as given never matched, or by a short name on Windows.
+fn gitdir_of(path: &std::path::Path) -> String {
+    path.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+// A path written into a config file: there a `\` starts an escape, and git on Windows reads `/`.
+fn in_config(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
 }
 
 fn run<F, T>(f: F) -> T
@@ -764,7 +770,7 @@ fn an_app_level_helper_emptied_where_only_an_include_lists_one_is_refused_naming
     let team = dir.path().join("team.inc");
     std::fs::write(&team, "[credential]\n\thelper = team-helper\n").unwrap();
     let app = dir.path().join("app.config");
-    std::fs::write(&app, format!("[include]\n\tpath = {}\n", team.display())).unwrap();
+    std::fs::write(&app, format!("[include]\n\tpath = {}\n", in_config(&team))).unwrap();
     let at = AppConfig(Some(&app));
     let nowhere = tempfile::tempdir().unwrap();
     let before = std::fs::read_to_string(&app).unwrap();
@@ -1782,8 +1788,8 @@ fn a_command_included_only_for_this_repository_is_not_the_app_levels() {
         &app,
         format!(
             "[includeIf \"gitdir:{}/\"]\n\tpath = {}\n",
-            real(repo.path()).display(),
-            included.display()
+            gitdir_of(repo.path()),
+            in_config(&included)
         ),
     )
     .unwrap();
@@ -2379,7 +2385,7 @@ fn work_included(repo: &TestRepo, dir: &Path, before: &str) -> std::path::PathBu
         &app,
         format!(
             "[user]\n\tname = Alice\n{before}[includeIf \"gitdir:{}/\"]\n\tpath = work.inc\n",
-            real(repo.path()).display()
+            gitdir_of(repo.path())
         ),
     )
     .unwrap();
@@ -2477,7 +2483,7 @@ fn a_key_that_would_override_a_conditional_include_nested_in_another_is_refused(
         dir.path().join("shared.inc"),
         format!(
             "[includeIf \"gitdir:{}/\"]\n\tpath = work.inc\n",
-            real(work.path()).display()
+            gitdir_of(work.path())
         ),
     )
     .unwrap();
@@ -2553,7 +2559,7 @@ fn inheriting_over_a_command_that_hides_an_earlier_include_is_refused() {
     let own = std::fs::read_to_string(&config).unwrap();
     std::fs::write(
         &config,
-        format!("[include]\n\tpath = {}\n{own}", included.display()),
+        format!("[include]\n\tpath = {}\n{own}", in_config(&included)),
     )
     .unwrap();
     repo.git(["config", "core.sshCommand", &command_for("/keys/new")]);
@@ -2764,7 +2770,7 @@ fn a_helper_taken_out_behind_a_reset_leaves_an_included_one_turned_away() {
         &app,
         format!(
             "[include]\n\tpath = {}\n[credential]\n\thelper =\n\thelper = store\n",
-            included.display()
+            in_config(&included)
         ),
     )
     .unwrap();

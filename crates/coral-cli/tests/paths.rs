@@ -564,11 +564,17 @@ fn a_key_named_from_a_folder_is_recorded_from_that_folder() {
     ));
 
     let written = std::fs::read_to_string(dir.path().join("keyed/.git/config")).unwrap();
-    let key = dir.path().canonicalize().unwrap().join("keys/id_work");
-    assert!(
-        written.contains(&coral_core::ssh::command_for(key.to_str().unwrap())),
-        "{written}"
-    );
+    // The folder as the clone ran in it: macOS reaches the temporary folder through a link the
+    // folder resolves, and Windows keeps it as given.
+    let at = if cfg!(windows) {
+        dir.path().to_path_buf()
+    } else {
+        dir.path().canonicalize().unwrap()
+    };
+    let key = at.join("keys").join("id_work");
+    // git writes a `\` in a value as `\\`.
+    let shown = coral_core::ssh::command_for(key.to_str().unwrap()).replace('\\', "\\\\");
+    assert!(written.contains(&shown), "{written}");
 }
 
 /// Read as the key is, trimmed: ` ~/k` was joined to the folder as a name starting with a space.
@@ -593,7 +599,7 @@ fn a_key_typed_with_a_leading_space_is_the_one_named() {
 
     // The `~` is the clone's HOME's, which the command expands for ssh.
     let written = std::fs::read_to_string(dir.path().join("keyed/.git/config")).unwrap();
-    assert!(written.contains("/keys/id_work' -o"), "{written}");
+    assert!(written.contains("keys/id_work' -o"), "{written}");
     assert!(
         !written.contains(&dir.path().display().to_string()),
         "{written}"
@@ -725,6 +731,8 @@ fn a_clone_source_is_read_from_the_folder_typed_in() {
 
 /// git takes a source for a local repository wherever there is one, before reading `x:y` as a
 /// host and a path: cloned into another folder, it went to an ssh host `x`.
+// Not on Windows, where a file name cannot hold a `:`.
+#[cfg(not(windows))]
 #[test]
 fn a_local_repository_named_like_a_host_and_a_path_is_cloned_from_there() {
     let place = tempfile::tempdir().unwrap();

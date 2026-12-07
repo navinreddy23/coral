@@ -168,7 +168,7 @@ fn a_key_named_from_a_folder_is_kept_as_that_folders() {
     );
     assert_eq!(out["ok"], true, "{out}");
 
-    let key = repo.path().join("keys/id_work");
+    let key = repo.path().join("keys").join("id_work");
     assert_eq!(
         repo.git(["config", "coral.submodule.lib.sshKey"]),
         key.to_str().unwrap()

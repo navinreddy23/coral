@@ -175,6 +175,9 @@ async fn clone_can_leave_the_file_contents_on_the_server() {
 }
 
 // `at` as a path from the folder the tests run in, as a user types one.
+// Not on Windows, whose runners keep the temporary folder on another drive than the tests, and
+// no relative path crosses drives.
+#[cfg(not(windows))]
 fn from_here(at: &std::path::Path) -> std::path::PathBuf {
     let here = std::env::current_dir().unwrap();
     let up = here.components().skip(1).map(|_| "..");
@@ -189,6 +192,7 @@ fn from_here(at: &std::path::Path) -> std::path::PathBuf {
 /// git runs the clone in the folder it clones into, and was handed the clone's folder as typed
 /// from the one before: given `--repo work`, it landed in `work/work/lib`, and the path said was
 /// one where nothing was.
+#[cfg(not(windows))]
 #[tokio::test]
 async fn clone_into_a_folder_named_relative_lands_in_it() {
     let source = TestRepo::new().write("a.txt", "1\n").commit("base");
@@ -261,7 +265,13 @@ async fn init_or_clone_from_a_git_folder_lands_beside_it() {
 async fn clone_named_by_spaces_lands_in_the_folder_named() {
     let source = TestRepo::new().write("a.txt", "1\n").commit("base");
     let dir = tempfile::tempdir().unwrap();
-    for name in [" ", "\u{a0}"] {
+    // Windows drops the spaces a name ends in, so there is no folder named by one alone there.
+    let names: &[&str] = if cfg!(windows) {
+        &["\u{a0}"]
+    } else {
+        &[" ", "\u{a0}"]
+    };
+    for &name in names {
         let out = coral_cli::run(argv(&[
             "--json",
             "--repo",
