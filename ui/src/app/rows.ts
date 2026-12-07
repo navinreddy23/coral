@@ -151,6 +151,29 @@ export function land(list: HTMLElement, index: number): HTMLElement | null {
   return row;
 }
 
+/**
+ * The file to stand on once `going` have left a list: the first after `row` that stays, or
+ * else the last before it. Named by path rather than counted, because the folder rows above
+ * a staged file can go with it, and a place counted in rows then lands a file late: going
+ * down a tree with S skipped every other file.
+ */
+export function stayOn(list: HTMLElement, row: Element, going: readonly string[]): string | null {
+  const all = rowsOf(list);
+  const at = all.indexOf(row as HTMLElement);
+  const stays = (r: HTMLElement) =>
+    r.dataset.row === 'show' && r.dataset.path !== undefined && !going.includes(r.dataset.path);
+  const found = all.slice(at + 1).find(stays) ?? all.slice(0, Math.max(at, 0)).reverse().find(stays);
+  return found?.dataset.path ?? null;
+}
+
+/** Stands on the file row for `path` and shows it, if the list still has one. */
+export function landOn(list: HTMLElement, path: string): HTMLElement | null {
+  const row = rowsOf(list).find((r) => r.dataset.row === 'show' && r.dataset.path === path);
+  if (row === undefined) return null;
+  arrive(row);
+  return row;
+}
+
 /** Where a row is in its list, for `land` once the row has gone. */
 export function placeOf(list: HTMLElement, row: Element): number {
   return rowsOf(list).indexOf(row as HTMLElement);

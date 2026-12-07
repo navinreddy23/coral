@@ -44,6 +44,8 @@
 
 <script lang="ts">
   import { handBackFocus } from './handback.svelte';
+  import { menuOpen } from './menus';
+  import { openDialogs, openedSince } from './modal';
   import { tick } from 'svelte';
   import Icon from './Icon.svelte';
   import { fitPanel, fitSubmenu } from './placement';
@@ -65,6 +67,10 @@
    */
   // svelte-ignore state_referenced_locally
   let keyboard = $state(keyed);
+
+  // A menu is no dialog, and a sheet that answers while it is open comes up beneath it: an item
+  // chosen then opened its own view beneath the sheet, with the keys and Escape.
+  const before = openDialogs();
 
   let panel = $state<HTMLDivElement | null>(null);
   /**
@@ -134,7 +140,7 @@
   function choose(item: Extract<MenuItem, { kind: 'item' }>) {
     if (item.disabled) return;
     onClose();
-    item.run();
+    if (!openedSince(before)) item.run();
   }
 
   /**
@@ -153,6 +159,7 @@
    * and drew its keyboard ring down the whole graph after every action chosen from a menu.
    */
   handBackFocus();
+  $effect(() => menuOpen(() => onClose()));
 
   /** The rows the arrow keys step through: the open submenu's while focus is in it. */
   function rowsBeside(row: Element | null): HTMLButtonElement[] {
@@ -201,7 +208,9 @@
   }
 </script>
 
-<svelte:window onkeydown={onKey} />
+<!-- Ahead of everything else on the page: a menu is not on the dialog stack, and a sheet it
+     opened over heard Escape first and closed with it. -->
+<svelte:window onkeydowncapture={onKey} />
 
 <!--
   The backdrop takes every pointer event, so one click anywhere dismisses the menu and cannot

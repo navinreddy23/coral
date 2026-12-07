@@ -24,7 +24,7 @@ export interface RevisionActions {
   rebaseInteractively: (onto: string) => void;
   /** Moves a branch forward without checking it out. */
   fastForwardBranch: (name: string, at: string) => void;
-  /** Moves a tag, after saying what that costs anyone who already has it. */
+  /** Moves a tag to the branch `to`, after saying what that costs anyone who already has it. */
   moveTag: (name: string, to: string) => void;
 }
 
@@ -73,7 +73,9 @@ export function checkoutItems(
         label: `Checkout ${ref.short}`,
         hint: 'detaches HEAD',
         worktree: true,
-        run: () => on.checkout(ref.short),
+        // By its full name, which detaches at the tag: by its short one, a branch of the same
+        // name was checked out instead.
+        run: () => on.checkout(ref.name),
       });
     }
   }
@@ -91,7 +93,7 @@ export function checkoutItems(
  */
 export function combineItems(
   ref: PlacedRef | null,
-  rev: string,
+  oid: string,
   head: string,
   where: Ancestry,
   on: RevisionActions,
@@ -101,15 +103,17 @@ export function combineItems(
   // Merging what the branch already holds does nothing, and a plain rebase onto it flattens
   // every merge made since into replayed commits.
   const held = where === 'behind';
+  const rev = ref?.short ?? oid.slice(0, 8);
+  const target = fullName(ref, oid);
   return [
-    fastForwardItem(ref, rev, head, where, on),
+    fastForwardItem(ref, rev, target, head, where, on),
     {
       kind: 'item',
       label: `Merge ${rev} into ${head}`,
       hint: held ? 'already in it' : undefined,
       disabled: on.busy || held,
       worktree: true,
-      run: () => on.merge(rev, false),
+      run: () => on.merge(target, false),
     },
     {
       kind: 'item',
@@ -117,16 +121,25 @@ export function combineItems(
       hint: held ? 'already in it' : undefined,
       disabled: on.busy || held,
       worktree: true,
-      run: () => on.rebase(rev),
+      run: () => on.rebase(target),
     },
     {
       kind: 'item',
       label: `Rebase ${head} onto ${rev}, interactively`,
       disabled: on.busy,
       worktree: true,
-      run: () => on.rebaseInteractively(rev),
+      run: () => on.rebaseInteractively(target),
     },
   ];
+}
+
+/**
+ * The ref by its full name, which git cannot read as another: `v1` named a tag where a branch
+ * `v1` was meant, and `origin/foo` a local branch of that name where the remote's was. A commit
+ * with none by its whole id: abbreviated, a branch named like it was merged instead.
+ */
+function fullName(ref: PlacedRef | null, oid: string): string {
+  return ref?.name ?? oid;
 }
 
 /**
@@ -144,6 +157,7 @@ export function combineItems(
 function fastForwardItem(
   ref: PlacedRef | null,
   rev: string,
+  target: string,
   head: string,
   where: Ancestry,
   on: RevisionActions,
@@ -155,7 +169,7 @@ function fastForwardItem(
       hint: 'never a merge commit',
       disabled: on.busy,
       worktree: true,
-      run: () => on.merge(rev, true),
+      run: () => on.merge(target, true),
     };
   }
   if (where === 'behind' && ref?.kind.kind === 'local_branch') {
@@ -165,7 +179,8 @@ function fastForwardItem(
       hint: 'without checking it out',
       disabled: on.busy,
       worktree: true,
-      run: () => on.fastForwardBranch(ref.short, head),
+      // To the branch by its full name: a tag called like it was where git took the branch.
+      run: () => on.fastForwardBranch(ref.short, `refs/heads/${head}`),
     };
   }
   if (where === 'behind' && ref?.kind.kind === 'tag') {

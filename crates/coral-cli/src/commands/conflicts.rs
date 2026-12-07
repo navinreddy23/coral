@@ -122,7 +122,8 @@ pub async fn list(path: &Path) -> Result<ConflictList, CoralError> {
 /// [`CoralError::Refused`] if the path is not conflicted.
 pub async fn show(path: &Path, file: &str) -> Result<Blocks, CoralError> {
     let (runner, loc) = open(path).await?;
-    loc.conflict_blocks(&runner, file).await
+    let file = crate::typed_path::file_from_top(&loc, path, file)?;
+    loc.conflict_blocks(&runner, &file).await
 }
 
 /// Resolves one file.
@@ -131,17 +132,38 @@ pub async fn show(path: &Path, file: &str) -> Result<Blocks, CoralError> {
 /// [`CoralError::Refused`] if the choice is impossible for that file.
 pub async fn resolve(path: &Path, file: &str, how: How) -> Result<Resolved, CoralError> {
     let (runner, loc) = open(path).await?;
+    let file = crate::typed_path::file_from_top(&loc, path, file)?;
+    let file = conflicted_name(&loc, &runner, file).await?;
+    let file = file.as_str();
     match how {
         How::Ours => loc.resolve(&runner, file, &Resolution::TakeOurs).await?,
         How::Theirs => loc.resolve(&runner, file, &Resolution::TakeTheirs).await?,
         How::Delete => loc.resolve(&runner, file, &Resolution::Delete).await?,
-        How::Edited => loc.mark_resolved(&runner, file).await?,
+        How::Edited => loc.resolve(&runner, file, &Resolution::Kept).await?,
     }
     Ok(Resolved {
         path: file.to_owned(),
         how: format!("{how:?}").to_lowercase(),
         remaining: loc.conflicts(&runner).await?.len(),
     })
+}
+
+// A submodule is a folder: `sub/`, as a shell completes it, is the conflicted submodule `sub`. A
+// file's name with a slash names no file, as git reads it, and stays as typed to be refused.
+async fn conflicted_name(
+    loc: &RepoLocation,
+    runner: &GitRunner,
+    file: String,
+) -> Result<String, CoralError> {
+    let Some(bare) = file.strip_suffix('/') else {
+        return Ok(file);
+    };
+    let submodule = loc
+        .conflicts(runner)
+        .await?
+        .iter()
+        .any(|c| c.path == bare && c.whole == Some(Whole::Submodule));
+    Ok(if submodule { bare.to_owned() } else { file })
 }
 
 #[derive(serde::Serialize)]

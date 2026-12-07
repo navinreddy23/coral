@@ -88,7 +88,7 @@ export function markedPair(before: string, after: string): { left: Span[]; right
   // not the same line, however many spaces they begin with.
   const survives = keptLength(left);
   if (survives < AT_LEAST) return null;
-  if (survives < Math.min(before.length, after.length) * ENOUGH_SURVIVES) return null;
+  if (survives < Math.min(printing(before), printing(after)) * ENOUGH_SURVIVES) return null;
   return { left, right };
 }
 
@@ -200,8 +200,10 @@ function spansOf(tokens: string[], head: number, tail: number, shared: boolean[]
 
 /** The printing characters both sides kept, which is what says they are the same line. */
 function keptLength(spans: readonly Span[]): number {
-  return spans.reduce(
-    (n, span) => (span.marked ? n : n + span.text.replace(/\s+/gu, '').length),
-    0,
-  );
+  return spans.reduce((n, span) => (span.marked ? n : n + printing(span.text)), 0);
+}
+
+// Measured without blank space, so indentation counts for nothing on either side.
+function printing(text: string): number {
+  return text.replace(/\s+/gu, '').length;
 }

@@ -38,7 +38,6 @@ export class GraphState {
 
   totalRows = $derived(this.frame?.totalRows ?? 0);
 
-  /** Author and summary for rows that have been on screen, keyed by row number. */
   /**
    * What is known about each commit, keyed by its object id rather than by its row.
    *
@@ -101,14 +100,6 @@ export class GraphState {
   }
 
   /**
-   * Paints quickly, then replaces those rows with ones in the order asked for.
-   *
-   * Two phases is not an optimisation. Either order has to count every commit's children
-   * before it can emit its first row — 1.5 s on the Linux kernel, against a 300 ms budget —
-   * while a commit-time walk answers in tens of milliseconds but may place a child before its
-   * parent when committer clocks disagree.
-   */
-  /**
    * Makes sure the loaded frame holds `[first, last]`, fetching another if it does not.
    *
    * A frame is a window, not the whole graph: 1.4M rows of lanes and object ids is far more
@@ -159,19 +150,6 @@ export class GraphState {
   }
 
   /**
-   * Says the next walk is a different set of commits rather than a reload of this one.
-   *
-   * So that the next {@link open} paints the fast commit-time screen first instead of waiting
-   * for the exact walk. Wanted when the shape is about to change — a branch soloed or hidden,
-   * a ref moved, commits pulled in — where the rows on screen are a different question, not a
-   * stale answer to this one.
-   *
-   * It does not blank the frame. Blanking unmounts the scroller, and the row list is
-   * positioned against a scroll offset the new element does not have: fast-forwarding a tag
-   * while reading row 2,900 of 3,000 drew the rows eighty thousand pixels below the viewport
-   * and left an empty pane behind.
-   */
-  /**
    * Puts the rows away, for a tab that has no repository to show.
    *
    * Opening one that turns out not to be a repository leaves the window with nothing to draw,
@@ -191,10 +169,31 @@ export class GraphState {
     this.meta = new Map();
   }
 
+  /**
+   * Says the next walk is a different set of commits rather than a reload of this one.
+   *
+   * So that the next {@link open} paints the fast commit-time screen first instead of waiting
+   * for the exact walk. Wanted when the shape is about to change — a branch soloed or hidden,
+   * a ref moved, commits pulled in — where the rows on screen are a different question, not a
+   * stale answer to this one.
+   *
+   * It does not blank the frame. Blanking unmounts the scroller, and the row list is
+   * positioned against a scroll offset the new element does not have: fast-forwarding a tag
+   * while reading row 2,900 of 3,000 drew the rows eighty thousand pixels below the viewport
+   * and left an empty pane behind.
+   */
   forget(): void {
     this.#shapeChanged = true;
   }
 
+  /**
+   * Paints quickly, then replaces those rows with ones in the order asked for.
+   *
+   * Two phases is not an optimisation. Either order has to count every commit's children
+   * before it can emit its first row — 1.5 s on the Linux kernel, against a 300 ms budget —
+   * while a commit-time walk answers in tens of milliseconds but may place a child before its
+   * parent when committer clocks disagree.
+   */
   async open(path: string): Promise<void> {
     if (!front.admits(path)) return;
     this.loading = true;

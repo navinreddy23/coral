@@ -1,7 +1,7 @@
 //! ssh's question about a new host reaches Coral's askpass from network commands, and only those.
 #![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt as _;
+use coral_core::testutil::executable;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -16,8 +16,7 @@ fn run<F: std::future::Future>(f: F) -> F::Output {
 }
 
 fn script(at: &Path, body: &str) -> PathBuf {
-    std::fs::write(at, format!("#!/bin/sh\n{body}")).unwrap();
-    std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(at, format!("#!/bin/sh\n{body}"));
     at.to_path_buf()
 }
 

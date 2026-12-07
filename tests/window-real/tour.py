@@ -238,6 +238,7 @@ if mark is not None:
     keys("Escape")
 click(*SUMMARY)
 keys("Control_L", "a")
+settle()
 keys("BackSpace")
 keys("Tab")
 keys("Escape")
@@ -287,7 +288,10 @@ settle()
 type_text("code:NO_LANE")
 settle(quiet=2.0)
 shot("find-code")
+# Settled before typing. Without it the date was now and then typed onto the end of the
+# query, "code:NO_LANEafter:soon", though by hand Ctrl+A selects the field every time.
 keys("Control_L", "a")
+settle()
 type_text("after:soon")
 settle(quiet=2.0)
 shot("find-refused")

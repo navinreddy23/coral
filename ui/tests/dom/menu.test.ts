@@ -1,9 +1,39 @@
 // @vitest-environment happy-dom
-import { render, waitFor } from '@testing-library/svelte';
+import { cleanup, render, waitFor } from '@testing-library/svelte';
 import { fireEvent } from '@testing-library/dom';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import Menu, { type MenuItem } from '../../src/app/Menu.svelte';
+import { flushSync } from 'svelte';
+import { closesOnEscape, modal } from '../../src/app/modal';
+
+// A menu left open by one test heard the next one's keys.
+afterEach(cleanup);
+
+/**
+ * A sheet open beneath, as Preferences is: on the stack, and closing on Escape.
+ *
+ * A key the user presses runs Svelte's update between one listener and the next, which a
+ * dispatched one does not: so a popup closed by an earlier listener had left the stack by the
+ * time the sheet's heard the key. The flush just before the sheet's listener does the same.
+ */
+function sheetBeneath() {
+  const sheet = document.createElement('div');
+  document.body.append(sheet);
+  const close = vi.fn();
+  const flush = () => flushSync();
+  window.addEventListener('keydown', flush);
+  const detach = [modal(sheet), closesOnEscape(close)(sheet)];
+  return {
+    close,
+    done: () => {
+      for (const d of detach.reverse()) d();
+      window.removeEventListener('keydown', flush);
+      sheet.remove();
+    },
+  };
+}
+
 
 function items(run = vi.fn()): MenuItem[] {
   return [
@@ -155,6 +185,22 @@ describe('the context menu', () => {
 
     await fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('takes Escape from a sheet it was opened over', async () => {
+    // Menus are not on the stack, and the sheet's listener came first: Escape in a menu over
+    // Preferences closed both, with whatever was being edited there.
+    const beneath = sheetBeneath();
+    try {
+      const onClose = vi.fn();
+      render(Menu, { x: 0, y: 0, items: items(), onClose });
+      await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+
+      expect(onClose).toHaveBeenCalledOnce();
+      expect(beneath.close).not.toHaveBeenCalled();
+    } finally {
+      beneath.done();
+    }
   });
 
   it('closes when the page behind it is clicked', async () => {

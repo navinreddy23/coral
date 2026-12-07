@@ -19,6 +19,8 @@ pub struct OfferedKey {
     pub fingerprint: String,
     /// Held by the agent rather than read from a file.
     pub agent: bool,
+    /// Held on a PKCS#11 token, which may wait for its PIN or a touch before it signs.
+    pub token: bool,
 }
 
 /// How one connection ended, as far as keys are concerned.
@@ -39,6 +41,11 @@ pub enum SshOutcome {
     Reused,
     /// Never reached the point of offering one. `reason` is ssh's own line, when it gave one.
     NoAnswer { reason: Option<String> },
+    /// Put this key to the server and ended before it answered: ssh was stopped part way.
+    Unanswered { key: OfferedKey },
+    /// The server would take this key, and ssh was still signing with it when it was
+    /// stopped: a security key waiting for a touch, or an agent asking to confirm.
+    StillSigning { key: OfferedKey },
 }
 
 /// One ssh connection, from its own log.
@@ -80,6 +87,28 @@ pub fn parse(log: &str) -> Vec<SshConnection> {
     done
 }
 
+/// Whether ssh's last word in `log` is the server taking a key: still signing with it, as a
+/// security key waiting for a touch is, not failed at it or gone on to anything else.
+pub(crate) fn signing_at_the_end(log: &str) -> bool {
+    const PAST: [&str; 5] = [
+        "Next authentication method: ",
+        "Offering public key: ",
+        "Trying private key: ",
+        "Authenticated to ",
+        "OpenSSH_",
+    ];
+    let mut signing = false;
+    for raw in log.lines() {
+        let line = message(raw);
+        if line.starts_with("Server accepts key: ") {
+            signing = true;
+        } else if line.contains("signing failed") || PAST.iter().any(|p| line.starts_with(p)) {
+            signing = false;
+        }
+    }
+    signing
+}
+
 /// A line without the `debugN: ` ssh puts in front of everything it says at `-v` and above.
 fn message(raw: &str) -> &str {
     let line = raw.trim_end_matches('\r');
@@ -89,6 +118,16 @@ fn message(raw: &str) -> &str {
         }
         _ => line,
     }
+}
+
+// How ssh said the server ended the sign-in, if it said.
+#[derive(Default, PartialEq, Eq)]
+enum Ending {
+    #[default]
+    Unsaid,
+    // Hung up, as a server does after too many keys, without ssh saying "Permission denied".
+    HungUp,
+    Refused,
 }
 
 #[derive(Default)]
@@ -106,10 +145,13 @@ struct Reading {
     /// logged first, so the last acceptance is not always it.
     last: Option<OfferedKey>,
     signed_with: Option<OfferedKey>,
+    // The server said what it made of the last key offered, taking it or listing what else it
+    // would take.
+    answered: bool,
     method: Option<String>,
     connected: bool,
     multiplexed: bool,
-    refused: bool,
+    ending: Ending,
     reason: Option<String>,
 }
 
@@ -148,6 +190,11 @@ impl Reading {
             };
             self.accepted.clone_from(&key);
             self.last = key;
+            self.answered = true;
+        } else if line.starts_with("Authentications that can continue: ") {
+            // After an offer, the server turning that key down: ssh may go on to a password
+            // and wait at its prompt, which is not a key left unanswered.
+            self.answered = true;
         } else if let Some(rest) = line.strip_prefix("Authenticated to ") {
             // Before 8.0 this line named no method; "Authentication succeeded" had already.
             if let Some(method) = rest.split('"').nth(1) {
@@ -162,7 +209,13 @@ impl Reading {
         {
             self.multiplexed = true;
         } else if line.contains("Permission denied (") {
-            self.refused = true;
+            self.ending = Ending::Refused;
+        } else if line.starts_with("Received disconnect from ")
+            || line.starts_with("Disconnected from ")
+        {
+            if self.ending == Ending::Unsaid {
+                self.ending = Ending::HungUp;
+            }
         } else if !raw.starts_with("debug") && failure(line) {
             self.reason = Some(line.trim().to_owned());
         }
@@ -174,6 +227,7 @@ impl Reading {
     }
 
     fn offer(&mut self, key: OfferedKey) {
+        self.answered = false;
         self.last = Some(key.clone());
         self.offered.push(key);
     }
@@ -200,7 +254,20 @@ impl Reading {
             },
             (None, Some(key)) => SshOutcome::CouldNotSign { key },
             (None, None) if self.multiplexed && !self.connected => SshOutcome::Reused,
-            (None, None) if self.refused || !self.offered.is_empty() => SshOutcome::Refused,
+            (None, None) if self.ending == Ending::Refused => SshOutcome::Refused,
+            // A server that hangs up on too many keys has refused them without ssh saying so.
+            // A log that just stops, with no word of how it ended, is ssh stopped part way.
+            (None, None)
+                if self.ending == Ending::Unsaid
+                    && self.reason.is_none()
+                    && !self.answered
+                    && !self.offered.is_empty() =>
+            {
+                SshOutcome::Unanswered {
+                    key: self.offered.last().cloned().unwrap_or_default(),
+                }
+            }
+            (None, None) if !self.offered.is_empty() => SshOutcome::Refused,
             (None, None) => SshOutcome::NoAnswer {
                 reason: self.reason,
             },
@@ -247,10 +314,12 @@ fn described(text: &str) -> OfferedKey {
     let (fingerprint, after) = back.split_once(' ').unwrap_or((back, ""));
     let flags = ["explicit", "agent", "token", "cert", "authenticator"];
     let mut agent = false;
+    let mut token = false;
     let mut trailing_name = Vec::new();
     for word in after.split(' ').filter(|w| !w.is_empty()) {
         match word {
             "agent" => agent = true,
+            "token" => token = true,
             w if flags.contains(&w) => {}
             w => trailing_name.push(w),
         }
@@ -267,6 +336,7 @@ fn described(text: &str) -> OfferedKey {
         kind,
         fingerprint: fingerprint.to_owned(),
         agent,
+        token,
     }
 }
 
@@ -329,11 +399,21 @@ impl SshConnection {
                  or the key needs its passphrase",
                 named(key)
             ),
+            SshOutcome::StillSigning { key } => format!(
+                "the server would take {}, and ssh was still signing with it when stopped",
+                named(key)
+            ),
             SshOutcome::Reused => {
                 "reused a connection already open, so no key was offered".to_owned()
             }
             SshOutcome::NoAnswer { reason: Some(why) } => format!("no answer: {why}"),
             SshOutcome::NoAnswer { reason: None } => "no answer".to_owned(),
+            SshOutcome::Unanswered { key } => {
+                format!(
+                    "offered {}, and ended before the server answered",
+                    named(key)
+                )
+            }
         };
         let to = if who.is_empty() {
             String::new()

@@ -3,7 +3,7 @@
   import Icon from './Icon.svelte';
   import { openInBrowser, pickProgram } from '../ipc/commands';
   import type { SigningConfig, SigningFormat } from '../ipc/types';
-  import { defaultProgram, type SigningState } from '../state/signing.svelte';
+  import { defaultProgram, repoForm, type SigningState } from '../state/signing.svelte';
 
   const { signing }: { signing: SigningState } = $props();
 
@@ -20,24 +20,20 @@
    * program name never becomes the one git runs.
    */
   let draft = $state<SigningConfig | null>(null);
+  /** What the form was filled with, so a save can tell what was changed in it. */
+  let filled: SigningConfig | null = null;
   let passphrase = $state('');
 
   // Reloaded whenever the level changes or the engine answers, so the form always starts from
-  // what that level actually holds rather than from the last thing typed at the other one.
+  // what that level actually holds rather than from the last thing typed at the other one. A
+  // repository's form shows what applies there: the app level is read where no repository is,
+  // and an include for this one is not in it.
   $effect(() => {
     const scopes = signing.scopes;
     const level = signing.level;
     if (!scopes) return;
-    draft =
-      level === 'app'
-        ? { ...scopes.global }
-        : {
-            format: scopes.local.format ?? scopes.global.format,
-            program: scopes.local.program ?? scopes.global.program,
-            key: scopes.local.key ?? scopes.global.key,
-            signCommits: scopes.local.signCommits ?? scopes.global.signCommits,
-            signTags: scopes.local.signTags ?? scopes.global.signTags,
-          };
+    filled = level === 'app' ? { ...scopes.global } : repoForm(scopes);
+    draft = { ...filled };
   });
 
   /** Which fields this repository sets itself, so the form can mark them. */
@@ -45,28 +41,32 @@
 
   /** Picks the signing program from disk, for a version that is not on PATH. */
   async function browse() {
+    // The form the picker was opened for: one chosen after a level or tab change went into
+    // the other form, and Save wrote it for every repository.
+    const of = signing.formOf();
     const chosen = await pickProgram();
-    if (chosen !== null && draft) {
+    if (chosen !== null && draft && signing.formOf() === of) {
       draft.program = chosen;
       await signing.refreshKeys(draft);
     }
   }
 
   function save() {
-    if (!draft) return;
-    if (signing.level === 'app') {
-      void signing.saveApp(draft);
-    } else {
-      // Everything the repository is being told, as an override. Clearing one is done with
-      // "Inherit from app settings", which is a different action and says so.
-      void signing.saveRepo({
-        format: draft.format,
-        program: draft.program === '' ? null : draft.program,
-        key: draft.key === '' ? null : draft.key,
-        signCommits: draft.signCommits,
-        signTags: draft.signTags,
-      });
+    if (!draft || !filled) return;
+    void signing.save(filled, draft);
+  }
+
+  /**
+   * git keeps a program per format: the old format's, kept, listed its own keys for this one,
+   * made a key with it, and was left to the old format on Save. One typed is the one asked for.
+   */
+  function switchFormat(format: SigningFormat) {
+    if (!draft || !filled) return;
+    if (draft.program === signing.programShown(draft.format, filled)) {
+      draft.program = signing.programShown(format, filled);
     }
+    draft.format = format;
+    void signing.refreshKeys(draft);
   }
 </script>
 
@@ -78,10 +78,10 @@
     repository, so the repository is the default here and the app level is the fallback.
   -->
   <div class="level" role="group" aria-label="Which settings to edit">
-    <button class:on={signing.level === 'repo'} onclick={() => (signing.level = 'repo')}>
+    <button class:on={signing.level === 'repo'} onclick={() => void signing.edit('repo')}>
       This repository
     </button>
-    <button class:on={signing.level === 'app'} onclick={() => (signing.level = 'app')}>
+    <button class:on={signing.level === 'app'} onclick={() => void signing.edit('app')}>
       All repositories
     </button>
     {#if signing.level === 'repo'}
@@ -90,7 +90,7 @@
           Inheriting everything from the app settings.
         {:else}
           Overriding the app settings.
-          <button class="link" onclick={() => void signing.inherit()}>Inherit instead</button>
+          <button class="link" disabled={signing.busy} onclick={() => void signing.inherit()}>Inherit instead</button>
         {/if}
       </span>
     {/if}
@@ -103,10 +103,7 @@
         <select
           id="fmt"
           value={draft.format}
-          onchange={(e) => {
-            if (draft) draft.format = e.currentTarget.value as SigningFormat;
-            void signing.refreshKeys(draft);
-          }}
+          onchange={(e) => switchFormat(e.currentTarget.value as SigningFormat)}
         >
           {#each FORMATS as f (f.value)}
             <option value={f.value}>{f.label}</option>
@@ -185,7 +182,7 @@
             />
             <button
               class="generate"
-              disabled={signing.busy}
+              disabled={signing.busy || signing.scopes === null}
               onclick={() => {
                 void signing.generate(draft?.program ?? '', passphrase);
                 passphrase = '';
@@ -229,7 +226,7 @@
         </span>
       {/if}
       <span class="spacer"></span>
-      <button class="primary" disabled={signing.busy} onclick={save}>Save</button>
+      <button class="primary" disabled={signing.busy || signing.scopes === null} onclick={save}>Save</button>
     </footer>
   {:else}
     <p class="muted">Reading the settings…</p>

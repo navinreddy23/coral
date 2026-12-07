@@ -26,13 +26,24 @@ function picker(items: TodoItem[]) {
   rebase.items = items;
   return {
     rebase,
-    ...render(RebasePicker, { props: { rebase, onDone: () => {}, onStopped: () => {} } }),
+    ...render(RebasePicker, { props: { rebase, onDone: () => {}, onStopped: () => {}, onRefused: () => {} } }),
   };
 }
 
 const three = () => [item('aaa', 'commit a'), item('bbb', 'commit b'), item('ccc', 'commit c')];
 
 describe('the interactive rebase picker', () => {
+  it('closes on Escape, with nothing started', async () => {
+    const { rebase } = picker(three());
+    const close = vi.spyOn(rebase, 'close');
+    const start = vi.spyOn(rebase, 'start');
+
+    await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+
+    expect(close).toHaveBeenCalledOnce();
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it('lists the range oldest first, one row per commit', () => {
     const { container } = picker(three());
     const rows = [...container.querySelectorAll('li')];
@@ -164,13 +175,14 @@ describe('what the picker calls the target', () => {
     const done = vi.fn();
     const stopped = vi.fn();
     const { container } = render(RebasePicker, {
-      props: { rebase, onDone: done, onStopped: stopped },
+      props: { rebase, onDone: done, onStopped: stopped, onRefused: () => {} },
     });
     const start = [...container.querySelectorAll('footer button')].find(
       (b) => b.textContent?.trim() === 'Start rebase',
     ) as HTMLButtonElement;
     await fireEvent.click(start);
-    await vi.waitFor(() => expect(stopped).toHaveBeenCalledWith(said, false));
+    // With the repository it ran in, none here, the list having been set rather than read.
+    await vi.waitFor(() => expect(stopped).toHaveBeenCalledWith(said, false, ''));
     expect(done).not.toHaveBeenCalled();
   });
 
@@ -182,7 +194,7 @@ describe('what the picker calls the target', () => {
     const done = vi.fn();
     const stopped = vi.fn();
     const { container } = render(RebasePicker, {
-      props: { rebase, onDone: done, onStopped: stopped },
+      props: { rebase, onDone: done, onStopped: stopped, onRefused: () => {} },
     });
     const start = [...container.querySelectorAll('footer button')].find(
       (b) => b.textContent?.trim() === 'Start rebase',
@@ -201,7 +213,7 @@ describe('what the picker calls the target', () => {
     second.onto = `${long}~1`;
     second.items = [item('aaa', 'one')];
     const { container: box } = render(RebasePicker, {
-      props: { rebase: second, onDone: () => {}, onStopped: () => {} },
+      props: { rebase: second, onDone: () => {}, onStopped: () => {}, onRefused: () => {} },
     });
     const said = box.querySelector('header')?.textContent ?? '';
     expect(said).toContain('d38081e9~1');
@@ -221,7 +233,7 @@ describe('what the picker calls the target', () => {
       };
     });
     const rebase = new RebaseState();
-    const view = render(RebasePicker, { props: { rebase, onDone: () => {}, onStopped: () => {} } });
+    const view = render(RebasePicker, { props: { rebase, onDone: () => {}, onStopped: () => {}, onRefused: () => {} } });
     await rebase.load('/repo', 'main~3');
 
     expect(asked).toEqual([true]);
@@ -246,5 +258,50 @@ describe('what the picker calls the target', () => {
   it('offers no fold switch for a range without fixups', () => {
     const { container } = picker(three());
     expect(container.querySelector('.fold')).toBeNull();
+  });
+});
+
+describe('reading the range', () => {
+  /** An answer to `rebase_todo` that arrives when it is told to. */
+  function slow() {
+    const waiting: { onto: string; release: (items: TodoItem[]) => void }[] = [];
+    invoke.mockImplementation(
+      (_cmd: string, args: { onto: string }) =>
+        new Promise((resolve) => {
+          waiting.push({ onto: args.onto, release: (items) => resolve({ items }) });
+        }),
+    );
+    return waiting;
+  }
+
+  it('keeps the list of the range asked for last, whichever answer arrives last', async () => {
+    const waiting = slow();
+    const rebase = new RebaseState();
+    const first = rebase.load('/repo', 'old~1');
+    rebase.close();
+    const second = rebase.load('/repo', 'new~1');
+
+    waiting[1]?.release([item('nnn', 'new commit')]);
+    await second;
+    waiting[0]?.release([item('ooo', 'old commit'), item('ppp', 'older still')]);
+    await first;
+
+    // Started, this would have rebased onto new~1 with the commits of another range.
+    expect(rebase.onto).toBe('new~1');
+    expect(rebase.items.map((i) => i.summary)).toEqual(['new commit']);
+    expect(rebase.loading).toBe(false);
+  });
+
+  it('fills nothing in once the picker is closed', async () => {
+    const waiting = slow();
+    const rebase = new RebaseState();
+    const read = rebase.load('/repo', 'old~1');
+    rebase.close();
+
+    waiting[0]?.release([item('ooo', 'old commit')]);
+    await read;
+
+    expect(rebase.onto).toBeNull();
+    expect(rebase.items).toEqual([]);
   });
 });

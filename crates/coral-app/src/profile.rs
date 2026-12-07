@@ -281,10 +281,34 @@ impl Profiles {
 
 fn write(dir: &Path, registry: &Registry) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    std::fs::write(
-        dir.join("profiles.json"),
-        serde_json::to_vec_pretty(registry)?,
-    )
+    let mut json = serde_json::to_value(registry)?;
+    readable_by_2_0_0(registry, &mut json);
+    std::fs::write(dir.join("profiles.json"), serde_json::to_vec_pretty(&json)?)
+}
+
+// 2.0.0 reads a profile's ssh choice from `privateKey` and `useAgent` alone, and saves back
+// only what it read: written beside `signsIn`, a key outlives going back to it and forward.
+fn readable_by_2_0_0(registry: &Registry, json: &mut serde_json::Value) {
+    let Some(written) = json
+        .get_mut("profiles")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    for (profile, written) in registry.profiles.iter().zip(written) {
+        let Some(ssh) = written
+            .pointer_mut("/settings/ssh")
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        let choice = &profile.settings.ssh;
+        ssh.insert("privateKey".to_owned(), choice.key().into());
+        ssh.insert(
+            "useAgent".to_owned(),
+            (choice.signs_in == coral_core::ssh::SignsIn::Agent).into(),
+        );
+    }
 }
 
 /// The directory name for a profile called `name`.
@@ -496,24 +520,130 @@ pub async fn profile_apply_here(
 ) -> Result<IdentityScopes, IpcError> {
     let settings = profiles.read().current().settings.clone();
     let (runner, loc) = located(&path).await?;
-
-    if !settings.user.is_empty() {
-        loc.set_identity_local(&runner, &settings.user).await?;
-    }
-    if !settings.ssh.is_empty() {
-        loc.set_ssh_local(&runner, &settings.ssh).await?;
-    }
-    if !settings.signing.is_empty() {
-        loc.set_signing_local(
-            &runner,
-            &settings.signing,
-            signing_format(&runner, &loc, &settings).await,
-        )
-        .await?;
-    }
+    apply_here(&runner, &loc, &settings).await?;
     Ok(loc
         .identity_scopes(&runner, coral_core::config::AppConfig::default())
         .await?)
+}
+
+/// Writes what `settings` sets into the repository at `loc`, or, when any part of it would be
+/// refused, none of it: half a profile is commits under its name signed in with another's key.
+///
+/// # Errors
+/// The refusal of the first part that would be refused; otherwise git failures.
+pub async fn apply_here(
+    runner: &coral_core::process::GitRunner,
+    loc: &coral_core::repo::RepoLocation,
+    settings: &ProfileSettings,
+) -> Result<(), coral_core::error::CoralError> {
+    let ssh = if settings.ssh.is_empty() {
+        None
+    } else {
+        Some(ssh_from_profile(runner, loc, &settings.ssh).await?)
+    };
+    let user = identity_from_profile(runner, loc, &settings.user).await?;
+    let signing = signing_from_profile(runner, loc, &settings.signing).await?;
+    let format = signing_format(runner, loc, settings).await;
+    // The identity is written first and refused, if it is, before anything is written.
+    if let Some((own, ssh)) = &ssh {
+        loc.ssh_local_writable(runner, own, ssh).await?;
+    }
+    if let Some((own, signing)) = &signing {
+        loc.signing_local_writable(runner, own, signing, format)
+            .await?;
+    }
+    if let Some(user) = &user {
+        loc.set_identity_local(runner, user).await?;
+    }
+    if let Some((own, ssh)) = &ssh {
+        loc.edit_ssh_local(runner, own, ssh).await?;
+    }
+    if let Some((own, signing)) = &signing {
+        loc.edit_signing_local(runner, own, signing, format).await?;
+    }
+    Ok(())
+}
+
+// The identity a profile puts on a repository, `None` when it sets none: a half it leaves unset
+// is the repository's own, where an email alone unset the name.
+async fn identity_from_profile(
+    runner: &coral_core::process::GitRunner,
+    loc: &coral_core::repo::RepoLocation,
+    profile: &Identity,
+) -> Result<Option<Identity>, coral_core::error::CoralError> {
+    if profile.is_empty() {
+        return Ok(None);
+    }
+    let own = loc
+        .identity_scopes(runner, coral_core::config::AppConfig::default())
+        .await?
+        .local;
+    Ok(Some(Identity {
+        name: profile.name.clone().or(own.name),
+        email: profile.email.clone().or(own.email),
+    }))
+}
+
+// The repository's own signing, and what a profile puts over it, `None` when it sets none: a
+// setting it leaves unset is the repository's own, where a key alone unset its format, its
+// program and whether it signs.
+async fn signing_from_profile(
+    runner: &coral_core::process::GitRunner,
+    loc: &coral_core::repo::RepoLocation,
+    profile: &SigningOverrides,
+) -> Result<Option<(SigningOverrides, SigningOverrides)>, coral_core::error::CoralError> {
+    if profile.is_empty() {
+        return Ok(None);
+    }
+    let own = loc
+        .signing_scopes(runner, coral_core::config::AppConfig::default())
+        .await?
+        .local;
+    let over = SigningOverrides {
+        format: profile.format.or(own.format),
+        program: profile.program.clone().or_else(|| own.program.clone()),
+        key: profile.key.clone().or_else(|| own.key.clone()),
+        sign_commits: profile.sign_commits.or(own.sign_commits),
+        sign_tags: profile.sign_tags.or(own.sign_tags),
+    };
+    Ok(Some((own, over)))
+}
+
+/// The repository's own ssh settings, and what a profile puts over them: a profile that names no
+/// key leaves the repository's own, and its public half, where they are, and a helper it leaves
+/// unset is the repository's. Written as given, a profile kept from 1.9.4 with a helper alone
+/// unset the repository's own `core.sshCommand`. Saved as an edit of the first, so what the
+/// profile leaves is not touched: the working tree's own `config.worktree`, read as unset,
+/// was cleared to say so, and the whole profile refused over a file it never names.
+///
+/// # Errors
+/// Propagates git failures.
+pub async fn ssh_from_profile(
+    runner: &coral_core::process::GitRunner,
+    loc: &coral_core::repo::RepoLocation,
+    profile: &SshOverrides,
+) -> Result<(SshOverrides, SshOverrides), coral_core::error::CoralError> {
+    let own = loc
+        .ssh_scopes(runner, coral_core::config::AppConfig::default())
+        .await?
+        .local;
+    let credential_helper = profile
+        .credential_helper
+        .clone()
+        .or_else(|| own.credential_helper.clone());
+    let over = if profile.signs_in == coral_core::ssh::SignsIn::Inherit {
+        SshOverrides {
+            signs_in: own.signs_in.clone(),
+            public_key: own.public_key.clone(),
+            credential_helper,
+        }
+    } else {
+        SshOverrides {
+            credential_helper,
+            ..profile.clone()
+        }
+    };
+    Ok((own, over))
 }
 
 /// Stamps a repository that has just been made, where there is nothing to overwrite.

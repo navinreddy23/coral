@@ -34,15 +34,25 @@ export class ToastsState {
   #next = 1;
   #timers = new Map<number, ReturnType<typeof setTimeout>>();
 
-  /** How many are shown at once. Older ones fall off the top rather than filling the window. */
+  /**
+   * How many are shown at once. Older ones fall off the top rather than filling the window:
+   * those that go by themselves first, since one that waits to be dismissed went unread, and
+   * the newest too when it is the only one that would go by itself.
+   */
   static readonly MAX = 5;
 
   push(kind: ToastKind, title: string, detail = '', repo: string | null = null): number {
     const id = this.#next++;
-    this.items = [...this.items, { id, kind, title, detail, repo }].slice(-ToastsState.MAX);
+    const items = [...this.items, { id, kind, title, detail, repo }];
+    while (items.length > ToastsState.MAX) {
+      const passing = items.findIndex((t) => LIFETIME[t.kind] > 0);
+      const [gone] = items.splice(passing === -1 ? 0 : passing, 1);
+      if (gone !== undefined) this.#forget(gone.id);
+    }
+    this.items = items;
 
     const life = LIFETIME[kind];
-    if (life > 0) {
+    if (life > 0 && items.some((t) => t.id === id)) {
       this.#timers.set(
         id,
         setTimeout(() => this.dismiss(id), life),
@@ -52,12 +62,16 @@ export class ToastsState {
   }
 
   dismiss(id: number): void {
+    this.#forget(id);
+    this.items = this.items.filter((t) => t.id !== id);
+  }
+
+  #forget(id: number): void {
     const timer = this.#timers.get(id);
     if (timer !== undefined) {
       clearTimeout(timer);
       this.#timers.delete(id);
     }
-    this.items = this.items.filter((t) => t.id !== id);
   }
 
   clear(): void {
@@ -91,6 +105,17 @@ export function describe(
   if (conflicted) {
     // A push that comes back rejected has not conflicted with anything: the branch moved on
     // the remote while this one was being written, and the answer is to fetch, not to resolve.
+    // A lease refused as stale is the force doing its job: the remote moved after it was
+    // read, perhaps while the question about it was open, and nothing was overwritten.
+    if (/\(stale info\)/i.test(text)) {
+      return {
+        kind: 'warn',
+        title: `${what} was refused`,
+        detail:
+          'The remote moved after Coral read it, so nothing there was replaced. Fetch to see ' +
+          'what arrived, then push again.',
+      };
+    }
     const rejected = /\[rejected]|\[remote rejected]|non-fast-forward/i.test(text);
     if (rejected) return { kind: 'warn', title: `${what} was rejected`, detail: text };
     return { kind: 'warn', title: `${what} stopped on conflicts`, detail: whatIsLeftToSay(text) };

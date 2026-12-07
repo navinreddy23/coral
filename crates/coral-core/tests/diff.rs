@@ -921,3 +921,26 @@ async fn since_a_branch_named_like_a_folder_is_the_branch() {
         .unwrap();
     assert_eq!(files.len(), 1);
 }
+
+/// A revision the command line took after `--` reached diff-tree as an option:
+/// `--output=<file>` wrote the comparison over that file and said nothing differed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_compared_revision_spelled_like_an_option_is_not_read_as_one() {
+    let repo = TestRepo::new()
+        .write("a.txt", "one\n")
+        .commit("first")
+        .write("a.txt", "two\n")
+        .commit("second");
+    let dir = tempfile::tempdir().unwrap();
+    let kept = dir.path().join("kept.txt");
+    std::fs::write(&kept, "precious\n").unwrap();
+    let runner = GitRunner::discover().await.unwrap();
+    let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+
+    let option = format!("--output={}", kept.display());
+    let first = loc.compare(&runner, &option, "HEAD").await;
+    let second = loc.compare(&runner, "HEAD~1", &option).await;
+
+    assert!(first.is_err() && second.is_err(), "{first:?} {second:?}");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "precious\n");
+}

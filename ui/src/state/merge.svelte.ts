@@ -86,6 +86,11 @@ export class MergeState {
 
   #path = '';
 
+  /** The repository whose operation this is. */
+  get path(): string {
+    return this.#path;
+  }
+
   /**
    * True while git is mid-merge, mid-rebase, or otherwise stopped.
    *
@@ -321,10 +326,15 @@ export class MergeState {
    * commits with instead of the one git prepared.
    */
   async step(step: 'continue' | 'abort' | 'skip', message: string | null = null): Promise<boolean> {
+    const path = this.#path;
+    // Answered once another repository is shown, what git said is the step's own repository's:
+    // set on the one shown, its refusal was put right there, and the step run again there.
+    const current = () => this.#path === path && front.admits(path);
     this.busy = true;
     this.error = null;
     try {
-      const out = await operationStep(this.#path, step, step === 'continue' ? message : null);
+      const out = await operationStep(path, step, step === 'continue' ? message : null);
+      if (!current()) return out.completed;
       // Read first, so what is said is tied to the operation as it now stands.
       await this.#reload();
       this.nothingToRecord = !out.completed && emptied(out.message);
@@ -333,6 +343,7 @@ export class MergeState {
       this.#stoppedFor = identity(this.operation);
       return out.completed;
     } catch (e) {
+      if (!current()) return false;
       // Read again first: the read clears the error, and a refusal set before it vanished.
       await this.#reload();
       this.error = messageOf(e);

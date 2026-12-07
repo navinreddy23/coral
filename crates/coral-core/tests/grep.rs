@@ -141,3 +141,67 @@ async fn stops_at_the_most_it_will_hold_and_says_there_was_more() {
     assert_eq!(found.matches.len(), MOST);
     assert!(found.more);
 }
+
+/// A revision the command line took after `--` reached git as an option, and
+/// `--open-files-in-pager=<command>` ran the command over what was found.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_revision_spelled_like_an_option_is_not_read_as_one() {
+    let repo = TestRepo::new().write("a.txt", "count\n").commit("first");
+    let mark = repo.path().join("mark");
+    let (runner, loc) = open(&repo).await;
+
+    let rev = format!("--open-files-in-pager=touch {}", mark.display());
+    let _ = loc
+        .grep(&runner, &rev, &query("count", GrepPattern::Fixed))
+        .await;
+    assert!(!mark.exists());
+}
+
+/// Paths read from a folder are git's to place there, magic included: joined to the folder as
+/// text, `:!foo.txt` ran from the top and kept the folder's own `foo.txt`, `:(icase)` found the
+/// top's file, and a folder named `[id]` matched `d` and `i` as a pattern.
+#[tokio::test]
+async fn paths_read_from_a_folder_are_placed_there_as_git_places_them() {
+    let repo = TestRepo::new()
+        .write("foo.txt", "needle\n")
+        .write("FOO.md", "needle\n")
+        .write("sub/foo.txt", "needle\n")
+        .write("sub/bar.txt", "needle\n")
+        .write("sub/FOO.md", "needle\n")
+        .write("[id]/x.c", "needle\n")
+        .write("d/x.c", "needle\n")
+        .commit("first");
+    let (runner, loc) = open(&repo).await;
+    let paths = |folder: &str, specs: &[&str]| {
+        let query = GrepQuery {
+            paths: specs.iter().map(|s| (*s).to_owned()).collect(),
+            ..query("needle", GrepPattern::Fixed)
+        };
+        let (runner, loc, folder) = (&runner, &loc, std::path::PathBuf::from(folder));
+        async move {
+            let found = loc
+                .grep_from(runner, &folder, "HEAD", &query)
+                .await
+                .unwrap();
+            found
+                .matches
+                .into_iter()
+                .map(|m| m.path.to_string())
+                .collect::<Vec<_>>()
+        }
+    };
+
+    assert_eq!(
+        paths("sub", &[":!foo.txt"]).await,
+        ["sub/FOO.md", "sub/bar.txt"]
+    );
+    assert_eq!(paths("sub", &[":(icase)foo.md"]).await, ["sub/FOO.md"]);
+    assert_eq!(
+        paths("sub", &[]).await,
+        ["sub/FOO.md", "sub/bar.txt", "sub/foo.txt"]
+    );
+    assert_eq!(paths("sub", &[":/foo.txt"]).await, ["foo.txt"]);
+    assert_eq!(paths("[id]", &["*.c"]).await, ["[id]/x.c"]);
+    assert_eq!(paths("", &["foo.txt"]).await, ["foo.txt"]);
+}

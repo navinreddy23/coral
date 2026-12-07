@@ -4,7 +4,7 @@ use coral_core::CoralError;
 use coral_core::ops::{CommitOpts, MergeMode, OpAction, OpOutcome, ResetMode};
 use coral_core::process::GitRunner;
 use coral_core::repo::RepoLocation;
-use coral_core::undo::Journal;
+use coral_core::undo::{Journal, Restore};
 
 /// CLI mirrors of the engine enums. The engine deliberately does not depend on clap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -111,7 +111,22 @@ impl crate::output::Human for OpOutcome {
 ///
 /// The snapshot is taken before and after every mutation, so undo works for operations the
 /// journal has no special knowledge of.
-async fn journaled<T, F, Fut>(path: &Path, label: &str, f: F) -> Result<T, CoralError>
+pub(crate) async fn journaled<T, F, Fut>(path: &Path, label: &str, f: F) -> Result<T, CoralError>
+where
+    F: FnOnce(GitRunner, RepoLocation) -> Fut,
+    Fut: Future<Output = Result<T, CoralError>>,
+{
+    journaled_as(path, label, Restore::Worktree, f).await
+}
+
+// `restore` is how an undo leaves the files. A commit keeps its change, staged, as the window
+// journals it: undone as any other write, it wrote the parent over what had been committed.
+async fn journaled_as<T, F, Fut>(
+    path: &Path,
+    label: &str,
+    restore: Restore,
+    f: F,
+) -> Result<T, CoralError>
 where
     F: FnOnce(GitRunner, RepoLocation) -> Fut,
     Fut: Future<Output = Result<T, CoralError>>,
@@ -120,11 +135,17 @@ where
     let loc = RepoLocation::discover(&runner, path).await?;
     let before = loc.snapshot_refs(&runner).await?;
 
-    let result = f(runner.clone(), loc.clone()).await?;
+    // Journaled whether it failed or not: one that failed after moving a ref still moved it,
+    // as a checkout whose post-checkout hook fails has switched. See githooks(5).
+    let result = f(runner.clone(), loc.clone()).await;
 
-    let after = loc.snapshot_refs(&runner).await?;
-    loc.journal_change(label, before, after, coral_core::undo::Restore::Worktree)?;
-    Ok(result)
+    let journaled = match loc.snapshot_refs(&runner).await {
+        Ok(after) => loc.journal_change(label, before, after, restore),
+        Err(e) => Err(e),
+    };
+    let done = result?;
+    journaled?;
+    Ok(done)
 }
 
 /// Records a commit.
@@ -132,11 +153,9 @@ where
 /// # Errors
 /// Propagates git failures.
 pub async fn commit(path: &Path, opts: CommitOpts) -> Result<Done, CoralError> {
-    let oid = journaled(
-        path,
-        "commit",
-        |r, l| async move { l.commit(&r, &opts).await },
-    )
+    let oid = journaled_as(path, "commit", Restore::KeepChanges, |r, l| async move {
+        l.commit(&r, &opts).await
+    })
     .await?;
     Ok(Done {
         what: "committed".into(),

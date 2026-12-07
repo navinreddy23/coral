@@ -9,10 +9,10 @@
 </script>
 
 <script lang="ts">
-  import { modal } from './modal';
+  import { closesOnEscape, modal } from './modal';
   import { handBackFocus } from './handback.svelte';
   import Close from './Close.svelte';
-  import { baseName, submodulePath } from './path';
+  import { baseName, nameFromUrl } from './path';
   import type { SshKey } from '../ipc/types';
 
   const {
@@ -37,7 +37,7 @@
   let branch = $state('');
   let key = $state('');
 
-  const path = $derived(pathTyped ? typedPath : submodulePath(url));
+  const path = $derived(pathTyped ? typedPath : nameFromUrl(url));
 
   /**
    * A path on this machine, which git refuses to clone into a submodule unless told otherwise
@@ -66,16 +66,10 @@
     add();
   }
 
-  function onKey(event: KeyboardEvent) {
-    if (event.key === 'Escape') onClose();
-  }
-
   handBackFocus();
 </script>
 
-<svelte:window onkeydown={onKey} />
-
-<div class="sheet" role="dialog" {@attach modal} aria-modal="true" aria-label="Add a submodule">
+<div class="sheet" role="dialog" {@attach modal} {@attach closesOnEscape(() => onClose())} aria-modal="true" aria-label="Add a submodule">
   <header>
     <span class="glyph" aria-hidden="true">◱</span>
     <h2>Add a submodule</h2>

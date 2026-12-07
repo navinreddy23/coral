@@ -76,6 +76,9 @@ export async function terminalListen(
   }
   const data = await listen<string>(`terminal://${id}`, (e) => onData(e.payload));
   const closed = await listen(`terminal://${id}/closed`, () => onClosed());
+  // The shell's output is held until now: sent before these were listening, it went nowhere.
+  // A terminal closed meanwhile has nothing left to hold.
+  await invoke<void>('terminal_listening', { id }).catch(() => undefined);
   return () => {
     data();
     closed();

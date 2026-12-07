@@ -44,7 +44,6 @@ export function keysOf(id: string): string | null {
   return BINDINGS.find((binding) => binding.id === id)?.keys ?? null;
 }
 
-/** True when the primary modifier is held, and no other. Ctrl on Linux and Windows. */
 /**
  * A browser key event as the bindings read it.
  *
@@ -68,6 +67,7 @@ export function keyEventOf(event: {
   };
 }
 
+/** True when the primary modifier is held, and no other. Ctrl on Linux and Windows. */
 function primary(e: KeyEvent): boolean {
   return (e.ctrl || e.meta) && !e.alt;
 }
@@ -217,9 +217,14 @@ export function resolve(e: KeyEvent, context: Context): Binding | null {
   );
 }
 
-/** Whether the event came from somewhere that swallows plain keys. */
+/**
+ * Whether the event came from somewhere that swallows plain keys.
+ *
+ * A `<select>` too: its arrows choose an option and its letters jump to one, and on a rebase
+ * step "s" for squash staged a file instead.
+ */
 export function isTextTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }

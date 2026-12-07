@@ -137,3 +137,29 @@ fn an_identity_that_sets_nothing_says_so() {
         .is_empty()
     );
 }
+
+/// A key set twice at one level made git refuse the write with exit 5, which was taken as
+/// success: the form said saved and git went on using the old value.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_set_twice_at_its_level_is_replaced_by_one() {
+    let (repo, _home) = hermetic();
+    repo.git(["config", "--local", "--add", "user.name", "Old One"]);
+    repo.git(["config", "--local", "--add", "user.name", "Old Two"]);
+    let runner = GitRunner::discover().await.unwrap();
+    let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+
+    loc.set_identity_local(
+        &runner,
+        &Identity {
+            name: Some("New".to_owned()),
+            email: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        repo.git(["config", "--local", "--get-all", "user.name"]),
+        "New"
+    );
+}

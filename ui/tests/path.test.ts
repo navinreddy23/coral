@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { beside, elidePath, elideRef, submodulePath } from '../src/app/path';
+import { beside, elidePath, elideRef, nameFromUrl } from '../src/app/path';
 
 describe('elidePath', () => {
   it('leaves a path that fits alone', () => {
@@ -130,30 +130,58 @@ describe('the name at the end of a path', () => {
   });
 });
 
-describe('submodulePath', () => {
+describe('nameFromUrl', () => {
   it('is the last component of the URL, as git chooses it', () => {
-    expect(submodulePath('https://github.com/owner/lib.git')).toBe('lib');
-    expect(submodulePath('https://github.com/owner/lib')).toBe('lib');
-    expect(submodulePath('ssh://git@host:2222/owner/lib.git')).toBe('lib');
+    expect(nameFromUrl('https://github.com/owner/lib.git')).toBe('lib');
+    expect(nameFromUrl('https://github.com/owner/lib')).toBe('lib');
+    expect(nameFromUrl('ssh://git@host:2222/owner/lib.git')).toBe('lib');
   });
 
   it('treats the colon of a scp-style URL as a separator', () => {
-    expect(submodulePath('git@github.com:owner/lib.git')).toBe('lib');
-    expect(submodulePath('host:lib.git')).toBe('lib');
+    expect(nameFromUrl('git@github.com:owner/lib.git')).toBe('lib');
+    expect(nameFromUrl('host:lib.git')).toBe('lib');
   });
 
   it('drops trailing slashes and a trailing .git directory', () => {
-    expect(submodulePath('/srv/git/lib.git/')).toBe('lib');
-    expect(submodulePath('/srv/git/lib/.git')).toBe('lib');
-    expect(submodulePath('C:\\repos\\lib.git')).toBe('lib');
+    expect(nameFromUrl('/srv/git/lib.git/')).toBe('lib');
+    expect(nameFromUrl('/srv/git/lib/.git')).toBe('lib');
+    expect(nameFromUrl('C:\\repos\\lib.git')).toBe('lib');
   });
 
   it('follows a relative URL to its last step', () => {
-    expect(submodulePath('../lib.git')).toBe('lib');
+    expect(nameFromUrl('../lib.git')).toBe('lib');
+  });
+
+  it('drops the port after a host with no path, as git does', () => {
+    expect(nameFromUrl('host:2222')).toBe('host');
+    expect(nameFromUrl('/foo/bar:2222.git')).toBe('2222');
+  });
+
+  it('skips everything up to the last @ before the path', () => {
+    expect(nameFromUrl('ssh://someone@host')).toBe('host');
+    expect(nameFromUrl('ssh://a@b@host')).toBe('host');
+  });
+
+  it('turns control characters and runs of spaces into one space, as git does', () => {
+    expect(nameFromUrl('/x/my  repo.git')).toBe('my repo');
+    expect(nameFromUrl('/x/\ttab.git')).toBe('tab');
+    expect(nameFromUrl('/x/a\u0001b.git')).toBe('a b');
+  });
+
+  it("takes off the end only git's own spaces, ASCII and without \\v or \\f", () => {
+    expect(nameFromUrl('/x/nb.git\u00a0')).toBe('nb.git\u00a0');
+    expect(nameFromUrl('/x/nel\u0085')).toBe('nel\u0085');
+    expect(nameFromUrl('/x/sub/.git\u00a0')).toBe('.git\u00a0');
+    expect(nameFromUrl('/x/x3.git\u000b')).toBe('x3.git');
+    expect(nameFromUrl('/x/y.git\r\n')).toBe('y');
+  });
+
+  it('is empty for a last part after a colon, which git refuses', () => {
+    expect(nameFromUrl('/path/a:')).toBe('');
   });
 
   it('is empty for nothing yet typed', () => {
-    expect(submodulePath('')).toBe('');
-    expect(submodulePath('   ')).toBe('');
+    expect(nameFromUrl('')).toBe('');
+    expect(nameFromUrl('   ')).toBe('');
   });
 });

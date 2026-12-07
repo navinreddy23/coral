@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { modal } from '../src/app/modal';
+import { closesOnEscape, modal } from '../src/app/modal';
 
 /** A toolbar button behind, with the focus, and a dialog over it. */
 function scene(dialog: string) {
@@ -56,6 +56,25 @@ describe('a dialog', () => {
     detach();
   });
 
+  it('keeps Shift+Tab inside as WebKitGTK reports it', () => {
+    // Shift makes Tab GTK's ISO_Left_Tab, which WebKitGTK 2.52 gives as key "Unidentified" on
+    // the Tab key's code. Read as no Tab, Shift+Tab left every dialog in the window on Linux
+    // for whatever was behind it.
+    const dialog = scene('<button id="a">A</button><button id="b">B</button>');
+    const detach = modal(dialog);
+    const linux = new KeyboardEvent('keydown', {
+      key: 'Unidentified',
+      code: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    (document.activeElement ?? document.body).dispatchEvent(linux);
+    expect(linux.defaultPrevented).toBe(true);
+    expect(focused()).toBe('b');
+    detach();
+  });
+
   it('brings a Tab pressed behind it back inside', () => {
     const dialog = scene('<button id="a">A</button>');
     const detach = modal(dialog);
@@ -80,5 +99,43 @@ describe('a dialog', () => {
     (document.getElementById('m') as HTMLElement).focus();
     expect(tab().defaultPrevented).toBe(false);
     off();
+  });
+});
+
+describe('Escape', () => {
+  const escape = (prevented = false) => {
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    if (prevented) event.preventDefault();
+    window.dispatchEvent(event);
+  };
+
+  it('closes the dialog on top alone', () => {
+    // Every dialog listened on the window for itself, and one Escape closed a question and
+    // Preferences beneath it.
+    document.body.innerHTML = '<div id="under"><button>A</button></div><div id="over"><button>B</button></div>';
+    const under = document.getElementById('under') as HTMLElement;
+    const over = document.getElementById('over') as HTMLElement;
+    const closeUnder = vi.fn();
+    const detach = [modal(under), closesOnEscape(closeUnder)(under), modal(over)];
+
+    escape();
+    expect(closeUnder).not.toHaveBeenCalled();
+
+    detach.pop()?.();
+    escape();
+    expect(closeUnder).toHaveBeenCalledOnce();
+    detach.forEach((d) => d());
+  });
+
+  it('leaves an Escape something in the dialog already took', () => {
+    document.body.innerHTML = '<div id="only"><button>A</button></div>';
+    const only = document.getElementById('only') as HTMLElement;
+    const close = vi.fn();
+    const detach = [modal(only), closesOnEscape(close)(only)];
+
+    escape(true);
+
+    expect(close).not.toHaveBeenCalled();
+    detach.forEach((d) => d());
   });
 });

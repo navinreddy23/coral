@@ -190,6 +190,11 @@ export class CommitState {
     this.caretWanted = false;
   }
 
+  /** Clears the draft if it still says `message`, which went into a commit. */
+  clearIfStill(message: string): void {
+    if (this.message === message) this.clear();
+  }
+
   clear(): void {
     this.#blank();
     this.amend = false;

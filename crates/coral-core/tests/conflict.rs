@@ -1,6 +1,7 @@
 //! The conflict engine. The central claim under test is that blocks are rebuilt from the index
 //! stages, so what the user sees does not depend on their `merge.conflictStyle`.
 
+use coral_core::CoralError;
 use coral_core::conflict::{Block, Blocks, Resolution, Take, Whole};
 use coral_core::process::GitRunner;
 use coral_core::repo::{OpState, RepoLocation};
@@ -204,6 +205,320 @@ async fn taking_an_absent_side_is_refused() {
         .unwrap_err();
     assert_eq!(err.code(), "refused");
     assert!(err.to_string().contains("delete it instead"));
+}
+
+// A submodule moved on main and dropped on `side`, the merge of `side` stopped on it, and the
+// submodule checked out.
+fn submodule_dropped_on_one_side() -> TestRepo {
+    let file = ["-c", "protocol.file.allow=always"];
+    let src = TestRepo::new().write("s", "1\n").commit("s1");
+    let first = src.git(["rev-parse", "HEAD"]).trim().to_owned();
+    let src = src.write("s", "2\n").commit("s2");
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("base");
+    repo.git(
+        [
+            &file[..],
+            &[
+                "submodule",
+                "add",
+                "--quiet",
+                src.path().to_str().unwrap(),
+                "sub",
+            ],
+        ]
+        .concat(),
+    );
+    repo.git(["-C", "sub", "checkout", "--quiet", &first]);
+    repo.git(["add", "sub"]);
+    repo.git(["commit", "--quiet", "-m", "add sub"]);
+    repo.git(["checkout", "--quiet", "-b", "side"]);
+    repo.git(["rm", "--quiet", "sub"]);
+    repo.git(["commit", "--quiet", "-m", "side drops sub"]);
+    repo.git(["checkout", "--quiet", "main"]);
+    repo.git([&file[..], &["submodule", "update", "--quiet", "--init"]].concat());
+    repo.git(["-C", "sub", "checkout", "--quiet", "main"]);
+    repo.git(["add", "sub"]);
+    repo.git(["commit", "--quiet", "-m", "main moves sub"]);
+    let merged = repo.command(["merge", "side"]).output().unwrap();
+    assert!(!merged.status.success(), "the merge stops on sub");
+    drop(src);
+    repo
+}
+
+/// Left deleted, a submodule with an edit and a file of its own in it went with them: `git rm
+/// -f` took its folder, and they were nowhere else. git refuses that loss without `-f`.
+#[tokio::test]
+async fn a_submodule_with_work_in_it_is_not_left_deleted() {
+    let repo = submodule_dropped_on_one_side();
+    std::fs::write(repo.path().join("sub/s"), "2\nwip, not committed\n").unwrap();
+    std::fs::write(repo.path().join("sub/notes.txt"), "only copy\n").unwrap();
+    let (runner, loc) = open(&repo).await;
+
+    let left = loc.resolve(&runner, "sub", &Resolution::Delete).await;
+
+    assert!(left.is_err(), "{left:?}");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("sub/s")).unwrap(),
+        "2\nwip, not committed\n"
+    );
+    assert!(repo.path().join("sub/notes.txt").exists());
+}
+
+/// One with nothing of its own in it is left deleted as any file is.
+#[tokio::test]
+async fn a_submodule_with_nothing_of_its_own_in_it_is_left_deleted() {
+    let repo = submodule_dropped_on_one_side();
+    let (runner, loc) = open(&repo).await;
+
+    loc.resolve(&runner, "sub", &Resolution::Delete)
+        .await
+        .unwrap();
+
+    assert_eq!(repo.git(["diff", "--name-only", "--diff-filter=U"]), "");
+    assert_eq!(repo.git(["ls-files", "--", "sub"]), "");
+}
+
+// `side` dropped the submodule and main moved it, and the merge stopped on it with the folder
+// still checked out, as git leaves one with files in it: merged into `side` when `ours_dropped`,
+// into main otherwise. Embedded, the submodule's repository is inside its folder, as `git
+// submodule add` leaves an existing clone.
+fn submodule_dropped(ours_dropped: bool, embedded: bool) -> TestRepo {
+    let file = ["-c", "protocol.file.allow=always"];
+    let src = TestRepo::new().write("s", "1\n").commit("s1");
+    let first = src.git(["rev-parse", "HEAD"]).trim().to_owned();
+    let src = src.write("s", "2\n").commit("s2");
+    let url = src.path().to_str().unwrap().to_owned();
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("base");
+    if embedded {
+        repo.git([&file[..], &["clone", "--quiet", &url, "sub"]].concat());
+    }
+    repo.git([&file[..], &["submodule", "add", "--quiet", &url, "sub"]].concat());
+    repo.git(["-C", "sub", "checkout", "--quiet", &first]);
+    repo.git(["add", "sub"]);
+    repo.git(["commit", "--quiet", "-m", "add sub"]);
+    repo.git(["checkout", "--quiet", "-b", "side"]);
+    repo.git(["rm", "--quiet", "--cached", "sub"]);
+    repo.git(["commit", "--quiet", "-m", "side drops sub"]);
+    repo.git(["checkout", "--quiet", "main"]);
+    repo.git(["-C", "sub", "checkout", "--quiet", "main"]);
+    repo.git(["add", "sub"]);
+    repo.git(["commit", "--quiet", "-m", "main moves sub"]);
+    let (at, from) = if ours_dropped {
+        ("side", "main")
+    } else {
+        ("main", "side")
+    };
+    repo.git(["checkout", "--quiet", at]);
+    let merged = repo.command(["merge", from]).output().unwrap();
+    assert!(!merged.status.success(), "the merge stops on sub");
+    assert!(
+        repo.path().join("sub/s").exists(),
+        "the folder is still there"
+    );
+    drop(src);
+    repo
+}
+
+/// Our side's entry is the one git checks a submodule's work through before taking it (rm.c,
+/// `get_ours_cache_pos`): with none, `git rm` took the folder with an edit and a file of its own.
+#[tokio::test]
+async fn a_submodule_our_side_dropped_is_not_left_deleted_with_work_in_it() {
+    let repo = submodule_dropped(true, false);
+    std::fs::write(repo.path().join("sub/s"), "2\nwip, not committed\n").unwrap();
+    std::fs::write(repo.path().join("sub/notes.txt"), "only copy\n").unwrap();
+    let (runner, loc) = open(&repo).await;
+
+    let left = loc.resolve(&runner, "sub", &Resolution::Delete).await;
+
+    assert!(matches!(left, Err(CoralError::Refused { .. })), "{left:?}");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("sub/s")).unwrap(),
+        "2\nwip, not committed\n"
+    );
+    assert!(repo.path().join("sub/notes.txt").exists());
+}
+
+/// A submodule whose repository is inside its folder went whole, commits made only there too.
+#[tokio::test]
+async fn a_submodule_holding_its_own_repository_is_not_left_deleted() {
+    let repo = submodule_dropped(true, true);
+    assert!(repo.path().join("sub/.git").is_dir());
+    let (runner, loc) = open(&repo).await;
+
+    let left = loc.resolve(&runner, "sub", &Resolution::Delete).await;
+
+    assert!(matches!(left, Err(CoralError::Refused { .. })), "{left:?}");
+    assert!(repo.path().join("sub/.git/HEAD").is_file());
+}
+
+/// A submodule of its own kept the same way, with nothing else in the folder, went too.
+#[tokio::test]
+async fn a_submodule_holding_a_nested_repository_is_not_left_deleted() {
+    let repo = submodule_dropped(true, false);
+    let inner = TestRepo::new().write("i", "i\n").commit("i");
+    let url = inner.path().to_str().unwrap();
+    let file = ["-C", "sub", "-c", "protocol.file.allow=always"];
+    repo.git([&file[..], &["clone", "--quiet", url, "inner"]].concat());
+    repo.git([&file[..], &["submodule", "add", "--quiet", url, "inner"]].concat());
+    repo.git(["-C", "sub", "commit", "--quiet", "-m", "inner"]);
+    assert_eq!(repo.git(["-C", "sub", "status", "--porcelain"]), "");
+    let (runner, loc) = open(&repo).await;
+
+    let left = loc.resolve(&runner, "sub", &Resolution::Delete).await;
+
+    assert!(matches!(left, Err(CoralError::Refused { .. })), "{left:?}");
+    assert!(repo.path().join("sub/inner/.git/HEAD").is_file());
+}
+
+/// Not checked out here, its folder empty, there is nothing to lose.
+#[tokio::test]
+async fn a_submodule_our_side_dropped_not_checked_out_is_left_deleted() {
+    let repo = submodule_dropped(true, false);
+    std::fs::remove_dir_all(repo.path().join("sub")).unwrap();
+    std::fs::create_dir(repo.path().join("sub")).unwrap();
+    let (runner, loc) = open(&repo).await;
+
+    loc.resolve(&runner, "sub", &Resolution::Delete)
+        .await
+        .unwrap();
+
+    assert_eq!(repo.git(["diff", "--name-only", "--diff-filter=U"]), "");
+}
+
+/// Where our side kept it, git moves a repository kept in its folder into ours before taking
+/// the folder, so that is left to git.
+#[tokio::test]
+async fn a_submodule_our_side_kept_is_left_deleted_with_its_repository_moved_aside() {
+    let repo = submodule_dropped(false, true);
+    let (runner, loc) = open(&repo).await;
+
+    loc.resolve(&runner, "sub", &Resolution::Delete)
+        .await
+        .unwrap();
+
+    assert!(!repo.path().join("sub").exists());
+    assert!(repo.path().join(".git/modules/sub/HEAD").is_file());
+}
+
+/// Nothing of its own in it, it is left deleted, folder and all.
+#[tokio::test]
+async fn a_submodule_our_side_dropped_with_nothing_in_it_is_left_deleted() {
+    let repo = submodule_dropped(true, false);
+    let (runner, loc) = open(&repo).await;
+
+    loc.resolve(&runner, "sub", &Resolution::Delete)
+        .await
+        .unwrap();
+
+    assert_eq!(repo.git(["diff", "--name-only", "--diff-filter=U"]), "");
+    assert!(!repo.path().join("sub").exists());
+}
+
+/// A folder that is a link to a work tree elsewhere was read through it and found clean, and
+/// `git rm` followed it too: everything where it pointed went, that tree's `.git` with it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_submodule_whose_folder_is_a_link_is_not_left_deleted() {
+    let repo = submodule_dropped(true, false);
+    let elsewhere = TestRepo::new();
+    let target = elsewhere.path().join("sub");
+    std::fs::rename(repo.path().join("sub"), &target).unwrap();
+    let gitdir = repo.path().join(".git/modules/sub");
+    std::fs::write(
+        target.join(".git"),
+        format!("gitdir: {}\n", gitdir.display()),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&target, repo.path().join("sub")).unwrap();
+    assert_eq!(repo.git(["-C", "sub", "status", "--porcelain"]), "");
+    let (runner, loc) = open(&repo).await;
+
+    let left = loc.resolve(&runner, "sub", &Resolution::Delete).await;
+
+    assert!(matches!(left, Err(CoralError::Refused { .. })), "{left:?}");
+    assert!(target.join("s").is_file());
+    assert!(target.join(".git").is_file());
+}
+
+/// Where our side kept it, `git rm` checks it with ignored files skipped (rm.c,
+/// `SUBMODULE_REMOVAL_IGNORE_IGNORED_UNTRACKED`): a repository the submodule ignores went with
+/// it, its history nowhere else.
+#[tokio::test]
+async fn a_submodule_our_side_kept_holding_an_ignored_repository_is_not_left_deleted() {
+    let repo = submodule_dropped(false, false);
+    std::fs::create_dir_all(repo.path().join("sub/vendor/tool")).unwrap();
+    repo.git(["-C", "sub/vendor/tool", "init", "--quiet"]);
+    let info = repo.path().join(".git/modules/sub/info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("exclude"), "vendor/\n").unwrap();
+    assert_eq!(repo.git(["-C", "sub", "status", "--porcelain"]), "");
+    let (runner, loc) = open(&repo).await;
+
+    let left = loc.resolve(&runner, "sub", &Resolution::Delete).await;
+
+    assert!(matches!(left, Err(CoralError::Refused { .. })), "{left:?}");
+    assert!(repo.path().join("sub/vendor/tool/.git/HEAD").is_file());
+}
+
+/// An edit `git status` takes on trust, a local setting kept out of commits with
+/// `--assume-unchanged`, went with the folder as no work at all.
+#[tokio::test]
+async fn a_submodule_with_an_edit_marked_unchanged_is_not_left_deleted() {
+    let repo = submodule_dropped(true, false);
+    repo.git(["-C", "sub", "update-index", "--assume-unchanged", "s"]);
+    std::fs::write(repo.path().join("sub/s"), "kept out of commits\n").unwrap();
+    assert_eq!(repo.git(["-C", "sub", "status", "--porcelain"]), "");
+    let (runner, loc) = open(&repo).await;
+
+    let left = loc.resolve(&runner, "sub", &Resolution::Delete).await;
+
+    assert!(matches!(left, Err(CoralError::Refused { .. })), "{left:?}");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("sub/s")).unwrap(),
+        "kept out of commits\n"
+    );
+}
+
+/// A path with no conflict is refused whatever the resolution: deleted, a mistyped name took a
+/// file nobody asked about with its edits, and written over or staged, so did what it held.
+#[tokio::test]
+async fn a_path_with_no_conflict_is_refused_and_left_as_it_is() {
+    let repo = conflicted();
+    std::fs::write(repo.path().join("notes.txt"), "kept\n").unwrap();
+    repo.git(["add", "notes.txt"]);
+    std::fs::write(repo.path().join("notes.txt"), "unsaved edit\n").unwrap();
+    let (runner, loc) = open(&repo).await;
+
+    for resolution in [
+        Resolution::Delete,
+        Resolution::Content("written over\n".into()),
+        Resolution::Kept,
+        Resolution::TakeOurs,
+    ] {
+        let err = loc
+            .resolve(&runner, "notes.txt", &resolution)
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.code(), "refused", "{resolution:?}");
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("notes.txt")).unwrap(),
+            "unsaved edit\n",
+            "{resolution:?}"
+        );
+        assert_eq!(
+            repo.git(["diff", "--cached", "--name-status", "--", "notes.txt"]),
+            "A\tnotes.txt",
+            "{resolution:?}"
+        );
+    }
+    // A folder holding conflicts is not one: deleted, it took every file in it.
+    let err = loc
+        .resolve(&runner, ".", &Resolution::Delete)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "refused");
+    assert!(repo.path().join("notes.txt").exists());
 }
 
 #[tokio::test]
@@ -808,34 +1123,7 @@ async fn a_path_git_lfs_holds_has_no_blocks_to_pick_between() {
 /// finished in the window at all.
 #[tokio::test]
 async fn a_conflicted_submodule_is_settled_by_taking_one_of_the_two_commits() {
-    let inner = TestRepo::new().write("lib.txt", "base").commit("base");
-    let base = inner.git(["rev-parse", "HEAD"]);
-    inner.git(["checkout", "--quiet", "-b", "left"]);
-    let inner = inner.write("lib.txt", "left").commit("left");
-    let left = inner.git(["rev-parse", "HEAD"]);
-    inner.git(["checkout", "--quiet", "-b", "right", &base]);
-    let inner = inner.write("lib.txt", "right").commit("right");
-    let right = inner.git(["rev-parse", "HEAD"]);
-    inner.git(["checkout", "--quiet", "--detach", &base]);
-
-    let repo = TestRepo::new().write("a.txt", "a").commit("first");
-    repo.git([
-        "-c",
-        "protocol.file.allow=always",
-        "submodule",
-        "add",
-        inner.path().to_str().unwrap(),
-        "sub",
-    ]);
-    let repo = repo.commit("add the submodule");
-
-    repo.git(["checkout", "--quiet", "-b", "side"]);
-    repo.git(["-C", "sub", "checkout", "--quiet", &left]);
-    let repo = repo.commit("side moves it");
-    repo.git(["checkout", "--quiet", "main"]);
-    repo.git(["-C", "sub", "checkout", "--quiet", &right]);
-    let repo = repo.commit("main moves it");
-    repo.command(["merge", "side"]).output().unwrap();
+    let (repo, _, left) = submodule_moved_both_ways();
 
     let (runner, loc) = open(&repo).await;
     let files = loc.conflicts(&runner).await.unwrap();
@@ -854,6 +1142,101 @@ async fn a_conflicted_submodule_is_settled_by_taking_one_of_the_two_commits() {
     assert_eq!(repo.git(["status", "--porcelain"]), "M  sub");
     let conflicts = loc.conflicts(&runner).await.unwrap();
     assert!(conflicts.is_empty(), "{conflicts:?}");
+}
+
+/// A branch in the submodule named as the side's commit is spelled is what `checkout` takes
+/// first: its commit was recorded, and checked out, for the side asked for.
+#[tokio::test]
+async fn a_side_of_a_submodule_is_its_commit_whatever_a_branch_there_is_named() {
+    let (repo, base, left) = submodule_moved_both_ways();
+    repo.git([
+        "-C",
+        "sub",
+        "update-ref",
+        &format!("refs/heads/{left}"),
+        &base,
+    ]);
+    let (runner, loc) = open(&repo).await;
+
+    loc.resolve(&runner, "sub", &Resolution::TakeTheirs)
+        .await
+        .unwrap();
+
+    assert_eq!(repo.git(["rev-parse", ":sub"]), left);
+    assert_eq!(repo.git(["-C", "sub", "rev-parse", "HEAD"]), left);
+}
+
+// A submodule moved to `left` on `side` and to `right` on main from `base`, and the merge of
+// `side` stopped on it. With the base's and `left`'s ids.
+fn submodule_moved_both_ways() -> (TestRepo, String, String) {
+    submodule_moved_both_ways_at("sub")
+}
+
+fn submodule_moved_both_ways_at(at: &str) -> (TestRepo, String, String) {
+    let inner = TestRepo::new().write("lib.txt", "base").commit("base");
+    let base = inner.git(["rev-parse", "HEAD"]);
+    inner.git(["checkout", "--quiet", "-b", "left"]);
+    let inner = inner.write("lib.txt", "left").commit("left");
+    let left = inner.git(["rev-parse", "HEAD"]);
+    inner.git(["checkout", "--quiet", "-b", "right", &base]);
+    let inner = inner.write("lib.txt", "right").commit("right");
+    let right = inner.git(["rev-parse", "HEAD"]);
+    inner.git(["checkout", "--quiet", "--detach", &base]);
+
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    repo.git([
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        inner.path().to_str().unwrap(),
+        at,
+    ]);
+    let repo = repo.commit("add the submodule");
+
+    repo.git(["checkout", "--quiet", "-b", "side"]);
+    repo.git(["-C", at, "checkout", "--quiet", &left]);
+    let repo = repo.commit("side moves it");
+    repo.git(["checkout", "--quiet", "main"]);
+    repo.git(["-C", at, "checkout", "--quiet", &right]);
+    let repo = repo.commit("main moves it");
+    repo.command(["merge", "side"]).output().unwrap();
+    (repo, base, left)
+}
+
+/// A folder above the submodule that is a link leads there as well: the checkout moved the HEAD
+/// of a clone of the user's own in the folder linked in.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_side_is_not_taken_through_a_parent_folder_that_is_a_link() {
+    let (repo, _base, _left) = submodule_moved_both_ways_at("vendor/sub");
+    let elsewhere = TestRepo::new();
+    let target = elsewhere.path().join("vendor");
+    std::fs::rename(repo.path().join("vendor"), &target).unwrap();
+    let gitdir = repo.path().join(".git/modules/vendor/sub");
+    std::fs::write(
+        target.join("sub/.git"),
+        format!("gitdir: {}\n", gitdir.display()),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&target, repo.path().join("vendor")).unwrap();
+    let head = |at: &std::path::Path| {
+        let out = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(at)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let before = head(&target.join("sub"));
+    let (runner, loc) = open(&repo).await;
+
+    let took = loc
+        .resolve(&runner, "vendor/sub", &Resolution::TakeTheirs)
+        .await;
+
+    assert!(matches!(took, Err(CoralError::Refused { .. })), "{took:?}");
+    assert_eq!(head(&target.join("sub")), before);
 }
 
 /// A conflicted symlink points somewhere; it is not a file with a line in it.
@@ -1087,4 +1470,99 @@ async fn a_conflict_rerere_has_seen_before_is_marked_and_kept_as_resolved() {
     // Off is written as false, so the rr-cache left behind does not keep it on.
     loc.set_rerere(&runner, false).await.unwrap();
     assert!(!loc.rerere_enabled(&runner).await.unwrap());
+}
+
+/// git takes a `--skip-worktree` entry as unchanged, the usual way to keep a local edit to a
+/// tracked setting, and `git rm` took the folder with the edit, whichever side kept it.
+#[tokio::test]
+async fn a_submodule_with_an_edit_kept_out_of_sight_is_not_left_deleted() {
+    for ours_dropped in [true, false] {
+        let repo = submodule_dropped(ours_dropped, false);
+        repo.git(["-C", "sub", "update-index", "--skip-worktree", "s"]);
+        std::fs::write(repo.path().join("sub/s"), "kept out of sight\n").unwrap();
+        assert_eq!(repo.git(["-C", "sub", "status", "--porcelain"]), "");
+        let (runner, loc) = open(&repo).await;
+
+        let left = loc.resolve(&runner, "sub", &Resolution::Delete).await;
+
+        assert!(
+            matches!(left, Err(CoralError::Refused { .. })),
+            "{ours_dropped}: {left:?}"
+        );
+        assert!(repo.path().join("sub/s").is_file());
+    }
+}
+
+/// A sparse checkout marks the files it leaves out as skipped too: absent, they are no edit.
+#[tokio::test]
+async fn a_submodule_whose_skipped_files_are_absent_is_left_deleted() {
+    let repo = submodule_dropped(true, false);
+    repo.git(["-C", "sub", "update-index", "--skip-worktree", "s"]);
+    std::fs::remove_file(repo.path().join("sub/s")).unwrap();
+    let (runner, loc) = open(&repo).await;
+
+    let left = loc.resolve(&runner, "sub", &Resolution::Delete).await;
+
+    assert!(left.is_ok(), "{left:?}");
+    assert!(!repo.path().join("sub").exists());
+}
+
+/// A bare repository keeps no `.git` folder, its HEAD, objects and refs at its top: in a folder
+/// the submodule ignores, `git rm` took it with its history.
+#[tokio::test]
+async fn a_submodule_our_side_kept_holding_an_ignored_bare_repository_is_not_left_deleted() {
+    let repo = submodule_dropped(false, false);
+    repo.git(["init", "--quiet", "--bare", "sub/vendor/mirror.git"]);
+    let info = repo.path().join(".git/modules/sub/info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("exclude"), "vendor/\n").unwrap();
+    assert_eq!(repo.git(["-C", "sub", "status", "--porcelain"]), "");
+    let (runner, loc) = open(&repo).await;
+
+    let left = loc.resolve(&runner, "sub", &Resolution::Delete).await;
+
+    assert!(matches!(left, Err(CoralError::Refused { .. })), "{left:?}");
+    assert!(repo.path().join("sub/vendor/mirror.git/HEAD").is_file());
+}
+
+/// Through a folder that is a link, the checkout moved the HEAD of the repository it led to,
+/// one of the user's own, and `git add` then staged the link rather than the side asked for.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_side_is_not_taken_through_a_folder_that_is_a_link() {
+    let (repo, _base, _left) = submodule_moved_both_ways();
+    let elsewhere = TestRepo::new();
+    let target = elsewhere.path().join("sub");
+    std::fs::rename(repo.path().join("sub"), &target).unwrap();
+    let gitdir = repo.path().join(".git/modules/sub");
+    std::fs::write(
+        target.join(".git"),
+        format!("gitdir: {}\n", gitdir.display()),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&target, repo.path().join("sub")).unwrap();
+    let head = |at: &std::path::Path| {
+        let out = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(at)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let before = head(&target);
+    let (runner, loc) = open(&repo).await;
+
+    let took = loc.resolve(&runner, "sub", &Resolution::TakeTheirs).await;
+
+    assert!(matches!(took, Err(CoralError::Refused { .. })), "{took:?}");
+    assert_eq!(
+        head(&target),
+        before,
+        "the repository it leads to stayed where it was"
+    );
+    assert!(
+        repo.git(["ls-files", "--stage", "--", "sub"])
+            .starts_with("160000"),
+        "nothing staged as a link"
+    );
 }

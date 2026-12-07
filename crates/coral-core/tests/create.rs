@@ -4,7 +4,10 @@
 //! exercises the same command and the same destination rule without depending on a host being
 //! up.
 
-use coral_core::create::{Cloned, NewRepo, clone, init, name_from_url};
+use std::path::Path;
+
+use coral_core::CoralError;
+use coral_core::create::{Cloned, NewRepo, clone, init, is_bundle_file, name_from_url};
 use coral_core::process::GitRunner;
 use coral_core::repo::RepoLocation;
 use coral_core::testutil::TestRepo;
@@ -144,7 +147,10 @@ async fn clones_into_the_directory_git_would_have_chosen() {
         sparse: false,
     };
     // The caller is told where it will land before it lands, so it can say so.
-    assert_eq!(what.destination(), dir.path().join(name_from_url(&url)));
+    assert_eq!(
+        what.destination(),
+        dir.path().join(name_from_url(&url, false))
+    );
 
     let made = clone(&runner, &what, |_| {}).await.unwrap().at;
     assert_eq!(made, what.destination());
@@ -245,14 +251,11 @@ async fn a_clone_given_a_key_keeps_using_it_afterwards() {
         .ssh_scopes(&runner, coral_core::config::AppConfig::default())
         .await
         .unwrap();
-    assert_eq!(
-        scopes.local.private_key.as_deref(),
-        Some("/home/someone/.ssh/id_work")
-    );
+    assert_eq!(scopes.local.key(), Some("/home/someone/.ssh/id_work"));
     // And by the one builder, so `IdentitiesOnly=yes` cannot be lost to a second spelling.
     assert_eq!(
         scopes.effective.command,
-        coral_core::ssh::command_for("/home/someone/.ssh/id_work")
+        Some(coral_core::ssh::command_for("/home/someone/.ssh/id_work"))
     );
 }
 
@@ -539,4 +542,98 @@ async fn a_blobless_clone_keeps_the_whole_history() {
     // The promise that makes it partial rather than merely smaller.
     let config = std::fs::read_to_string(made.join(".git/config")).unwrap();
     assert!(config.contains("partialclonefilter"), "{config}");
+}
+
+/// git refuses a source it can take no name from, `.git` alone: named nothing, the clone went
+/// into the folder chosen for it rather than a new one inside it.
+#[tokio::test]
+async fn a_source_that_names_no_folder_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let into = dir.path().join("into");
+    let runner = GitRunner::discover().await.unwrap();
+    for name in [None, Some(String::new())] {
+        let what = Cloned {
+            url: ".git".to_owned(),
+            parent: into.clone(),
+            name,
+            ssh_key: None,
+            depth: None,
+            blobless: false,
+            sparse: false,
+        };
+
+        let made = clone(&runner, &what, |_| {}).await;
+
+        assert!(matches!(made, Err(CoralError::Refused { .. })), "{made:?}");
+        assert!(!into.exists());
+    }
+}
+
+/// A bundle is a file git finds at the name or with `.bundle`; a repository, or a file naming
+/// one as a worktree's `.git` does, is not.
+#[test]
+fn a_bundle_file_is_told_from_a_repository() {
+    let source = TestRepo::new().write("a.txt", "a\n").commit("first");
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = dir.path().join("b.bundle");
+    source.git([
+        "bundle",
+        "create",
+        "--quiet",
+        bundle.to_str().unwrap(),
+        "--all",
+    ]);
+    let linked = dir.path().join("linked");
+    source.git([
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        "w",
+        linked.to_str().unwrap(),
+    ]);
+
+    assert!(is_bundle_file(&bundle));
+    assert!(is_bundle_file(&dir.path().join("b")));
+    assert!(!is_bundle_file(source.path()));
+    assert!(!is_bundle_file(&linked.join(".git")));
+    assert!(!is_bundle_file(Path::new(
+        "https://example.invalid/x.bundle"
+    )));
+    let what = Cloned {
+        url: bundle.to_str().unwrap().to_owned(),
+        parent: dir.path().join("into"),
+        name: None,
+        ssh_key: None,
+        depth: None,
+        blobless: false,
+        sparse: false,
+    };
+    assert_eq!(what.destination(), dir.path().join("into/b"));
+}
+
+/// git takes only its own spaces off a name, so a source named by a no-break space names its
+/// folder that way: refused as naming nothing, it could not be cloned.
+#[tokio::test]
+async fn a_source_named_by_a_space_git_keeps_is_cloned_by_that_name() {
+    let source = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let dir = tempfile::tempdir().unwrap();
+    let named = dir.path().join("\u{a0}");
+    std::fs::rename(source.path(), &named).unwrap();
+    let into = dir.path().join("into");
+    let runner = GitRunner::discover().await.unwrap();
+    let what = Cloned {
+        url: named.display().to_string(),
+        parent: into.clone(),
+        name: None,
+        ssh_key: None,
+        depth: None,
+        blobless: false,
+        sparse: false,
+    };
+
+    let made = clone(&runner, &what, |_| {}).await;
+
+    assert!(made.is_ok(), "{made:?}");
+    assert!(into.join("\u{a0}/a.txt").exists());
 }

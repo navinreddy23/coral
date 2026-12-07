@@ -20,6 +20,7 @@ pub mod history;
 pub mod hostkey;
 pub mod identity;
 pub mod index;
+pub mod lease;
 pub mod lfs;
 pub mod mailmap;
 pub mod notes;

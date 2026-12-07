@@ -219,7 +219,9 @@ async fn marking_a_route_file_resolved_leaves_its_conflicted_sibling() {
     let repo = repo.write(ROUTE, "settled by hand\n");
     let (runner, loc) = open(&repo).await;
 
-    loc.mark_resolved(&runner, ROUTE).await.unwrap();
+    loc.resolve(&runner, ROUTE, &Resolution::Kept)
+        .await
+        .unwrap();
 
     let unmerged = repo.git(["diff", "--name-only", "--diff-filter=U"]);
     assert_eq!(unmerged.trim(), SIBLING);

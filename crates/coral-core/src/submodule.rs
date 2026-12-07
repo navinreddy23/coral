@@ -200,7 +200,8 @@ pub enum SuperprojectSsh {
     Key {
         path: String,
     },
-    /// A command that names no key: the agent, chosen for this repository alone.
+    /// Any other command, handed on whole: the agent chosen for this repository alone, or a
+    /// command of the user's own.
     Command {
         command: String,
     },
@@ -362,22 +363,25 @@ impl RepoLocation {
 
     /// What this repository itself sets, which is what a submodule inherits.
     ///
-    /// `--local` alone. A key set at the app level needs no help: the submodule's own git reads
-    /// the same global configuration. It is this repository's that is lost, because a submodule
-    /// is a different repository and reads none of it. That includes a command naming no key,
-    /// which is how this repository chooses the agent over a key every other one is pinned to:
-    /// handed nothing, the submodule's git would read that pin.
+    /// This repository's own alone. A key set at the app level needs no help: the submodule's
+    /// own git reads the same global configuration. It is this repository's that is lost,
+    /// because a submodule is a different repository and reads none of it. That includes a
+    /// command naming no key, which is how this repository chooses the agent over a key every
+    /// other one is pinned to: handed nothing, the submodule's git would read that pin. And the
+    /// working tree's `config.worktree` where git reads it: the repository's file alone handed
+    /// on a key the working tree had moved off.
     async fn superproject_ssh(&self, runner: &GitRunner) -> Result<SuperprojectSsh, CoralError> {
         let Some(command) = self
-            .config_get(runner, Scope::Repository, "core.sshCommand")
+            .config_get_here(runner, "core.sshCommand")
             .await?
             .filter(|c| !c.trim().is_empty())
         else {
             return Ok(SuperprojectSsh::AppLevel);
         };
-        Ok(match crate::ssh::key_in_command(&command) {
-            Some(path) => SuperprojectSsh::Key { path },
-            None => SuperprojectSsh::Command { command },
+        // A key only where it is Coral's own pin of one; anything more is handed on whole.
+        Ok(match crate::ssh::signs_in(Some(&command)) {
+            crate::ssh::SignsIn::Key { path } => SuperprojectSsh::Key { path },
+            _ => SuperprojectSsh::Command { command },
         })
     }
 
@@ -420,8 +424,8 @@ impl RepoLocation {
         runner
             .output(
                 GitCommand::write("submodule", self.display_path())
-                    .args(["submodule", "sync", "--"])
-                    .arg(path),
+                    .args(["submodule", "sync"])
+                    .literal_paths([path]),
             )
             .await?;
         // `set-url` writes the file and stages nothing, unlike `submodule add` and `rm`; left
@@ -469,30 +473,167 @@ impl RepoLocation {
         path: &str,
         force: bool,
     ) -> Result<(), CoralError> {
+        let name = self.clone_name(runner, path).await?;
         let mut ask = GitCommand::write("rm", self.display_path()).args(["rm", "--dry-run"]);
         if force {
             ask = ask.arg("--force");
         }
-        runner.output(ask.arg("--").arg(path)).await?;
+        // Literal throughout: git reads a path as a pattern too, so `lib[1]` also meant the
+        // file `lib1` beside it, and removing the submodule deleted that.
+        runner.output(ask.literal_paths([path])).await?;
 
         let mut deinit =
             GitCommand::write("submodule", self.display_path()).args(["submodule", "deinit"]);
         if force {
             deinit = deinit.arg("--force");
         }
-        runner.output(deinit.arg("--").arg(path)).await?;
+        runner.output(deinit.literal_paths([path])).await?;
 
         let mut remove = GitCommand::write("rm", self.display_path()).arg("rm");
         if force {
             remove = remove.arg("--force");
         }
-        runner.output(remove.arg("--").arg(path)).await?;
+        runner.output(remove.literal_paths([path])).await?;
+        self.undeclare(runner, path).await?;
 
-        // The clone itself, which neither of the above touches.
+        let Some(name) = name else {
+            return Ok(());
+        };
+        // The clone itself, which neither of the above touches. Its key stays: it is in the
+        // configuration every working tree shares, and another branch or working tree can still
+        // have the submodule. Adding one by the name sets it again.
         let modules = self.git_path("modules");
-        if let Some(module) = module_dir(&modules, path).filter(|m| m.exists()) {
+        if let Some(module) = module_dir(&modules, &name).filter(|m| m.exists()) {
             std::fs::remove_dir_all(&module)?;
         }
+        Ok(())
+    }
+
+    // git keeps a submodule's clone, and Coral its key, under the submodule's name, which a
+    // `git mv` or a `--name` given on adding makes other than its path: by the path, another
+    // submodule's clone went, its unpushed commits with it. Undeclared, it has no name but the
+    // clone its folder's `.git` points into, and none that another submodule goes by. Read
+    // before `rm` drops the stanza and the folder.
+    async fn clone_name(
+        &self,
+        runner: &GitRunner,
+        path: &str,
+    ) -> Result<Option<String>, CoralError> {
+        let declared = self.submodules(runner).await?;
+        if let Some(own) = declared.iter().find(|s| s.path == path) {
+            return Ok(Some(own.name.clone()));
+        }
+        let Some(name) = self
+            .clone_pointed_to(path)
+            .filter(|name| !declared.iter().any(|s| &s.name == name))
+        else {
+            return Ok(None);
+        };
+        Ok(self.works_in(runner, path).await?.then_some(name))
+    }
+
+    // Whether another working tree's `.gitmodules` declares a submodule by the name. A broken or
+    // missing file declares none: the add it decides for has already happened.
+    async fn named_elsewhere(&self, runner: &GitRunner, name: &str) -> Result<bool, CoralError> {
+        let here = self.display_path();
+        for tree in self.worktrees(runner).await? {
+            let tree = Path::new(&tree.path);
+            if same_folder(tree, here) {
+                continue;
+            }
+            let read = GitCommand::read("submodule-config", here)
+                .args(["config", "-f"])
+                .arg(tree.join(".gitmodules"))
+                .args(["--get", &format!("submodule.{name}.path")]);
+            if runner.output_allowing(read, &[1, 128]).await?.code == 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    // A copy of a submodule's folder points into the same clone, whose `core.worktree` still
+    // names the first: git reads that one as the top of the copy, and only the first is the
+    // clone's own.
+    async fn works_in(&self, runner: &GitRunner, path: &str) -> Result<bool, CoralError> {
+        let folder = self.display_path().join(path);
+        let top = GitCommand::read("submodule-top", folder.clone()).args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+        ]);
+        let out = runner.output_allowing(top, &[128]).await?;
+        let shown = String::from_utf8_lossy(&out.stdout);
+        let shown = Path::new(shown.trim_end_matches(['\n', '\r']));
+        Ok(out.code == 0 && same_folder(shown, &folder))
+    }
+
+    // The name of the clone under `.git/modules` that the folder's `.git` file points into, or
+    // `None` where it is no such file or points elsewhere.
+    fn clone_pointed_to(&self, path: &str) -> Option<String> {
+        let folder = self.display_path().join(path);
+        let text = std::fs::read_to_string(folder.join(".git")).ok()?;
+        let clone = folder
+            .join(text.strip_prefix("gitdir:")?.trim())
+            .canonicalize()
+            .ok()?;
+        let modules = self.git_path("modules").canonicalize().ok()?;
+        let names = clone
+            .strip_prefix(&modules)
+            .ok()?
+            .components()
+            .map(|part| part.as_os_str().to_str())
+            .collect::<Option<Vec<_>>>()?;
+        (!names.is_empty()).then(|| names.join("/"))
+    }
+
+    // `rm` drops the stanza through a section matcher that stops at the first `]`, inside the
+    // quotes too, so it left `[submodule "lib[1]"]` behind and the deleted submodule was listed
+    // as one not yet cloned. Unsetting the keys goes through git's full parser, and a section
+    // with no keys declares nothing. `rm` has already refused over unstaged changes to the
+    // file, so staging it takes this edit alone.
+    async fn undeclare(&self, runner: &GitRunner, path: &str) -> Result<(), CoralError> {
+        let list = GitCommand::read("submodule-config", self.display_path()).args([
+            "config",
+            "-f",
+            ".gitmodules",
+            "-z",
+            "--list",
+        ]);
+        let out = match runner.output(list).await {
+            Ok(out) => out,
+            Err(CoralError::GitExit { code: 1 | 128, .. }) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let Some(declared) = parse_gitmodules(&out.stdout)
+            .into_iter()
+            .find(|s| s.path == path)
+        else {
+            return Ok(());
+        };
+        let prefix = format!("submodule.{}.", declared.name);
+        let keys: HashSet<&str> = out
+            .stdout
+            .split_str("\0")
+            .filter_map(|record| record.split_str("\n").next()?.to_str().ok())
+            .filter(|key| {
+                key.strip_prefix(&prefix)
+                    .is_some_and(|variable| !variable.is_empty() && !variable.contains('.'))
+            })
+            .collect();
+        for key in keys {
+            let unset = GitCommand::write("submodule-config", self.display_path()).args([
+                "config",
+                "-f",
+                ".gitmodules",
+                "--unset-all",
+                key,
+            ]);
+            runner.output(unset).await?;
+        }
+        let stage =
+            GitCommand::write("add", self.display_path()).args(["add", "--", ".gitmodules"]);
+        runner.output(stage).await?;
         Ok(())
     }
 
@@ -532,7 +673,9 @@ impl RepoLocation {
             None => self.superproject_ssh(runner).await?.command(),
         };
         let branch = branch.map(str::trim).filter(|b| !b.is_empty());
-        let path = path.map(str::trim).filter(|p| !p.is_empty());
+        // git keeps the spaces a path ends in: trimmed, a repository already at `lib` was taken
+        // in for `lib `, at a commit the URL does not have.
+        let path = path.filter(|p| !p.is_empty());
         let cmd = add_command(
             self.display_path(),
             url.trim(),
@@ -558,14 +701,12 @@ impl RepoLocation {
                 label: "submodule add",
                 detail: "git succeeded but declared no new submodule".to_owned(),
             })?;
-        if let Some(k) = key {
-            self.config_put(
-                runner,
-                Scope::Repository,
-                &key_setting(&added.name),
-                Some(k),
-            )
-            .await?;
+        // None chosen clears a key left by a submodule removed under the name, which was
+        // another repository's: unless another working tree has one by the name still, whose
+        // key it is.
+        if key.is_some() || !self.named_elsewhere(runner, &added.name).await? {
+            self.config_put(runner, Scope::Repository, &key_setting(&added.name), key)
+                .await?;
         }
         self.submodule_init(runner, std::slice::from_ref(&added.path), true, false)
             .await?;
@@ -752,8 +893,9 @@ impl RepoLocation {
         if remote {
             cmd = cmd.arg("--remote");
         }
-        // `--` so a submodule whose path starts with a dash is not read as a flag.
-        cmd = cmd.arg("--").arg(only);
+        // Literal, so a submodule whose path starts with a dash is not read as a flag and one
+        // named like a pattern does not update the others it matches.
+        cmd = cmd.literal_paths([only]);
         if let Some((name, value)) = ssh_env(ssh) {
             cmd = cmd.env(name, value);
         }
@@ -787,8 +929,9 @@ impl RepoLocation {
     /// Writes one ssh command into one submodule's clone, if there is a clone yet to write it
     /// into.
     ///
-    /// Only `core.sshCommand`, rather than `set_ssh_local`, which would also unset the public
-    /// key and the credential helper that clone may have been given by hand.
+    /// Only `core.sshCommand` and the note of what was handed, rather than `set_ssh_local`,
+    /// which would also unset the public key and the credential helper that clone may have
+    /// been given by hand.
     async fn record_key(&self, runner: &GitRunner, path: &str, command: Option<&str>) {
         let Some(workdir) = self.workdir.as_ref() else {
             return;
@@ -798,16 +941,84 @@ impl RepoLocation {
             // Nothing cloned yet; the update that clones it writes the key on its way through.
             return;
         }
-        let wrote = match RepoLocation::discover(runner, &at).await {
-            Ok(loc) => {
-                loc.config_put(runner, Scope::Repository, "core.sshCommand", command)
-                    .await
-            }
-            Err(e) => Err(e),
+        let wrote = if through_a_link(workdir, path) {
+            Err(CoralError::Refused {
+                label: "hand the key down",
+                detail: format!("{path} is reached through a link, which git will not use"),
+            })
+        } else {
+            self.record_key_in(runner, path, &at, command).await
         };
         if let Err(e) = wrote {
             tracing::warn!(error = %e, path, "could not record the key in the submodule");
         }
+    }
+
+    async fn record_key_in(
+        &self,
+        runner: &GitRunner,
+        path: &str,
+        at: &Path,
+        command: Option<&str>,
+    ) -> Result<(), CoralError> {
+        // A path `.gitmodules` names that the index holds no submodule at is not one to git:
+        // the repository there is the user's own, and its command went for the superproject's.
+        if !self.gitlink_at(runner, path).await? {
+            return Err(CoralError::Refused {
+                label: "hand the key down",
+                detail: format!("{path} is not a submodule in the index"),
+            });
+        }
+        match RepoLocation::discover(runner, at).await {
+            Ok(loc) if is_clone_at(&loc, at) => loc.put_handed_command(runner, command).await,
+            // A `.git` git does not take for a repository: discovery went up to this one, and
+            // the submodule's key went over its own command.
+            Ok(_) => Err(CoralError::Refused {
+                label: "hand the key down",
+                detail: format!("{path}/.git is not a repository git can open"),
+            }),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn gitlink_at(&self, runner: &GitRunner, path: &str) -> Result<bool, CoralError> {
+        let out = runner
+            .output(
+                GitCommand::read("submodule-pins", self.display_path())
+                    .args(["ls-files", "-z", "--stage"])
+                    .literal_paths([path]),
+            )
+            .await?;
+        Ok(parse_gitlinks(&out.stdout).contains_key(path))
+    }
+
+    // Nothing handed clears only what was handed, noted beside it: a command written in the
+    // submodule's own clone went on every update, though nobody had chosen anything, and so did
+    // a key or the agent chosen in the submodule's own settings, which write Coral's shapes. A
+    // clone handed one before the note was kept keeps it until something is handed again. What
+    // was handed is in the clone's own file, and read through a file included after it, it
+    // passed for the user's choice and stayed there behind the include, its note gone.
+    async fn put_handed_command(
+        &self,
+        runner: &GitRunner,
+        command: Option<&str>,
+    ) -> Result<(), CoralError> {
+        const HANDED: &str = "coral.handedSshCommand";
+        let keep = if command.is_none() {
+            let now = self
+                .config_get_own(runner, Scope::Repository, "core.sshCommand")
+                .await?;
+            let handed = self.config_get(runner, Scope::Repository, HANDED).await?;
+            handed.is_none() || now != handed
+        } else {
+            false
+        };
+        if !keep {
+            self.config_put(runner, Scope::Repository, "core.sshCommand", command)
+                .await?;
+        }
+        self.config_put(runner, Scope::Repository, HANDED, command)
+            .await
     }
 }
 
@@ -842,10 +1053,13 @@ fn add_command(
 /// could be any directory at all. git refuses such a path a step earlier, and this does not
 /// depend on it having done so.
 fn module_dir(modules: &Path, path: &str) -> Option<PathBuf> {
-    let full = modules.join(path);
-    full.starts_with(modules)
-        .then_some(full)
-        .filter(|f| !f.components().any(|c| c == std::path::Component::ParentDir))
+    // Names alone, and at least one: `.` named the modules directory itself, every clone in it.
+    let parts = Path::new(path).components();
+    let named = parts.clone().next().is_some()
+        && parts
+            .into_iter()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    named.then(|| modules.join(path))
 }
 
 /// What updating several submodules comes to when some of them could not be.
@@ -881,6 +1095,31 @@ fn partly(updated: &[String], failed: Vec<(String, CoralError)>) -> Result<(), C
             verb(names.len()),
         ),
     })
+}
+
+// git will not take a submodule whose path goes through a link (submodule--helper's "expected
+// submodule path not to be a symbolic link", CVE-2024-32002): through one, the clone written
+// into was another, a clone of the user's own whose command the superproject's replaced.
+fn through_a_link(top: &Path, path: &str) -> bool {
+    let mut at = top.to_path_buf();
+    Path::new(path).components().any(|part| {
+        at.push(part);
+        at.symlink_metadata()
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+    })
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a.canonicalize()
+        .is_ok_and(|a| b.canonicalize().ok() == Some(a))
+}
+
+fn is_clone_at(loc: &RepoLocation, at: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().ok();
+    loc.workdir
+        .as_deref()
+        .and_then(real)
+        .is_some_and(|top| Some(top) == real(at))
 }
 
 #[cfg(test)]
@@ -1002,5 +1241,15 @@ mod tests {
         assert_eq!(module_dir(modules, "../../../etc"), None);
         assert_eq!(module_dir(modules, "/etc"), None);
         assert_eq!(module_dir(modules, "vendor/../../.."), None);
+    }
+
+    #[test]
+    fn a_name_that_is_no_folder_of_its_own_names_nowhere() {
+        // A submodule named `.` in `.gitmodules` named the modules directory itself, and every
+        // submodule's clone went with the one deleted.
+        let modules = Path::new("/r/.git/modules");
+        for name in [".", "", "./", "./."] {
+            assert_eq!(module_dir(modules, name), None, "{name:?}");
+        }
     }
 }

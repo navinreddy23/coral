@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { modal } from './modal';
+  import { closesOnEscape, modal } from './modal';
   import { handBackFocus } from './handback.svelte';
   import { BINDINGS } from '../state/shortcuts';
 
@@ -10,15 +10,8 @@
   handBackFocus();
 </script>
 
-<!--
-  On the window, as `Activity` and `Menu` do it. Hung on the scrim itself the handler needed
-  the scrim to hold focus, which nothing ever gave it, so Escape did nothing and the sheet
-  could only be dismissed by clicking it.
--->
-<svelte:window onkeydown={(e) => e.key === 'Escape' && onClose()} />
-
 <div class="scrim" role="presentation" onclick={onClose}>
-  <div class="sheet" role="dialog" {@attach modal} aria-label="Keyboard shortcuts">
+  <div class="sheet" role="dialog" {@attach modal} {@attach closesOnEscape(() => onClose())} data-layer="help" aria-label="Keyboard shortcuts">
     <h2>Keyboard shortcuts</h2>
     <!-- Only while there is something dimmed to explain. Every binding is wired now, and a
          legend for a state nothing is in is a line that makes the reader look for one. -->

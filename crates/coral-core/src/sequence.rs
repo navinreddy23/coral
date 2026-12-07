@@ -245,7 +245,13 @@ impl crate::repo::RepoLocation {
         let out = runner
             .output(
                 crate::process::GitCommand::read("rev-list", self.display_path())
-                    .args(["rev-list", "--reverse", "--no-merges", "--format=%H %s"])
+                    .args([
+                        "rev-list",
+                        "--reverse",
+                        "--no-merges",
+                        "--format=%H %s",
+                        "--end-of-options",
+                    ])
                     .arg(format!("{onto}..HEAD")),
             )
             .await?;
@@ -355,6 +361,7 @@ impl crate::repo::RepoLocation {
             // Changes left unstaged are put aside and back, as a pull does: a fixup is made from
             // part of the work, and the rest refusing the rebase that folds it in was a dead end.
             .args(["rebase", "--interactive", "--no-autosquash", "--autostash"])
+            .arg("--end-of-options")
             .arg(onto);
 
         let result = runner.output(cmd).await;

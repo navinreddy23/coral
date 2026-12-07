@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { land, rows } from '../src/app/rows';
+import { land, landOn, rows, stayOn } from '../src/app/rows';
 
 /**
  * A list built by hand: two folders, the first open with two files in it, the second shut,
@@ -202,5 +202,46 @@ describe('landing on a row from outside the list', () => {
   it('lands on nothing in an empty list', () => {
     document.body.innerHTML = '<ul id="empty"></ul>';
     expect(land(document.getElementById('empty') as HTMLElement, 0)).toBeNull();
+  });
+});
+
+describe('standing on the next file once one has gone', () => {
+  function staged() {
+    document.body.innerHTML = `
+      <ul id="list">
+        <li><button id="docs" data-row="dir" data-depth="0" data-path="docs">docs</button></li>
+        <li><button id="a" data-row="show" data-depth="1" data-path="docs/a.md">a.md</button></li>
+        <li><button id="x" data-row="show" data-depth="0" data-path="x.txt">x.txt</button></li>
+        <li><button id="y" data-row="show" data-depth="0" data-path="y.txt">y.txt</button></li>
+      </ul>`;
+    return document.getElementById('list') as HTMLElement;
+  }
+
+  it('lands on the file after the one staged, though its folder went with it', () => {
+    // Counted in rows, the folder that went too put the keys one file on, and going down a
+    // tree with S skipped every other file.
+    const list = staged();
+    const next = stayOn(list, document.getElementById('a') as HTMLElement, ['docs/a.md']);
+    expect(next).toBe('x.txt');
+    document.getElementById('docs')?.parentElement?.remove();
+    document.getElementById('a')?.parentElement?.remove();
+
+    expect(landOn(list, next ?? '')?.id).toBe('x');
+    expect(document.activeElement?.id).toBe('x');
+  });
+
+  it('stands on the file before when the last one went', () => {
+    const list = staged();
+    expect(stayOn(list, document.getElementById('y') as HTMLElement, ['y.txt'])).toBe('x.txt');
+  });
+
+  it('passes over the files of a folder staged whole', () => {
+    const list = staged();
+    expect(stayOn(list, document.getElementById('docs') as HTMLElement, ['docs/a.md'])).toBe('x.txt');
+  });
+
+  it('lands on nothing when that file has gone as well', () => {
+    const list = staged();
+    expect(landOn(list, 'gone.txt')).toBeNull();
   });
 });

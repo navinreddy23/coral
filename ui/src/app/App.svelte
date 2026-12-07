@@ -39,9 +39,10 @@
     pickPatchFiles,
     revAncestry,
     unpushedMerges,
+    forcePlan,
     type PullRequest,
   } from '../ipc/commands';
-  import type { Ancestry, BlobSide, Verdict } from '../ipc/types';
+  import type { Ancestry, BlobSide, ForcePlan, Verdict } from '../ipc/types';
   import { chooseSavePath, saveBlob } from '../ipc/blob';
   import { ActionsState } from '../state/actions.svelte';
   import { CommitState } from '../state/commit.svelte';
@@ -55,7 +56,7 @@
   import { stepZoom } from './zoom';
   import { setZoom } from '../ipc/window';
   import { forgeOf } from './forge';
-  import { quoteRequest } from './request';
+  import { holdsBranch, quoteRequest } from './request';
   import { ReviewState } from '../state/review.svelte';
   import { MergeState } from '../state/merge.svelte';
   import RebasePicker from './RebasePicker.svelte';
@@ -65,6 +66,15 @@
   import StatusBar from './StatusBar.svelte';
   import HostAccount from './HostAccount.svelte';
   import Ask, { type Choice } from './Ask.svelte';
+  import {
+    MERGE_KEPT,
+    branchRefusal,
+    forceQuestion,
+    pullAnswering,
+    refusedRefs,
+    type PushedFrom,
+    type RemoteBranch,
+  } from './refusal';
   import Preferences from './Preferences.svelte';
   import ProfileChip from './ProfileChip.svelte';
   import Transfer from './Transfer.svelte';
@@ -74,6 +84,9 @@
   import { repoIdentity } from '../ipc/profiles';
   import type { HostKey, IdentityScopes } from '../ipc/types';
   import Menu, { type MenuItem } from './Menu.svelte';
+  import { openDialogs, openedSince, topModal } from './modal';
+  import { closeMenus } from './menus';
+  import { branchPush, pushedBranch } from './push';
   import HostMark, { hostOf, type HostMarkKind } from './HostMark.svelte';
   import RefMark from './RefMark.svelte';
   import Toasts from './Toasts.svelte';
@@ -110,7 +123,7 @@
   import { laneColour } from './lane';
   import { baseName, beside, elideRef } from './path';
   import { askUntilAccepted, nameWasRefused, withRefusal } from './prompt';
-  import { checkoutOf, divergence, remoteOf, withoutRemote } from './refname';
+  import { checkoutOf, divergence, remoteOf, upstreamRef, withoutRemote } from './refname';
   import { ignoreChoices, type Ignored } from './ignoring';
   import { splitPrefix } from './subject';
   import { orderRefs, pillChars, pillNamed } from './pill';
@@ -178,16 +191,17 @@
   import TitleStrip from './TitleStrip.svelte';
   import Rail from './Rail.svelte';
   import { TabsState, type Session } from '../state/tabs.svelte';
+  import { PutAway } from '../state/putaway';
   import { ViewsState, type PanelState } from '../state/views.svelte';
   import { UpdateState } from '../state/update.svelte';
   import { AutoFetchState } from '../state/autofetch.svelte';
-  import { isTextTarget, keyEventOf, resolve, tabJump } from '../state/shortcuts';
-  import { land, placeOf } from './rows';
+  import { isTextTarget, keyEventOf, resolve, tabJump, type Binding } from '../state/shortcuts';
+  import { land, landOn, placeOf, stayOn } from './rows';
   import { cycleRegion } from './region';
   import Shortcuts from './Shortcuts.svelte';
   import TabBar from './TabBar.svelte';
   import Toolbar from './Toolbar.svelte';
-  import { everyRepository } from './sshchoice';
+  import { everyRepository, keyOf } from './sshchoice';
   import type {
     CommitMeta,
     RepoInfo,
@@ -282,6 +296,9 @@
     'zoom.in', 'zoom.out', 'zoom.reset',
   ]);
 
+  /** The shortcuts on the files to commit that a field answers only in the commit box. */
+  const FROM_THE_MESSAGE = new Set(['commit', 'commit.stageAll', 'stage.all', 'unstage.all']);
+
   function move(delta: number) {
     if (!graph.frame) return;
     const at = selection.row ?? -1;
@@ -328,10 +345,50 @@
     );
   }
 
+  /** Changing tab puts a question away rather than answering it, so it works over any. */
+  const TAB_KEYS = new Set(['tab.next', 'tab.previous']);
+  /**
+   * The palette opens over a dialog drawn beneath its layer, one marked `data-layer="sheet"`,
+   * and its key closes it over itself. Over any other dialog it opened beneath the scrim and
+   * took the focus there, and a command chosen from it ran behind the question. The shortcuts
+   * sheet and Preferences are drawn beneath every sheet, so their keys open nothing over one;
+   * the shortcuts key closes its own sheet.
+   */
+
+  const OPENERS = new Set(['palette', 'preferences', 'help']);
+
+  /** Whether a key may reach the window with `top` open over it. */
+  function passesOver(top: HTMLElement, e: ReturnType<typeof keyEventOf>, target: EventTarget | null): boolean {
+    if (tabJump(e) !== null) return true;
+    const binding = resolve(e, isTextTarget(target) ? 'message' : 'global');
+    if (binding === null) return false;
+    const layer = top.dataset.layer;
+    return (
+      TAB_KEYS.has(binding.id) ||
+      (binding.id === 'palette' && (layer === 'sheet' || layer === 'palette')) ||
+      (binding.id === 'help' && layer === 'help')
+    );
+  }
+
   function onKey(event: KeyboardEvent) {
+    // A key something took on its way here is not the window's. A real key press runs Svelte's
+    // update between listeners, so a palette that closed on Ctrl+Enter was off the stack by
+    // the time this asked what was on top, and the key committed the staged files as well.
+    if (event.defaultPrevented) return;
     // An open menu has the keys: the arrows that step through it moved the graph beneath.
     if (event.target instanceof Element && event.target.closest('[role="menu"]')) return;
     const e = keyEventOf(event);
+    // So does a modal question or sheet, wherever the focus is. Ctrl+Z under "Delete this
+    // branch?" undid the last operation behind it, and the arrows and the letters moved and
+    // staged under the scrim.
+    const top = topModal();
+    if (top !== undefined && !passesOver(top, e, event.target)) {
+      // A key that opens a sheet is taken and dropped: left to the web view, Ctrl+/ selected
+      // every word on the page.
+      const binding = resolve(e, isTextTarget(event.target) ? 'message' : 'global');
+      if (binding !== null && OPENERS.has(binding.id)) event.preventDefault();
+      return;
+    }
     const jump = tabJump(e);
     if (jump !== null) {
       const target = tabs.session.tabs[jump - 1];
@@ -355,7 +412,7 @@
     }
 
     const binding = resolve(e, isTextTarget(event.target) ? 'message' : 'global');
-    if (!binding || !LIVE.has(binding.id) || !applies(binding.id, event.target)) return;
+    if (!binding || !LIVE.has(binding.id) || !applies(binding, event.target)) return;
     event.preventDefault();
 
     switch (binding.id) {
@@ -383,7 +440,14 @@
       case 'panel.detail': views.set('details', !views.current.details); break;
       case 'help': showHelp = !showHelp; break;
       case 'preferences': openPreferences(); break;
-      case 'palette': showPalette = !showPalette; break;
+      // Over the chooser, the palette opened for one choice, the key closes the chooser.
+      case 'palette':
+        if (choosing !== null) choosing = null;
+        else {
+          overSheet = underSheet();
+          showPalette = !showPalette;
+        }
+        break;
       case 'search.commits': openFind(); break;
       case 'search.code': searchCode('HEAD', headName ?? 'HEAD'); break;
       // The same two the toolbar runs. They were listed and rebindable but did nothing, which
@@ -591,12 +655,6 @@
   });
 
   /**
-   * The repository's commit template, read again whenever another repository is open.
-   *
-   * Read on opening rather than once: it is per repository, and a template written while the
-   * window is open is picked up the next time the repository is.
-   */
-  /**
    * Git LFS: whether the program is here at all, and the locks of the repository open.
    *
    * Locks are read when a repository opens and after each fetch, and only for one that keeps
@@ -615,6 +673,12 @@
     if (path !== null) void lfs.load(path);
   });
 
+  /**
+   * The repository's commit template, read again whenever another repository is open.
+   *
+   * Read on opening rather than once: it is per repository, and a template written while the
+   * window is open is picked up the next time the repository is.
+   */
   let templateFor: string | null = null;
   $effect(() => {
     const path = info?.path ?? null;
@@ -705,13 +769,23 @@
   let showRecover = $state(false);
   /** Whether the host's sign-in dialog is up. */
   let showHostAccount = $state(false);
+  /** How many times the account sheet has been opened, so an answer closes only its own. */
+  let hostAccountSheet = 0;
+  function openHostAccount() {
+    hostAccountSheet += 1;
+    showHostAccount = true;
+  }
   /** The submodule whose panel is open, and its recorded commit once that has been read. */
   let showSubmodule = $state<Submodule | null>(null);
   let submoduleAt = $state<SubmoduleRevision | null>(null);
   /** Which key that submodule is reached with, once that has been read. */
   let submoduleKey = $state<SubmoduleSsh | null>(null);
+  /** How many times the submodule panel has been opened, so an answer closes only its own. */
+  let submodulePanel = 0;
   /** The form that adds a submodule is open. */
   let showNewSubmodule = $state(false);
+  /** How many times that form has been opened, so an add closes only the one it came from. */
+  let newSubmoduleForm = 0;
   /** True when the panel was opened to choose a key, so it opens on the key. */
   let submoduleOnKey = $state(false);
   /** The context menu on screen, if any. */
@@ -723,6 +797,8 @@
   let prefsPane = $state<string | null>(null);
   const terminal = new TerminalState(views);
   let showPalette = $state(false);
+  /** Whether the palette was opened over a sheet, where a command's own view is drawn beneath. */
+  let overSheet = $state(false);
 
   /**
    * The question on screen, if any.
@@ -744,13 +820,22 @@
     placeholder: string;
     initial: string;
     choices: Choice[];
+    /** Asked when an operation ends rather than by the key or click just made. */
+    arrived?: boolean;
     answer: (choice: string | null, text: string) => void;
   } | null>(null);
-
   function ask(
     q: Omit<typeof question & object, 'answer'>,
   ): Promise<{ choice: string | null; text: string }> {
     return new Promise((resolve) => {
+      // A question asked over another puts that one away. Replaced unanswered, its caller
+      // waited for good: a second push while the first refusal was being read left the first
+      // one's notice up and its reload never run.
+      question?.answer(null, '');
+      // A menu left open drew over the question and took its keys: Escape there put the question
+      // away unseen, and Enter on the menu's item answered it too. Every menu, the tab bar's
+      // and a diff's as well as the window's.
+      closeMenus();
       question = {
         ...q,
         answer: (choice, text) => {
@@ -785,7 +870,11 @@
     return choice === null ? null : text;
   }
 
-  /** Asks before something that cannot be undone. */
+  /**
+   * Asks before something that cannot be undone: a tag moved under others, a draft replaced,
+   * a profile or the recent list forgotten. Yes is marked and is not the default, so Enter
+   * answers nothing.
+   */
   async function confirmThat(title: string, detail: string): Promise<boolean> {
     const { choice } = await ask({
       title,
@@ -793,7 +882,7 @@
       asksText: false,
       placeholder: '',
       initial: '',
-      choices: [{ id: 'yes', label: 'Yes', primary: true }],
+      choices: [{ id: 'yes', label: 'Yes', danger: true }],
     });
     return choice !== null;
   }
@@ -806,6 +895,7 @@
    */
   async function trustHost(key: HostKey): Promise<boolean> {
     const { choice } = await ask({
+      arrived: true,
       title: `Trust ${key.host}?`,
       detail:
         `Coral has not connected to ${key.host} before. Its ${key.kind} key fingerprint is\n` +
@@ -969,29 +1059,32 @@
    * shell's output, and neither survives being unmounted.
    */
   let terminalsFor = $state<string[]>([]);
+  // Where each tab's repository was found, by the path the tab holds. git names a repository
+  // by its own path, links resolved, and a pane and its shell go by that: held against the
+  // tab's path alone, a repository opened through a link had its shell ended at every change
+  // to the tabs.
+  const foundAt = new Map<string, string>();
 
   $effect(() => {
     const path = info?.path;
-    if (!terminal.open || path === undefined) return;
+    // With no tab open, `info` is still the repository whose tab closed last: a shell started
+    // for it ran with nowhere to show it.
+    if (!terminal.open || path === undefined || tabs.session.tabs.length === 0) return;
     if (!untrack(() => terminalsFor).includes(path)) terminalsFor = [...terminalsFor, path];
   });
 
   // A shell belongs to a repository, and a repository with no tab left has nowhere to show
   // one. Watching the session catches every way a tab goes — the close button, the group
-  // close, the command — rather than each of them having to remember.
+  // close, the command — rather than each of them having to remember. A tab showing one of its
+  // submodules still holds its own repository, and the shell running there with it.
   $effect(() => {
-    const open = new Set(tabs.session.tabs.map((t) => TabsState.workingPath(t)));
+    const tabbed = tabs.session.tabs.flatMap((t) => [t.path, TabsState.workingPath(t)]);
+    const open = new Set(tabbed.flatMap((p) => [p, foundAt.get(p) ?? p]));
     void terminal.keepOnly(open);
     const kept = untrack(() => terminalsFor).filter((p) => open.has(p));
     if (kept.length !== untrack(() => terminalsFor).length) terminalsFor = kept;
   });
 
-  /**
-   * Selects a commit, or compares it with the one already selected.
-   *
-   * Ctrl or Shift, as the reference takes either: what the modifier means here is "and this
-   * one too", not a range, so both do the same thing.
-   */
   /**
    * How the selected row's files are listed.
    *
@@ -1003,6 +1096,12 @@
     return stashes.list.some((s) => s.oid === oid) ? 'stash' : 'commit';
   }
 
+  /**
+   * Selects a commit, or compares it with the one already selected.
+   *
+   * Ctrl or Shift, as the reference takes either: what the modifier means here is "and this
+   * one too", not a range, so both do the same thing.
+   */
   function pick(row: number, event?: MouseEvent) {
     const local = localRow(graph.frame, row);
     if (local === null || !graph.frame || !info) return;
@@ -1130,8 +1229,30 @@
    * that answered after another tab was chosen put the first repository's branches, graph or
    * undo under the second tab's name, and what was done to them next went to the second.
    */
-  function inFront(path: string | undefined): boolean {
-    return path !== undefined && info?.path === path;
+  function inFront(path: string | undefined, visit?: number): boolean {
+    if (path === undefined || info?.path !== path) return false;
+    return visit === undefined || visit === visitOf(path);
+  }
+
+  /**
+   * How many times the repository in front has been put away with nothing in its place: the
+   * last tab closed, another profile taken up. A wait that began before one asks with the count
+   * it began under, since the same repository may be in front again by the time it ends, and
+   * its answer was given there: a request opened with the other profile's token, a refused
+   * push forced with its key, a question asked over the tab reopened.
+   */
+  let visits = 0;
+  /**
+   * How many times each repository has been put away by the last tab showing it closing while
+   * others stayed open: reopened, a push that answered there asked its question in the new tab.
+   */
+  const closedAway = new PutAway((path) => ssh.closedAway(path));
+  /** Every repository each open tab has shown, by tab, to tell when the last to show one closes. */
+  let shownBy = new Map<number, Set<string>>();
+
+  /** The count a wait for `path` begins under; both only grow, so their sum moves with either. */
+  function visitOf(path: string | undefined): number {
+    return visits + (path === undefined ? 0 : closedAway.count(path));
   }
 
   async function readJournal(path: string) {
@@ -1152,8 +1273,7 @@
    * Told before the walk, which takes seconds on a large repository, so the tool does not say
    * "Every file is resolved" until it ends; and only while the rebase's tab is in front.
    */
-  async function rebaseStopped(message: string, conflicted: boolean) {
-    const path = rebase.path;
+  async function rebaseStopped(message: string, conflicted: boolean, path: string) {
     if (info?.path !== path) {
       // Another tab in front: said, and named, as an action that stopped there is.
       const said = outcomeToast('rebase', 'rebase', message, conflicted, true);
@@ -1201,21 +1321,38 @@
    */
   async function recordCommit(stageEverything: boolean) {
     if (!info || worktree.busy) return;
+    const at = info.path;
+    const visit = visitOf(at);
     if (stageEverything && worktree.unstaged.length > 0) {
       await worktree.stage(worktree.unstaged.map((f) => f.path), true);
+      // The panel and the work tree are the tab in front's: read after another tab came up,
+      // the message was committed there, and an amend rewrote that repository's last commit.
+      if (!inFront(at, visit)) {
+        toasts.push('info', 'Nothing committed', 'Everything was staged; another tab came to the front before the commit.', at);
+        return;
+      }
     }
     if (!commitDraft.ready(worktree)) return;
-    await worktree.commit(
-      commitDraft.message,
+    const sent = commitDraft.message;
+    const refused = await worktree.commit(
+      sent,
       commitDraft.amend,
       repoConfig.config?.signsOff ?? false,
       commitDraft.coAuthors,
     );
-    if (worktree.error) {
-      if (needsIdentity(worktree.error)) await offerToSayWhoYouAre();
+    // Refused once another tab is in front, where its panel is not: unsaid, the message was
+    // cleared as if committed.
+    if (refused !== null && !inFront(at, visit)) {
+      toasts.push('error', 'Nothing committed', refused, at);
       return;
     }
-    commitDraft.clear();
+    if (refused !== null) {
+      if (needsIdentity(refused)) await offerToSayWhoYouAre();
+      return;
+    }
+    // The box is the window's: landed once another tab was in front, it held what was being
+    // typed there.
+    commitDraft.clearIfStill(sent);
     await reloadAll();
   }
 
@@ -1241,12 +1378,17 @@
   }
 
   /**
-   * Asks for a name and an address and keeps them, answering whether it did.
+   * Asks for a name and an address and keeps them, answering whether it did with the
+   * repository it was asked for still in front, where what it stopped is worth trying again.
    *
    * Apart from the commit it is retrying, because continuing a merge or a rebase records
    * commits too and stopped on the same refusal with git's raw text and no way to answer it.
    */
   async function sayWhoYouAre(): Promise<boolean> {
+    // Read while asking: answered once another tab was chosen, the name went into that
+    // repository, and the commit was retried there with this one's message.
+    const at = info?.path;
+    const visit = visitOf(at);
     const was = profiles.current.settings;
     const name = await askText(
       'Git does not know who you are',
@@ -1272,9 +1414,10 @@
       toasts.push('error', 'Could not save that', profiles.error);
       return false;
     }
+    if (at === undefined || !inFront(at, visit)) return false;
     // Into this repository's own config as well, so the commit about to be retried carries it.
-    if (info) await profiles.applyHere(info.path);
-    return true;
+    await profiles.applyHere(at);
+    return inFront(at, visit);
   }
 
   /** Shows the working copy and puts the caret in the summary field. */
@@ -1291,6 +1434,11 @@
   let wasGone = false;
   // The tab in front could not be opened because its folder is no longer there.
   const gone = $derived(error !== null && tabs.active?.missing === true);
+
+  // Where the graph is up, the only place the terminal is shown: the start page, a folder that
+  // has gone and the loading screen each take its place.
+  const graphUp = $derived(!onStart && !(gone && tabs.active) && graph.frame !== null);
+  const showTerminal = $derived(terminal.open && info !== null && graphUp);
 
   // Choosing the tab already in front loads nothing, so a folder put back is opened from here.
   async function lookAgain() {
@@ -1337,14 +1485,22 @@
     const open = diff.source === 'staged' || diff.source === 'unstaged' ? diff.path : null;
     const paths = row !== null ? pathsOf(row, stage) : open !== null ? [open] : [];
     if (!info || paths.length === 0) return;
+    const repo = info.path;
+    const visit = visitOf(repo);
     const place = list !== null && row !== null ? placeOf(list, row) : -1;
+    const next = list !== null && row !== null ? stayOn(list, row, paths) : null;
     await worktree.stage(paths, stage);
-    if (list !== null && place >= 0) {
+    // A question or a sheet that came while the staging ran has the focus: landing put it on a
+    // file behind the scrim, where the arrows walked the list unseen and an Enter on the row
+    // answered the question.
+    if (list !== null && place >= 0 && topModal() === undefined) {
       await tick();
+      if (next !== null && landOn(list, next) !== null) return;
       if (land(list, place) !== null) return;
     }
-    await reloadDiff(info.path);
-    if (place < 0) return;
+    if (!inFront(repo, visit)) return;
+    await reloadDiff(repo);
+    if (place < 0 || topModal() !== undefined) return;
     await tick();
     openRow()?.focus();
   }
@@ -1393,6 +1549,18 @@
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   }
 
+  function inCommitBox(target: EventTarget | null): boolean {
+    return target instanceof Element && target.closest('#staging-compose') !== null;
+  }
+
+  function typedInTerminal(target: EventTarget | null): boolean {
+    return (
+      isTextTarget(target) &&
+      target instanceof Element &&
+      target.closest('[data-panel="terminal"]') !== null
+    );
+  }
+
   /**
    * Whether the focus is on the graph, or on nothing.
    *
@@ -1438,7 +1606,17 @@
    * that move the focus or close a view are left alone while something covers the window,
    * which holds the focus itself.
    */
-  function applies(id: string, target: EventTarget | null): boolean {
+  function applies({ id, group }: Binding, target: EventTarget | null): boolean {
+    // A key typed in the shell is the shell's, and xterm passes Ctrl+Shift with a letter on:
+    // one slip there staged or unstaged every file, a staging built hunk by hunk thrown away.
+    if (group === 'Repo actions' && typedInTerminal(target)) return false;
+    // The start page has no repository on it, and the one behind still answered, the one whose
+    // tab closed last too: Ctrl+Shift+S staged every file there and Ctrl+Z undid its last
+    // operation.
+    if ((group === 'Repo actions' || id === 'undo' || id === 'redo') && onStart) return false;
+    // Every field reads keys as the commit box does: Ctrl+Enter in the code search's paths
+    // committed the half-written message.
+    if (FROM_THE_MESSAGE.has(id) && isTextTarget(target) && !inCommitBox(target)) return false;
     if (id === 'files.focus') return onGraph(target) && !covered();
     if (id === 'view.close') return (diff.path !== null || grep.at !== null) && !covered();
     if (id === 'pane.next' || id === 'pane.previous') return !covered();
@@ -1639,18 +1817,27 @@
    * put back — took each step's repository from whichever tab was in front as it started, and
    * another tab chosen meanwhile had the rest of the chain run in it. Every read after an await
    * asks again whether that repository is still the one in front.
+   *
+   * False for a push the remote turned away, which ran without failing: a tag's replacement
+   * declined too took down the notice that the remote kept its own.
    */
   async function act(action: Action, at: string | null = null): Promise<boolean> {
     const path = at ?? info?.path;
     if (path === undefined) return false;
+    const visit = visitOf(path);
     const before = refSignature();
     failure = null;
-    const outcome = await actions.run(path, action);
+    // Asked over another tab, which names the host; not once the repository is put away, which
+    // a tab not yet shown can leave unsettled for a moment.
+    const outcome = await actions.run(path, action, async () => {
+      await closedAway.settled(path);
+      return visit === visitOf(path);
+    });
     // Another tab came to the front while this ran. Its toast says how it went and names the
     // repository; the rest is left alone. Reading this repository again put its branches and
     // files into the window showing the other one, and a follow-up offered here — merge or
     // rebase after a pull that diverged — ran in whichever repository was showing.
-    const here = () => info?.path === path;
+    const here = () => inFront(path, visit);
     const away = !here();
     if (away) {
       // The status line names no repository, so the toast, which does, carries it alone.
@@ -1664,7 +1851,7 @@
       // A pull that cannot fast-forward is not a failure, it is a question. Answering it with
       // git's own four lines of hints, in a toast, was the worst of both.
       if (action.kind === 'pull' && action.mode === 'ffOnly' && hasDiverged(actions.report?.text)) {
-        await offerToIntegrate(action, path);
+        await offerToIntegrate(action, path, visit);
         return false;
       }
       if (action.kind === 'pull' && action.autostash !== true) {
@@ -1700,12 +1887,20 @@
       outcome.stopped,
     );
     const announced = toasts.push(said.kind, said.title, said.detail, path);
+    // A push the remote turned away ran without failing, and says so whichever tab is in
+    // front by now: read as landed, a tag's refused replacement took down the notice that
+    // the remote kept its own.
+    const landed = !((action.kind === 'push' || action.kind === 'forcePush') && outcome.conflicted);
     // An operation that stopped on conflicts says so until it is dismissed, which is right for
     // a failure nobody was watching and wrong once the window itself has settled it: the notice
     // sat in the corner through resolving that merge, committing it and everything after.
     // Only for the tab in front: its dismissal follows this tab's merge state.
-    if (away) return true;
-    if (outcome.conflicted || outcome.stopped) stoppedToast = announced;
+    if (away) return landed;
+    // Not for a push: one the remote turned away comes back marked conflicted too, and a merge
+    // begun and ended in the terminal afterwards took its notice down with it.
+    if ((outcome.conflicted || outcome.stopped) && action.kind !== 'push' && action.kind !== 'forcePush') {
+      stoppedToast = announced;
+    }
 
     // Not for a deletion. A refused delete is refused because the remote will not part with
     // that branch — it is protected, or it is the default one — and neither pulling it nor
@@ -1717,8 +1912,8 @@
       !action.delete &&
       wasRejected(outcome.message)
     ) {
-      await offerToForce(action, outcome.message, announced, path);
-      if (!here()) return true;
+      await offerToForce(action, outcome.message, announced, path, visit);
+      if (!here()) return landed;
     }
 
     // Stashes always, not only when a ref moved. The stack is a reflog rather than a ref, so
@@ -1732,20 +1927,20 @@
       bisect.load(path),
       stashes.load(path),
     ]);
-    if (!here()) return true;
+    if (!here()) return landed;
     if (outcome.stopped) merge.stoppedBy(outcome.message, outcome.conflicted);
     // A working tree added or removed moves no ref, so nothing below reloads the list, and the
     // watcher does not see it either: a new working tree from a commit's menu was in git and
     // nowhere in the window until something else happened to read the list again.
     if (action.kind === 'worktreeAdd' || action.kind === 'worktreeRemove') {
       await worktrees.load(path);
-      if (!here()) return true;
+      if (!here()) return landed;
     }
     const after = refSignature();
     // Fetching more of a shallow clone's history moves no ref and makes the walk longer.
     if (action.kind === 'deepen') {
       const opened = await open(path).catch(() => null);
-      if (!here()) return true;
+      if (!here()) return landed;
       if (opened) info = opened;
     }
     if (before !== after || action.kind === 'deepen') {
@@ -1757,7 +1952,7 @@
       // — and the only way anyone found to see the new commits was to close the tab.
       graph.forget();
       await graph.open(path);
-      if (!here()) return true;
+      if (!here()) return landed;
       // Again, after the walk. The row a ref carries belongs to the walk it was read from,
       // and an action that moves a ref usually changes the shape of the walk as well — a
       // fetch that brings one commit in shifts every row below it by one. Read before the
@@ -1774,19 +1969,13 @@
 
     if (movesHead(action)) {
       const opened = await open(path).catch(() => null);
-      if (!here()) return true;
+      if (!here()) return landed;
       if (opened) info = opened;
       await focusHead();
     }
-    return true;
+    return landed;
   }
 
-  /**
-   * Whether git refused a ref rather than failing to reach the remote.
-   *
-   * Read from the porcelain summary rather than from the exit code, which is the same for a
-   * rejection and for a server that would not answer. Only a rejection has a next move.
-   */
   /**
    * The notice that an operation stopped on conflicts, so it can go when they are settled.
    *
@@ -1818,11 +2007,6 @@
     );
   }
 
-  /** Why a branch with a merge the remote has not seen is better pulled by merging. */
-  const MERGE_KEPT =
-    'This branch has a merge the remote has not seen. Rebasing would replay what it brought ' +
-    'in as new commits and ask its conflicts again; merging keeps it.';
-
   /**
    * A pull that cannot fast-forward, put as the choice it actually is.
    *
@@ -1832,11 +2016,15 @@
    * and the two things that can actually be done from here are already on this button's own
    * caret. This is the same courtesy a refused push has always had.
    */
-  async function offerToIntegrate(action: Extract<Action, { kind: 'pull' }>, at: string) {
+  async function offerToIntegrate(action: Extract<Action, { kind: 'pull' }>, at: string, visit: number) {
+    // A pull goes into whatever is checked out when it runs, and a checkout in a terminal while
+    // the question was open rebased that branch instead. Named, the engine refuses it there.
+    const into = action.into ?? headName ?? undefined;
     const branch = headName ?? 'This branch';
     const merged = await unpushedMerges(at).catch(() => false);
-    if (!inFront(at)) return;
+    if (!inFront(at, visit)) return;
     const { choice } = await ask({
+      arrived: true,
       title: `${branch} and the remote have both moved`,
       detail:
         'A pull that only fast-forwards cannot bring these together, because each has commits ' +
@@ -1852,8 +2040,8 @@
         { id: 'rebase', label: 'Pull, rebasing' },
       ],
     });
-    if (choice === 'merge') await act({ ...action, mode: 'merge' }, at);
-    else if (choice === 'rebase') await act({ ...action, mode: 'rebase' }, at);
+    if (choice === 'merge') await act({ ...action, mode: 'merge', into }, at);
+    else if (choice === 'rebase') await act({ ...action, mode: 'rebase', into }, at);
   }
 
   /**
@@ -1867,13 +2055,17 @@
     files: string[] | null,
     at: string,
   ): Promise<boolean> {
+    // Named for the branch it was for, as offerToIntegrate's is.
+    const into = action.into ?? headName ?? undefined;
     // null is a rebase, which git refuses over any uncommitted work and names no file for.
     const named = files === null ? null : files.length === 1 ? files[0] : `${files.length} files`;
     const why =
       named === null
         ? 'git will not rebase while there are uncommitted changes, even ones the pull does not touch. '
         : 'The pull changes what you are still working on, and git will not overwrite it. ';
+    // Asked once the fetch is done: git turns the pull away only after fetching.
     const { choice } = await ask({
+      arrived: true,
       title: named === null ? 'Uncommitted changes are in the way' : `Uncommitted changes to ${named} are in the way`,
       detail:
         why +
@@ -1884,7 +2076,7 @@
       initial: '',
       choices: [{ id: 'stash', label: 'Stash, pull and put back', primary: true }],
     });
-    return choice === 'stash' ? act({ ...action, autostash: true }, at) : false;
+    return choice === 'stash' ? act({ ...action, autostash: true, into }, at) : false;
   }
 
   /**
@@ -1902,6 +2094,7 @@
     const target = action.kind === 'checkout' ? action.rev : action.name;
     const named = files.length === 1 ? files[0] : `${files.length} files`;
     const { choice } = await ask({
+      arrived: true,
       title: `Uncommitted changes to ${named} are in the way`,
       detail:
         `${target} has a different version, and git will not check it out over your changes. ` +
@@ -1928,6 +2121,12 @@
     return act({ kind: 'stashApply', index: 0, pop: true }, at);
   }
 
+  /**
+   * Whether git refused a ref rather than failing to reach the remote.
+   *
+   * Read from the porcelain summary rather than from the exit code, which is the same for a
+   * rejection and for a server that would not answer. Only a rejection has a next move.
+   */
   function wasRejected(message: string): boolean {
     return /\[rejected\]|non-fast-forward|fetch first|stale info/iu.test(message);
   }
@@ -1935,60 +2134,128 @@
   /**
    * What to do about a push git would not take.
    *
-   * Offered from here because a toast cannot be acted on, and until now the rejection was the
-   * end of the road: the window had no force at all, so the only way past it was a terminal.
-   */
-  /**
-   * `notice` is the toast that reported the rejection. It goes once the way out chosen here has
-   * worked: left up, it went on saying the push was rejected beside the pull that had dealt with
-   * it, whose own toast says what happened instead.
+   * Offered from here because a toast cannot be acted on. `notice` is the toast that reported
+   * the rejection; it goes once the way out chosen here has worked, or it went on saying the
+   * push was rejected beside the pull that had dealt with it.
+   *
+   * A branch is forced on the plan read here, not on whatever the remote-tracking ref says
+   * when the force runs: a fetch landing while this question was open, from the timer or the
+   * terminal beside the graph, once let a bare lease force a teammate's commit away.
    */
   async function offerToForce(
     action: Extract<Action, { kind: 'push' }>,
     message: string,
     notice: number,
     at: string,
+    visit: number,
   ) {
-    // A tag is not a branch, and neither the explanation nor the way out is the same. Pulling
-    // brings a branch's missing commits in; it does nothing whatever about a tag the remote
-    // already has under that name, so offering it is offering a click that changes nothing.
-    const tag = action.refspec?.startsWith('refs/tags/') === true;
-    const name = action.refspec?.slice('refs/tags/'.length) ?? 'the tag';
-    // A rebase replays a merge's incoming commits as new ones and asks its conflicts again,
-    // so with a merge here the pull that keeps it leads. A failure reads as no merge, which
-    // is the offer this made before it asked.
-    const merged =
-      !tag && (await unpushedMerges(at).catch(() => false));
-    if (!inFront(at)) return;
-    const pulls = [
-      { id: 'rebase', label: 'Pull and rebase', primary: !merged },
-      { id: 'merge', label: 'Pull and merge', primary: merged },
-    ];
+    if (action.refspec?.startsWith('refs/tags/') === true) {
+      await offerToReplaceTag(action, message, notice, at);
+      return;
+    }
+    // A tag sent along with the branch and turned away on its own asks nothing of the branch:
+    // a pull answers none of it, and the notice says which tag it was.
+    const refused = refusedRefs(message);
+    if (!refused.some((ref) => ref.startsWith('refs/heads/'))) return;
+    // Read before the plan, whose answer may come with another branch checked out.
+    const from = pushedFrom(action);
+    const head = headName;
+    // A rebase replays a merge's incoming commits as new ones and asks its conflicts again, so
+    // with a merge here the pull that keeps it leads. A failure reads as no merge, which is the
+    // offer this made before it asked; a plan that cannot be read offers no force at all.
+    // Where each remote pushes is read again: one changed in a terminal since the window
+    // opened was answered with a pull from where the push no longer goes.
+    const [merged, plan] = await Promise.all([
+      from.kind === 'elsewhere' ? false : unpushedMerges(at).catch(() => false),
+      forcePlan(at, action.remote, action.refspec === null ? null : pushedBranch(action.refspec)).catch(
+        () => null,
+      ),
+      remotes.load(at),
+    ]);
+    if (!inFront(at, visit)) return;
+    // git pushes to every push URL a remote has, and a pull from the fetch URL answers none
+    // but that one.
+    const pullsWherePushed = (name: string) =>
+      !remotes.list.some((r) => r.name === name && !r.pushesWhereItFetches);
+    const pull = pullAnswering(message, plan, from, action.remote, head, pullsWherePushed);
+    const { detail, choices } = branchRefusal(message, plan, merged, from, pull !== null);
+    if (choices.length === 0) return;
     const { choice } = await ask({
+      arrived: true,
       title: 'The remote refused it',
-      detail: tag
-        ? `${message.trim()}\n\n` +
-          `The remote already has a tag called ${name}, pointing somewhere else. Forcing ` +
-          'replaces it, and git allows that only while nobody else has moved it since Coral ' +
-          'read it. Anyone who has already fetched the old one keeps it until they delete it.'
-        : `${message.trim()}\n\n` +
-          'The remote has commits this branch does not. Pulling brings them in and keeps ' +
-          'them. Forcing replaces them with what is here, and git allows it only while ' +
-          'nobody else has moved the branch since Coral last fetched it.' +
-          (merged
-            ? `\n\n${MERGE_KEPT}`
-            : ''),
+      detail,
       asksText: false,
       placeholder: '',
       initial: '',
-      choices: tag
-        ? [{ id: 'force', label: `Replace ${name} on the remote` }]
-        : [...(merged ? pulls.reverse() : pulls), { id: 'force', label: 'Force push' }],
+      choices,
     });
-    if (choice === 'rebase' || choice === 'merge') {
-      if (await act({ kind: 'pull', remote: action.remote, mode: choice }, at)) toasts.dismiss(notice);
+    // The notice goes only when the branch was all that was turned away: for the rest it is
+    // the one record of what did not land.
+    const settled = refused.length === 1;
+    if ((choice === 'rebase' || choice === 'merge') && pull !== null) {
+      // A pull goes into whatever is checked out when it runs, and a checkout in the terminal
+      // while the question was open rebased that branch instead. Named, it is refused where
+      // the window has yet to see such a checkout, which waits on a status of the whole tree.
+      if (!inFront(at, visit)) return;
+      if (headName !== head) {
+        const now = headName ?? 'a detached HEAD';
+        toasts.push('info', 'Nothing pulled', `${now} is checked out now, not ${head}. Check ${head} out to pull into it.`, at);
+        return;
+      }
+      const pulled = await act({ kind: 'pull', remote: pull.remote, mode: choice, into: pull.into }, at);
+      // A pull that stopped on conflicts has not settled anything yet, and the notice is the
+      // record of what still did not land.
+      if (pulled && settled && inFront(at, visit) && !merge.inProgress) toasts.dismiss(notice);
       return;
     }
+    if (choice !== 'force' || plan === null) return;
+    const { remote, branch } = plan.lease;
+    // `act` says the push ran, and one refused as stale ran too: only the branch landing where
+    // it was sent settles what the notice says did not.
+    if ((await act({ kind: 'forcePush', lease: plan.lease }, at)) && settled && inFront(at, visit) && holdsBranch(refs.all, remote, branch)) {
+      toasts.dismiss(notice);
+    }
+  }
+
+  /** A remote branch split at its remote's own name, which may hold a slash. */
+  function remoteBranchOf(ref: PlacedRef): RemoteBranch | null {
+    const kind = ref.kind;
+    return kind.kind === 'remote_branch' ? { remote: kind.remote, branch: ref.short.slice(kind.remote.length + 1) } : null;
+  }
+
+  /** Which branch a push sent, as far as the question about its refusal is concerned. */
+  function pushedFrom(action: Extract<Action, { kind: 'push' }>): PushedFrom {
+    if (action.remote === null && action.refspec === null) return { kind: 'toolbar' };
+    const branch = action.refspec === null ? headName : pushedBranch(action.refspec);
+    return branch === null || branch === headName ? { kind: 'checkedOut' } : { kind: 'elsewhere', branch };
+  }
+
+  /**
+   * A tag push git would not take: the remote already has one by that name.
+   *
+   * Pulling is not offered. It brings a branch's missing commits in and does nothing whatever
+   * about a tag the remote already has, so it would be a click that changes nothing.
+   */
+  async function offerToReplaceTag(
+    action: Extract<Action, { kind: 'push' }>,
+    message: string,
+    notice: number,
+    at: string,
+  ) {
+    const name = action.refspec?.slice('refs/tags/'.length) ?? 'the tag';
+    const { choice } = await ask({
+      arrived: true,
+      title: 'The remote refused it',
+      detail:
+        `${message.trim()}\n\n` +
+        `The remote already has a tag called ${name}, pointing somewhere else. Forcing ` +
+        'replaces whatever the remote holds under that name when you answer. Anyone who has ' +
+        'already fetched the old one keeps it until they delete it.',
+      asksText: false,
+      placeholder: '',
+      initial: '',
+      choices: [{ id: 'force', label: `Replace ${name} on the remote`, danger: true }],
+    });
     if (choice === 'force' && (await act({ ...action, forceWithLease: true }, at))) {
       toasts.dismiss(notice);
     }
@@ -2063,12 +2330,11 @@
       here.find((r) => r.kind.kind === 'local_branch') ??
       here.find((r) => r.kind.kind === 'remote_branch') ??
       here.find((r) => r.kind.kind === 'tag');
-    const rev = named?.short ?? oid.slice(0, 8);
-    const items = combineItems(named ?? null, rev, headName, where, revisionActions);
+    const items = combineItems(named ?? null, oid, headName, where, revisionActions);
     return items.length === 0 ? [] : [...items, { kind: 'separator' }];
   }
 
-  /** Moves a tag, after saying what that costs anyone who already has it. */
+  /** Moves a tag to the branch `to`, after saying what that costs anyone who already has it. */
   async function moveTag(name: string, to: string) {
     const yes = await confirmThat(
       `Fast-forward the tag ${name} to ${to}?`,
@@ -2077,7 +2343,8 @@
         'tag is force pushed.',
     );
     if (!yes) return;
-    await act({ kind: 'tagMove', name, at: to });
+    // The branch by its full name: a tag called like it was where git moved this one.
+    await act({ kind: 'tagMove', name, at: `refs/heads/${to}` });
   }
 
   /** Where a revision stands relative to the current branch, for the menu about to open. */
@@ -2175,7 +2442,7 @@
         label: `Make ${follower.short} track ${ref.short}`,
         hint: follower.upstream === null ? undefined : `instead of ${follower.upstream}`,
         disabled: busy,
-        run: () => void track(follower.short, ref.short),
+        run: () => void track(follower.short, ref.short, ref.name),
       });
     }
 
@@ -2195,7 +2462,7 @@
         label: `Fast-forward ${ref.short} to ${upstream}`,
         hint: 'without checking it out',
         disabled: busy,
-        run: () => revisionActions.fastForwardBranch(ref.short, upstream),
+        run: () => revisionActions.fastForwardBranch(ref.short, upstreamRef(upstream)),
       });
     }
 
@@ -2378,8 +2645,23 @@
   function unpushedTo(branch: string | null): string | null {
     const remote = remotes.list.find((r) => r.name === 'origin') ?? remotes.list[0];
     if (branch === null || remote === undefined) return null;
-    const there = refs.groups.remote.some((r) => r.short === `${remote.name}/${branch}`);
-    return there ? null : remote.name;
+    // As it is here, not by name: a refused push answered with a pull fetched the remote's
+    // branch of that name, and the request opened from it without this one's commits.
+    return filedAsPushed(remote.name, branch) ? null : remote.name;
+  }
+
+  /**
+   * Whether the remote's branch, as last read, says the host has this one. Not where the
+   * remote pushes to several URLs, not all of them where it fetches: git pushes to every one
+   * and files the branch as pushed once any of them takes it, and with the host refusing it,
+   * the request opened from the host's own. One push URL files it only when that one took it,
+   * as for https fetched and ssh pushed to, where taken for nothing the request pushed again
+   * each time and a teammate's commit since turned it away.
+   */
+  function filedAsPushed(remote: string, branch: string): boolean {
+    const there = remotes.list.find((r) => r.name === remote);
+    const filesWhatLanded = there !== undefined && (there.pushesWhereItFetches || there.pushUrls.length === 1);
+    return filesWhatLanded && holdsBranch(refs.all, remote, branch);
   }
 
   /**
@@ -2420,6 +2702,7 @@
    */
   async function deleteRemoteTag(name: string, remote: string) {
     const at = info?.path;
+    const visit = visitOf(at);
     if (at === undefined) return;
     // Asked first, because the menu cannot know: a tag never pushed was offered for deletion
     // from the remote, and confirming it ended in git's "remote ref does not exist".
@@ -2428,7 +2711,7 @@
     // Another repository came to the front while the remote was asked. The question would be
     // put under its name, and confirming it deleted that repository's tag of the same name
     // from its own remote.
-    if (!inFront(at)) return;
+    if (!inFront(at, visit)) return;
     if (!held) {
       toasts.push(
         'info',
@@ -2438,6 +2721,7 @@
       return;
     }
     const { choice } = await ask({
+      arrived: true,
       title: `Delete ${name} from ${remote}?`,
       detail:
         'The tag goes for everyone, not only here. Anyone who has already fetched it keeps ' +
@@ -2474,17 +2758,7 @@
    * a branch being pushed for the first time is the case this is for.
    */
   function pushBranchItems(name: string): MenuItem[] {
-    return remoteChoice(`Push ${name}`, (remote) =>
-      void act({
-        kind: 'push',
-        remote,
-        setUpstream: true,
-        refspec: `refs/heads/${name}`,
-        tags: false,
-        forceWithLease: false,
-        delete: false,
-      }),
-    );
+    return remoteChoice(`Push ${name}`, (remote) => void act(branchPush(remote, name, true)));
   }
 
   /** The same list again for taking the tag off a remote, which is the other half of pushing. */
@@ -2546,15 +2820,6 @@
     ];
   }
 
-  /** The branch name a remote-tracking ref checks out as: `origin/topic` becomes `topic`. */
-  /**
-   * Goes to a ref, asking first when a remote branch already has a local branch of its name.
-   *
-   * `git checkout topic` for `origin/topic` lands on the existing local `topic`, wherever that
-   * happens to be. When the two have diverged that is not what asking for the remote one looks
-   * like it does, and the local branch quietly wins. So the choice is put to the user, as
-   * GitKraken does: go to the local branch as it stands, or move it onto the remote first.
-   */
   /**
    * Double-clicking a branch pill checks it out, which `docs/ui-spec.md` promised and nothing
    * did: the second click only landed on the row the first had already selected.
@@ -2594,20 +2859,32 @@
    */
   async function openCleanup() {
     if (!info || headName === null) return;
+    const repo = info.path;
+    const visit = visitOf(repo);
+    const into = headName;
+    const before = openDialogs();
     let merged: string[];
     try {
-      merged = await branchesMerged(info.path, headName);
+      merged = await branchesMerged(repo, into);
     } catch (e) {
-      toasts.push('error', 'Could not tell which branches are merged', messageOf(e));
+      toasts.push('error', 'Could not tell which branches are merged', messageOf(e), repo);
       return;
     }
+    // The sheet deletes in whatever repository is in front: opened over another tab, it listed
+    // this one's branches and deleted that one's of the same names.
+    if (!inFront(repo, visit)) return;
+    // A dialog that opened while the branches were read is on top, a question or the tab
+    // search: opened now, the sheet sat beneath it holding its keys, and Tab and Enter reached
+    // "Delete" behind it. Only one that opened since: the palette offers this over
+    // Preferences, which was there before the read.
+    if (question !== null || openedSince(before)) return;
     // The branches a repository lives on are merged into whatever grew from them, which makes
     // deleting them lossless and still nothing anybody means by cleaning up.
     const kept = (name: string) => LONG_LIVED.includes(name);
     const gone = refs.groups.local
       .filter((r) => r.gone && r.short !== headName && !merged.includes(r.short) && !kept(r.short))
       .map((r) => r.short);
-    cleanup = { into: headName, merged: merged.filter((b) => !kept(b)), gone };
+    cleanup = { into, merged: merged.filter((b) => !kept(b)), gone };
   }
 
   async function deleteBranches(merged: string[], unmerged: string[]) {
@@ -2615,11 +2892,12 @@
     await act({ kind: 'branchDeleteMany', merged, unmerged });
   }
 
-  async function track(branch: string, upstream: string) {
+  // `full` to git, which refused a short name a local branch called `origin/foo` shared.
+  async function track(branch: string, upstream: string, full: string) {
     if (!info) return;
     const path = info.path;
     try {
-      await branchSetUpstream(path, branch, upstream);
+      await branchSetUpstream(path, branch, full);
     } catch (e) {
       toasts.push('error', `Could not make ${branch} track ${upstream}`, messageOf(e));
       return;
@@ -2628,15 +2906,32 @@
     await Promise.all([refs.load(path), worktree.load(path)]);
   }
 
+  /**
+   * Goes to a ref, asking first when a remote branch already has a local branch of its name.
+   *
+   * `git checkout topic` for `origin/topic` lands on the existing local `topic`, wherever that
+   * happens to be. When the two have diverged that is not what asking for the remote one looks
+   * like it does, and the local branch quietly wins. So the choice is put to the user, as
+   * GitKraken does: go to the local branch as it stands, or move it onto the remote first.
+   */
   async function goTo(ref: PlacedRef) {
     const at = info?.path ?? null;
     const name = withoutRemote(ref.short);
     if (ref.kind.kind !== 'remote_branch' || name === '') {
-      await act({ kind: 'checkout', rev: ref.short }, at);
+      // A tag by its full name, which detaches at it: by its short one, a branch of the same
+      // name was checked out instead. A branch by its short one, which switches to it.
+      await act({ kind: 'checkout', rev: ref.kind.kind === 'tag' ? ref.name : ref.short }, at);
       return;
     }
     const local = refs.groups.local.find((r) => r.short === name);
-    if (!local || local.target === ref.target) {
+    if (!local) {
+      // Made from the remote branch itself, as git's guess makes it and tracking it as that
+      // does: by the name alone git guesses only where nothing else answers to it, and a tag
+      // `foo`, or a local `x` for `origin/heads/x`, was checked out detached instead.
+      await act({ kind: 'branchCreate', name, at: ref.name, checkout: true }, at);
+      return;
+    }
+    if (local.target === ref.target) {
       await act({ kind: 'checkout', rev: name }, at);
       return;
     }
@@ -2659,19 +2954,21 @@
     // other way, or running it regardless, resets whatever HEAD was left on when the checkout
     // failed — which is the one outcome nobody asked for.
     if (!(await act({ kind: 'checkout', rev: name }, at)) || choice !== 'reset') return;
-    await act({ kind: 'reset', rev: ref.short, mode: 'hard' }, at);
+    // The remote's by its full name: a local branch named `origin/foo` was reset to instead.
+    await act({ kind: 'reset', rev: ref.name, mode: 'hard' }, at);
   }
 
   /** How the local branch and its remote differ, in the words the reset dialog needs. */
   async function deleteBranch(name: string) {
     const at = info?.path;
+    const visit = visitOf(at);
     // Coral deletes with `-D`, so git's own refusal never arrives and this question is the
     // only thing between a misclick and an orphaned commit. It said the same alarming
     // sentence either way, which is wrong twice over: a branch this one already contains
     // loses nothing at all, and a warning that always fires is one nobody reads.
     const where = await standingOf(name);
     // The question belongs to the tab it was asked about; one chosen meanwhile is not it.
-    if (!inFront(at)) return;
+    if (!inFront(at, visit)) return;
     const contained = where === 'behind' || where === 'same';
     const { choice } = await ask({
       title: `Delete ${name}?`,
@@ -2704,13 +3001,6 @@
   }
 
   /**
-   * Cherry picking, and whether to record it straight away.
-   *
-   * Two different things, and the reference asks rather than choosing: committing lands it on
-   * this branch now, while stopping short leaves it staged so it can be changed, split, or
-   * folded into something else first.
-   */
-  /**
    * Which of a merge's parents to treat as the mainline, or null when the user backed out.
    *
    * A merge has two sides, so undoing or replaying one means saying which side to keep. git
@@ -2722,11 +3012,12 @@
   async function mainlineFor(oid: string, verb: string): Promise<number | null | undefined> {
     if (!info) return undefined;
     const path = info.path;
+    const visit = visitOf(path);
     const parents = await commitDetail(path, oid)
       .then((d) => d.commit.parents)
       .catch(() => []);
     // Read in another repository than the one in front now: the commit is not this one's.
-    if (!inFront(path)) return null;
+    if (!inFront(path, visit)) return null;
     if (parents.length < 2) return undefined;
 
     const { choice } = await ask({
@@ -2755,6 +3046,13 @@
     await act({ kind: 'revert', revs: [oid], mainline }, at);
   }
 
+  /**
+   * Cherry picking, and whether to record it straight away.
+   *
+   * Two different things, and the reference asks rather than choosing: committing lands it on
+   * this branch now, while stopping short leaves it staged so it can be changed, split, or
+   * folded into something else first.
+   */
   async function cherryPick(oid: string) {
     const at = info?.path ?? null;
     const mainline = await mainlineFor(oid, 'cherry pick');
@@ -2874,6 +3172,7 @@
       if (choice !== 'everything') return;
       await showEverything();
       row = await graphRowOf(path, oid).catch(() => null);
+      if (!inFront(path)) return;
     }
     if (row !== null) await revealAt(row, oid);
     else toasts.push('info', 'That commit is not in the graph', 'It is not reachable from any branch or tag shown.');
@@ -3051,6 +3350,11 @@
     };
   }
 
+  /** What git said about the last refused name, for the dialog that asks again. */
+  function refusal(): string | null {
+    return actions.report?.text ?? null;
+  }
+
   /**
    * Whether a name dialog is finished with, given how the work it asked for went.
    *
@@ -3058,11 +3362,6 @@
    * to it, so it can fail over a file in the way — and the dialog reopening on that said the
    * name was wrong and left no name that would work.
    */
-  /** What git said about the last refused name, for the dialog that asks again. */
-  function refusal(): string | null {
-    return actions.report?.text ?? null;
-  }
-
   function settled(ok: boolean): boolean {
     return ok || !nameWasRefused(actions.report?.text);
   }
@@ -3179,9 +3478,10 @@
   async function applyPatch() {
     if (!info) return;
     const at = info.path;
+    const visit = visitOf(at);
     const files = await pickPatchFiles('Which patch files should be applied?', at);
     // Picked for the repository the picker was opened over, not whichever is in front now.
-    if (files.length === 0 || !inFront(at)) return;
+    if (files.length === 0 || !inFront(at, visit)) return;
     const { choice } = await ask({
       title: files.length === 1 ? 'Commit the patch?' : `Commit the ${files.length} patches?`,
       detail:
@@ -3200,6 +3500,12 @@
     await act({ kind: 'applyPatch', files, commit: choice === 'yes' }, at);
   }
 
+  /** Past this many, exporting a range is worth confirming rather than just doing. */
+  const MANY_PATCHES = 50;
+
+  /** How much more history one press fetches into a shallow clone. */
+  const DEEPEN_BY = 100;
+
   /**
    * What the P button does, which depends on what is selected.
    *
@@ -3207,12 +3513,6 @@
    * request to take a patch in. One button because they are the two halves of the same
    * exchange, and the selection says plainly which half is meant.
    */
-  /** Past this many, exporting a range is worth confirming rather than just doing. */
-  const MANY_PATCHES = 50;
-
-  /** How much more history one press fetches into a shallow clone. */
-  const DEEPEN_BY = 100;
-
   async function patchButton() {
     if (!info) return;
     const pair = selection.pair;
@@ -3224,8 +3524,9 @@
     // commit between them, and on a repository the size of the kernel that is very nearly a
     // million and a half files written into whichever folder was clicked.
     const at = info.path;
+    const visit = visitOf(at);
     const count = await patchRangeSize(at, pair.from.oid, pair.to.oid).catch(() => -1);
-    if (!inFront(at)) return;
+    if (!inFront(at, visit)) return;
     if (count === 0) {
       toasts.push('warn', 'Nothing to write', 'There are no commits between those two.');
       return;
@@ -3248,14 +3549,15 @@
     }
 
     const where = await pickDirectory('Where should the patches be written?', at);
-    if (where === null || !inFront(at)) return;
+    if (where === null || !inFront(at, visit)) return;
     await act({ kind: 'patch', rev: pair.to.oid, from: pair.from.oid, directory: where }, at);
   }
 
   async function patchOf(oid: string) {
     const at = info?.path;
+    const visit = visitOf(at);
     const where = await pickDirectory('Where should the patch be written?', at);
-    if (where === null || at === undefined || !inFront(at)) return;
+    if (where === null || at === undefined || !inFront(at, visit)) return;
     await act({ kind: 'patch', rev: oid, from: null, directory: where }, at);
   }
 
@@ -3270,10 +3572,11 @@
   async function reword(oid: string, summary: string) {
     if (!info) return;
     const at = info.path;
+    const visit = visitOf(at);
     const whole = await commitDetail(at, oid)
       .then((d) => (d.commit.body === '' ? d.commit.summary : `${d.commit.summary}\n\n${d.commit.body}`))
       .catch(() => summary);
-    if (!inFront(at)) return;
+    if (!inFront(at, visit)) return;
     const message = await askText(
       'Edit commit message',
       'Everything above this commit is replayed, so their object ids change.',
@@ -3293,19 +3596,25 @@
     const number = Number((typed ?? '').replace(/^\D+/u, ''));
     if (!Number.isInteger(number) || number <= 0) return;
     const at = info?.path;
+    const visit = visitOf(at);
     const found = await hosting.issue(number);
     // The issue is on the host of the repository that was in front when it was asked for.
-    if (at === undefined || !inFront(at)) return;
+    if (at === undefined || !inFront(at, visit)) return;
     if (found === null) {
       toasts.push('error', `Could not read issue ${number}`, 'It may not exist, or the token cannot see it.');
       return;
     }
-    const name = await askText(
-      `Branch for: ${found.issue.title}`,
-      'Created at HEAD and checked out.',
-      found.branch,
-    );
-    if (name === null || name.trim() === '') return;
+    // Asked once the host has answered, which takes a moment of its own.
+    const { choice, text: name } = await ask({
+      title: `Branch for: ${found.issue.title}`,
+      detail: 'Created at HEAD and checked out.',
+      asksText: true,
+      placeholder: '',
+      initial: found.branch,
+      choices: [{ id: 'ok', label: 'OK', primary: true }],
+      arrived: true,
+    });
+    if (choice === null || name.trim() === '') return;
     await act({ kind: 'branchCreate', name: name.trim(), at: null, checkout: true }, at);
   }
 
@@ -3342,6 +3651,8 @@
   async function placeHost() {
     const server = hosting.view?.unplaced;
     if (!server) return;
+    const at = info?.path;
+    const visit = visitOf(at);
     const { choice } = await ask({
       title: `What runs ${server}?`,
       detail:
@@ -3356,12 +3667,20 @@
       ],
     });
     if (choice !== 'gitea' && choice !== 'gitlab' && choice !== 'github') return;
-    await hosting.declare(choice);
+    if (!inFront(at, visit)) return;
+    const before = openDialogs();
+    await hosting.declare(choice, () => inFront(at, visit));
+    // The sign-in is for this repository's server, in its own tab: over another, the token
+    // given went to that tab's host to be checked.
+    if (!inFront(at, visit)) return;
     if (hosting.error !== null) {
       toasts.push('error', `Could not remember what ${server} is`, hosting.error);
       return;
     }
-    if (hosting.view?.host && hosting.view.token === 'none') showHostAccount = true;
+    // Not under a dialog that opened while the answer was kept, a question or a sheet: opened
+    // now, this one sat beneath it holding its keys. The status bar still offers it.
+    if (question !== null || openedSince(before)) return;
+    if (hosting.view?.host && hosting.view.token === 'none') openHostAccount();
   }
 
   /**
@@ -3388,13 +3707,18 @@
   async function fixupInto(oid: string, summary: string) {
     if (!info) return;
     const path = info.path;
-    await worktree.fixup(oid);
-    if (!inFront(path)) return;
-    if (worktree.error !== null) {
-      toasts.push('error', 'The fixup was not made', worktree.error);
+    const visit = visitOf(path);
+    const refused = await worktree.fixup(oid);
+    // Refused once another tab is in front, where the panel's error is not shown: said here,
+    // in the name of the repository it was for.
+    if (refused !== null) {
+      toasts.push('error', 'The fixup was not made', refused, path);
       return;
     }
+    if (!inFront(path, visit)) return;
+    // Asked once the commit is made, past any hook it ran.
     const { choice } = await ask({
+      arrived: true,
       title: 'Fixup recorded',
       detail: `fixup! ${summary}\n\nFold it into that commit now? Everything above the commit is replayed, so their object ids change.`,
       asksText: false,
@@ -3412,7 +3736,7 @@
       asksText: false,
       placeholder: '',
       initial: '',
-      choices: [{ id: 'drop', label: 'Drop the commit', primary: true, danger: true }],
+      choices: [{ id: 'drop', label: 'Drop the commit', danger: true }],
     });
     if (choice === null) return;
     await act({ kind: 'rewrite', rev: oid, how: 'drop', message: null });
@@ -3726,8 +4050,23 @@
    * check a token when it is stored, so an expired one is not refused until the first request.
    */
   async function signInToHost(token: string) {
-    await hosting.signIn(token);
-    if (hosting.error === null) showHostAccount = false;
+    // Shown only where it was asked: under another profile on the same repository, that
+    // profile was shown signed in with a token of its own, and its Sign out dropped it. And
+    // only that sheet closes: closed in another tab, its half-typed token went with it.
+    const at = info?.path;
+    const visit = visitOf(at);
+    const asked = () => inFront(at, visit);
+    const sheet = hostAccountSheet;
+    await hosting.signIn(token, asked);
+    // Only the sheet it was typed in: closed and opened again meanwhile, the new one went with
+    // what was being typed in it.
+    if (asked() && hosting.error === null && sheet === hostAccountSheet) showHostAccount = false;
+  }
+
+  async function signOutOfHost() {
+    const at = info?.path;
+    const visit = visitOf(at);
+    await hosting.signOut(() => inFront(at, visit));
   }
 
   function openRecover() {
@@ -3748,6 +4087,25 @@
     void activity.load();
   }
 
+  /**
+   * Whether a sheet is on top, the only dialog the palette opens over. Preferences, the code
+   * search and the other views opened from it are drawn beneath one, and took the keys there
+   * out of sight.
+   */
+  function underSheet(): boolean {
+    return topModal()?.dataset.layer === 'sheet';
+  }
+
+  /**
+   * Whether any dialog is on top, where Ctrl+comma opens nothing. The gear, the profile chip
+   * and the status bar are still in reach under Recover, the activity logs, the remotes and
+   * the request form, and Preferences or the logs opened from them came up beneath it with
+   * the keys, so Escape closed what nobody could see.
+   */
+  function underDialog(): boolean {
+    return topModal() !== undefined;
+  }
+
   /** Opens the settings page, on a named pane when something asked for one. */
   function openPreferences(pane: string | null = null) {
     showPrefs = true;
@@ -3763,7 +4121,6 @@
     await experimental.chooseGit({ kind: 'custom', path });
   }
 
-  /** How a pull should integrate, offered at the caret beside the Pull button. */
   /** What the current branch tracks, or null while it tracks nothing. */
   const upstreamOfHead = $derived(
     refs.groups.local.find((r) => r.short === headName)?.upstream ?? null,
@@ -3833,29 +4190,41 @@
    * sentence before it happens rather than a toast afterwards.
    */
   async function confirmForcePush() {
+    const at = info?.path;
+    const visit = visitOf(at);
+    if (at === undefined) return;
+    let plan: ForcePlan | null;
+    try {
+      plan = await forcePlan(at, null, null);
+    } catch (e) {
+      if (inFront(at, visit)) toasts.push('error', 'Could not read what a force would replace', messageOf(e), at);
+      return;
+    }
+    if (!inFront(at, visit)) return;
+    if (plan === null) {
+      toasts.push(
+        'warn',
+        'Nothing to force push',
+        'Force push needs a branch checked out whose push goes to a branch of the same name, ' +
+          'fetched from that remote at least once.',
+        at,
+      );
+      return;
+    }
+    const { title, detail } = forceQuestion(plan);
     const { choice } = await ask({
-      title: `Force push ${headName ?? 'this branch'}?`,
-      detail:
-        'The remote branch is replaced by this one. Commits on it that are not here are lost ' +
-        'to anyone who has not already fetched them. git refuses if the remote has moved since ' +
-        'Coral last fetched it, so this cannot overwrite a change it has not seen.',
+      title,
+      detail,
       asksText: false,
       placeholder: '',
       initial: '',
       choices: [{ id: 'force', label: 'Force push', danger: true }],
     });
     if (choice !== 'force') return;
-    await act({
-      kind: 'push',
-      remote: null,
-      setUpstream: true,
-      refspec: null,
-      tags: false,
-      forceWithLease: true,
-      delete: false,
-    });
+    await act({ kind: 'forcePush', lease: plan.lease }, at);
   }
 
+  /** How a pull should integrate, offered at the caret beside the Pull button. */
   function pullMenu(event: MouseEvent) {
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
     menu = {
@@ -3915,16 +4284,9 @@
           // to a second remote until one exists.
           hint: 'the upstream stays where it is',
           disabled: headName === null || actions.busy || worktree.busy,
-          run: () =>
-            void act({
-              kind: 'push',
-              remote,
-              setUpstream: false,
-              refspec: headName,
-              tags: false,
-              forceWithLease: false,
-              delete: false,
-            }),
+          run: () => {
+            if (headName !== null) void act(branchPush(remote, headName, false));
+          },
         },
         {
           kind: 'item',
@@ -3973,7 +4335,7 @@
       asksText: false,
       placeholder: '',
       initial: '',
-      choices: [{ id: 'remove', label: 'Remove it', primary: true, danger: true }],
+      choices: [{ id: 'remove', label: 'Remove it', danger: true }],
     });
     if (choice === null) return;
     if (await remotes.edit({ kind: 'remove', name: remote })) {
@@ -4000,8 +4362,9 @@
   async function editNote(oid: string) {
     if (!info) return;
     const path = info.path;
+    const visit = visitOf(path);
     const current = await commitNote(path, oid).catch(() => null);
-    if (!inFront(path)) return;
+    if (!inFront(path, visit)) return;
     const { choice, text } = await ask({
       title: current === null ? `Add a note to ${oid.slice(0, 8)}` : `Note on ${oid.slice(0, 8)}`,
       detail:
@@ -4055,7 +4418,8 @@
       asksText: false,
       placeholder: '',
       initial: '',
-      choices: [{ id: 'stop', label: 'Stop tracking', primary: true }],
+      // No Enter answer: what it deletes is in other people's copies.
+      choices: [{ id: 'stop', label: 'Stop tracking', danger: true }],
     });
     if (choice !== 'stop') return;
     try {
@@ -4167,7 +4531,6 @@
     if (choice === 'force') await lfsStep(lfs.unlock(file, true), `${file} is unlocked.`);
   }
 
-  /** A file in a commit's list: copy its path, or stop tracking it at the checked-out commit. */
   /** Runs one of the user's own actions and says how it went. */
   async function runAction(action: CustomAction, context: ActionContext) {
     const path = info?.path ?? null;
@@ -4226,12 +4589,14 @@
     return items;
   }
 
+  /** A file in a commit's list: copy its path, or stop tracking it at the checked-out commit. */
   async function commitFileMenu(event: MouseEvent, file: string) {
     event.preventDefault();
     // Read before the await, as every other menu does: the event is recycled.
     const at = { x: event.clientX, y: event.clientY };
     const atHead = selection.detail !== null && selection.detail.commit.oid === headOid;
     const rev = selection.detail?.commit.oid ?? null;
+    const repo = info?.path;
     const items: MenuItem[] = [
       {
         kind: 'item',
@@ -4259,6 +4624,9 @@
         },
         ...(await lfsItems(file)),
       );
+      // Another tab came to the front while LFS was asked: this menu's items act on whatever
+      // repository is in front, and untracking or taking a file there is not what was opened.
+      if (!inFront(repo)) return;
     }
     menu = { ...at, items };
   }
@@ -4436,12 +4804,6 @@
   }
 
   /**
-   * Stages, unstages or discards part of the file on screen.
-   *
-   * Discarding asks first: it is the only one of the three that throws work away, and a hunk
-   * is small enough to click by accident.
-   */
-  /**
    * Stages one hunk as rewritten, not as the working tree has it: drop a debugging line, fix a
    * typo in what is about to be recorded, keep the file on disk as it is.
    */
@@ -4470,6 +4832,12 @@
     await reloadDiff(info.path);
   }
 
+  /**
+   * Stages, unstages or discards part of the file on screen.
+   *
+   * Discarding asks first: it is the only one of the three that throws work away, and a hunk
+   * is small enough to click by accident.
+   */
   async function applyPart(
     part: 'stage' | 'unstage' | 'discard',
     hunk: number,
@@ -4690,9 +5058,9 @@
         : []),
       { id: 'fetch', label: 'Fetch', group: 'Remote', run: () => void act({ kind: 'fetch', remote: null }) },
       { id: 'cleanup', label: 'Clean up branches…', group: 'Branch', run: () => void openCleanup() },
-      { id: 'grep', label: 'Search the code…', group: 'Repository', run: () => searchCode('HEAD', headName ?? 'HEAD') },
+      { id: 'grep', label: 'Search the code…', group: 'Repository', run: () => searchCode('HEAD', headName ?? 'HEAD'), opens: true },
       ...(info && !info.isBare
-        ? [{ id: 'submodule-add', label: 'Add a submodule…', group: 'Repository', run: () => openNewSubmodule() } satisfies Command]
+        ? [{ id: 'submodule-add', label: 'Add a submodule…', group: 'Repository', run: () => openNewSubmodule(), opens: true } satisfies Command]
         : []),
       ...(absentSubmodules.length > 0
         ? [{ id: 'submodule-init', label: 'Initialise the submodules not cloned yet', group: 'Repository', run: () => void initSubmodules(absentSubmodules, false) } satisfies Command]
@@ -4783,18 +5151,23 @@
         label: 'SSH keys and commit signing',
         group: 'View',
         run: openPreferences,
+        opens: true,
+        needsRepository: true,
       },
       {
         id: 'recover',
         label: 'Recover lost work',
         group: 'View',
         run: openRecover,
+        opens: true,
+        needsRepository: true,
       },
       {
         id: 'activity',
         label: 'Activity logs',
         group: 'View',
         run: openActivity,
+        opens: true,
       },
       {
         id: 'updates',
@@ -4804,6 +5177,7 @@
           openPreferences('about');
           void updates.check();
         },
+        opens: true,
       },
       // Only once a check has found something this copy can install over itself.
       ...(updates.result?.installable === true
@@ -4815,6 +5189,7 @@
               openPreferences('about');
               void updates.install();
             },
+            opens: true,
           } satisfies Command]
         : []),
     ];
@@ -4822,15 +5197,17 @@
     for (const r of refs.groups.local) {
       if (r.short === headName) continue;
       out.push({ id: `co:${r.name}`, label: `Checkout ${r.short}`, group: 'Branch', run: () => void act({ kind: 'checkout', rev: r.short }) });
-      out.push({ id: `merge:${r.name}`, label: `Merge ${r.short} into ${headName ?? 'HEAD'}`, group: 'Branch', run: () => void act({ kind: 'merge', rev: r.short, mode: 'auto' }) });
-      out.push({ id: `rebase:${r.name}`, label: `Rebase onto ${r.short}`, group: 'Branch', run: () => void act({ kind: 'rebase', onto: r.short }) });
-      out.push({ id: `irebase:${r.name}`, label: `Rebase onto ${r.short}, interactively`, group: 'Branch', run: () => info && void rebase.load(info.path, r.short) });
+      // A branch is checked out by its short name, which switches to it; merged and rebased
+      // onto by its full one, which git cannot read as a tag of the same name.
+      out.push({ id: `merge:${r.name}`, label: `Merge ${r.short} into ${headName ?? 'HEAD'}`, group: 'Branch', run: () => void act({ kind: 'merge', rev: r.name, mode: 'auto' }) });
+      out.push({ id: `rebase:${r.name}`, label: `Rebase onto ${r.short}`, group: 'Branch', run: () => void act({ kind: 'rebase', onto: r.name }) });
+      out.push({ id: `irebase:${r.name}`, label: `Rebase onto ${r.short}, interactively`, group: 'Branch', run: () => info && void rebase.load(info.path, r.name) });
     }
     // Every tag, not the first few hundred. The palette scores the whole list and shows the
     // best sixty, so a capped list is not a shorter list — it is a tag that cannot be found at
     // all, and the kernel carries five thousand of them.
     for (const r of refs.groups.tags) {
-      out.push({ id: `co:${r.name}`, label: `Checkout tag ${r.short}`, group: 'Tag', run: () => void act({ kind: 'checkout', rev: r.short }) });
+      out.push({ id: `co:${r.name}`, label: `Checkout tag ${r.short}`, group: 'Tag', run: () => void act({ kind: 'checkout', rev: r.name }) });
     }
     if (hosting.available) {
       out.push({ id: 'issue-branch', label: 'Create a branch from an issue…', group: 'Branch', run: () => void branchFromIssue() });
@@ -4847,14 +5224,27 @@
     return out;
   });
 
+  // Over a sheet nothing that opens a view of its own, and over the start page only what acts
+  // on the window: Fetch there fetched the repository beneath it, or one whose tab had closed,
+  // and Recover checked out there.
+  const offered = $derived(
+    commands.filter(
+      (c) =>
+        (!overSheet || c.opens !== true) &&
+        (!onStart || (c.group === 'View' && c.needsRepository !== true)),
+    ),
+  );
+
   /** The pill being dragged and the one under it, so both can be marked. */
-  let dragged = $state<string | null>(null);
+  // The ref itself, not its short name: a local branch called `origin/foo` and the remote's
+  // `origin/foo` share one, and a branch and a tag can.
+  let dragged = $state<PlacedRef | null>(null);
   let dragOver = $state<string | null>(null);
 
-  function startPillDrag(event: DragEvent, short: string) {
-    dragged = short;
+  function startPillDrag(event: DragEvent, ref: PlacedRef) {
+    dragged = ref;
     // The name as text too, so a drop into another application gets something useful.
-    event.dataTransfer?.setData('text/plain', short);
+    event.dataTransfer?.setData('text/plain', ref.short);
     if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
   }
 
@@ -4863,24 +5253,24 @@
     dragOver = null;
   }
 
-  function overPill(event: DragEvent, short: string) {
-    if (dragged === null || dragged === short) return;
+  function overPill(event: DragEvent, ref: PlacedRef) {
+    if (dragged === null || dragged.name === ref.name || !isBranch(ref)) return;
     // Preventing the default is what marks this a valid drop target.
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-    dragOver = short;
+    dragOver = ref.name;
   }
 
-  function dropOnPill(event: DragEvent, short: string) {
+  function dropOnPill(event: DragEvent, ref: PlacedRef) {
     event.preventDefault();
     const source = dragged;
     endPillDrag();
-    if (source !== null && source !== short) void dropRef(source, short);
+    if (source !== null && source.name !== ref.name) void dropRef(source, ref);
   }
 
   /** Whether `name` is a tracking branch, which is what decides a drop's direction. */
-  function isRemoteRef(name: string): boolean {
-    return refs.groups.remote.some((r) => r.short === name);
+  function isBranch(ref: PlacedRef): boolean {
+    return ref.kind.kind === 'local_branch' || ref.kind.kind === 'remote_branch';
   }
 
   /**
@@ -4891,26 +5281,54 @@
    * one silently. A branch and its own tracking branch are the exception: there the gesture is
    * a transfer, and which way round it is decides whether that is a push or a pull.
    */
-  async function dropRef(source: string, target: string) {
+  async function dropRef(dropped: PlacedRef, on: PlacedRef) {
+    // A branch is brought in, and lands, only on a branch: dropped on a tag, the tag's name was
+    // checked out, which was the branch of that name where there was one.
+    if (!isBranch(dropped) || !isBranch(on)) return;
     const at = info?.path ?? null;
     // Read before the question: after it, another tab may be the one in front.
     const head = headName;
-    // The same pair of names in the opposite order, which is the whole of the gesture.
-    const sameBranch = withoutRemote(source) === withoutRemote(target);
-    if (sameBranch && !isRemoteRef(source) && isRemoteRef(target)) {
-      await act({ kind: 'push', remote: null, setUpstream: true, refspec: null, tags: false, forceWithLease: false, delete: false }, at);
+    const from = remoteBranchOf(dropped);
+    const onto = remoteBranchOf(on);
+    const source = dropped.short;
+    const target = on.short;
+    // The same branch in the opposite order, which is the whole of the gesture. A local
+    // branch's slashes are its own name: `wip/login` read as `login` and was pushed beside
+    // `origin/login`, and `fix/login` was not taken for the branch of `origin/fix/login`.
+    const sameBranch = (from?.branch ?? source) === (onto?.branch ?? target);
+    // The branch dropped, to the remote dropped on. Sent as the toolbar's push, it pushed
+    // whatever was checked out, to origin, whichever pill was dragged onto which.
+    if (sameBranch && from === null && onto !== null) {
+      await act(branchPush(onto.remote, source, true), at);
       return;
     }
-    if (sameBranch && isRemoteRef(source) && !isRemoteRef(target)) {
+    // From the remote dragged, which the branch need not follow.
+    if (sameBranch && from !== null && onto === null) {
       if (target !== head && !(await act({ kind: 'checkout', rev: target }, at))) return;
-      await act({ kind: 'pull', remote: null, mode: 'ffOnly' }, at);
+      // Named: a checkout in the terminal the window has not read yet left `head` stale, and
+      // the pull fast-forwarded whatever was checked out instead.
+      await act({ kind: 'pull', remote: from.remote, mode: 'ffOnly', into: target }, at);
+      return;
+    }
+    // A remote branch moves only by a push, which is the drop of its own branch above. Merged
+    // into, it was checked out detached and the merge refused, which left HEAD off its branch
+    // with nothing merged; and a local branch called like it, checked out, took the merge.
+    if (onto !== null) {
+      // The push is offered only where its branch is here to drag.
+      const own = refs.all.some((r) => r.name === `refs/heads/${onto.branch}`);
+      const push = own ? `, or drop ${onto.branch} onto ${target} to push it` : '';
+      toasts.push(
+        'info',
+        `Nothing brought into ${target}`,
+        `${target} is a branch on ${onto.remote}, which only a push moves. Drop ${source} onto a branch here${push}.`,
+        at,
+      );
       return;
     }
 
     // Opening a request is only offered where there is a host signed in to talk to, and only
     // for two local branches: a tracking branch is already on the host.
-    const canPropose =
-      hosting.available && !isRemoteRef(source) && !isRemoteRef(target);
+    const canPropose = hosting.available && from === null;
     const choices = [
       { id: 'merge', label: 'Merge', primary: true },
       { id: 'rebase', label: 'Rebase' },
@@ -4934,10 +5352,14 @@
       return;
     }
     // Only onto the branch the checkout confirmed: merged into whatever HEAD was left on when
-    // it failed is the very thing checking it out first is for.
+    // it failed is the very thing checking it out first is for. By its short name, which
+    // switches to the branch.
     if (target !== head && !(await act({ kind: 'checkout', rev: target }, at))) return;
-    if (choice === 'rebase') await act({ kind: 'rebase', onto: source }, at);
-    else await act({ kind: 'merge', rev: source, mode: 'auto' }, at);
+    // Named: one checked out in the terminal meanwhile is refused by the app, where it took the
+    // merge or rebase the question asked of `target`. The one dropped by its full name, which
+    // git cannot read as a tag of the same name, or as a local branch called like a remote one.
+    if (choice === 'rebase') await act({ kind: 'rebase', onto: dropped.name, into: target }, at);
+    else await act({ kind: 'merge', rev: dropped.name, mode: 'auto', into: target }, at);
   }
 
   /** The toolbar's seven buttons, each the commonest form of its action. */
@@ -5011,7 +5433,6 @@
     return { edits, adds };
   });
 
-  /** Scrolls a row into view, used when a ref is picked in the sidebar. */
   /**
    * Scrolls a row into view and selects it.
    *
@@ -5186,6 +5607,8 @@
       const opened = await open(path);
       if (left()) return;
       front.alias(opened.path);
+      foundAt.set(path, opened.path);
+      closedAway.found(path, opened.path);
       info = opened;
       if (tabs.active?.missing === true) void tabs.refresh();
       // Read once, here. Every await below is a turn in which another tab can be chosen, and
@@ -5325,12 +5748,6 @@
   void profiles.load();
 
   /**
-   * The menu on the profile chip: every profile, then the way to manage them.
-   *
-   * Built here rather than inside the chip so it goes through the window's own `Menu`, which
-   * already dismisses on an outside click and already knows to stay inside the window.
-   */
-  /**
    * What the gear in the title strip offers: settings, and the theme.
    *
    * The theme is named here rather than drawn as a sun or a moon, and the choice in force is
@@ -5350,7 +5767,7 @@
       x: box.right,
       y: box.bottom + 4,
       items: [
-        { kind: 'item', label: 'Settings…', hint: 'Ctrl ,', run: () => openPreferences() },
+        { kind: 'item', label: 'Settings…', hint: 'Ctrl ,', disabled: underDialog(), run: () => openPreferences() },
         { kind: 'separator' },
         themed('light', 'Light theme'),
         themed('dark', 'Dark theme'),
@@ -5359,6 +5776,12 @@
     };
   }
 
+  /**
+   * The menu on the profile chip: every profile, then the way to manage them.
+   *
+   * Built here rather than inside the chip so it goes through the window's own `Menu`, which
+   * already dismisses on an outside click and already knows to stay inside the window.
+   */
   function profileMenu(event: MouseEvent) {
     event.preventDefault();
     event.stopPropagation();
@@ -5378,7 +5801,7 @@
           run: () => void changeProfile(profile.id),
         })),
         { kind: 'separator' },
-        { kind: 'item', label: 'Manage profiles…', run: () => openPreferences('profiles') },
+        { kind: 'item', label: 'Manage profiles…', disabled: underDialog(), run: () => openPreferences('profiles') },
       ],
     };
   }
@@ -5412,30 +5835,48 @@
         'are not touched.',
     );
     if (!yes) return;
+    const before = profiles.currentId;
     const answer = await profiles.remove(id);
     if (answer === null) {
       toasts.push('error', profiles.error ?? 'Could not remove the profile');
       return;
     }
-    adoptWorkspace(answer.session);
+    // Only a removal of the profile in use moves to another. Another one removed changes
+    // nothing on screen, and taken up again regardless, the repository in front was put away
+    // with a push in it still waiting to ask about its refusal.
+    if (profiles.currentId !== before) adoptWorkspace(answer.session);
   }
 
-  /** Puts the current repository away and takes up whatever the incoming profile had open. */
-  function adoptWorkspace(session: Session) {
-    // Nothing is in front until the incoming profile's tab is read, so a load of the outgoing
-    // repository still walking cannot fill the incoming one's panels when it ends.
+  /**
+   * Puts the repository in front away with nothing to take its place, as when the last tab
+   * closes or another profile is taken up. Nothing is in front from here on, so whatever was
+   * waiting on it answers to no one: left in front, a pull's question, a sheet still being
+   * read and Recover left up acted on the closed repository from over the start page.
+   */
+  function putTheRepositoryAway() {
+    visits += 1;
     front.set('');
-    // The effect below only puts the last repository away when there was one; with the path
-    // cleared here it never sees one, and a question asked about it would be answered there.
     leaveTheRepository();
     forgetTheLastRepository();
     signing.clear();
     ssh.clear();
     graph.forget();
-    terminal.open = false;
     info = null;
     identity = null;
     loadedPath = '';
+  }
+
+  /** Puts the current repository away and takes up whatever the incoming profile had open. */
+  function adoptWorkspace(session: Session) {
+    // Nothing is in front until the incoming profile's tab is read, so a load of the outgoing
+    // repository still walking cannot fill the incoming one's panels when it ends. The effect
+    // below only puts the last repository away when there was one; with the path cleared here
+    // it never sees one, and a question asked about it would be answered there.
+    putTheRepositoryAway();
+    terminal.open = false;
+    // Each profile numbers its tabs from 1: kept, the incoming profile's tab 1 held what the
+    // outgoing one's had shown, and closing a repository's only tab put nothing away.
+    shownBy = new Map();
     tabs.session = session;
     startPage.form = 'none';
     showStart = session.tabs.length === 0;
@@ -5476,7 +5917,57 @@
     void setZoom(views.current.zoom);
   });
 
-  // Switching tabs loads that repository; nothing else in the shell needs to know.
+  // A repository is put away when the last tab to have shown it closes, as one is with the
+  // window's last tab: its count moves, so a wait begun there asks nothing once it is opened
+  // again. Stepping into a submodule and back in the same tab puts nothing away: counted by what
+  // tabs showed at the moment, a push's refusal there lost its question.
+  $effect(() => {
+    const now = new Map<number, Set<string>>();
+    for (const tab of tabs.session.tabs) {
+      const seen = new Set(shownBy.get(tab.id));
+      seen.add(tab.path);
+      seen.add(TabsState.workingPath(tab));
+      now.set(tab.id, seen);
+    }
+    // Each by the path git names it by too, which a wait asks with: a tab opened through a link
+    // or on its `.git` folder closed beside another, and the repository reopened, still had
+    // its push's refusal asked and forced.
+    const named = (seen: Set<string>) => [...seen].flatMap((p) => [p, foundAt.get(p) ?? p]);
+    const still = new Set([...now.values()].flatMap(named));
+    const gone = new Set<string>();
+    for (const [id, seen] of shownBy) {
+      if (now.has(id)) continue;
+      for (const path of named(seen)) if (!still.has(path)) gone.add(path);
+    }
+    const held = new Set([...now.values()].flatMap((seen) => [...seen]));
+    closedAway.kept(held);
+    const unknown = [...held].filter((p) => !foundAt.has(p));
+    for (const path of gone) closedAway.lost(path, unknown);
+    if (gone.size > 0) for (const tab of unknown) void locate(tab);
+    shownBy = now;
+  });
+
+  // What a tab not yet shown holds, asked of the engine once a repository's going waits on it:
+  // left until the user happened to show it, the repository read as still open, and a push
+  // there asked its question over another tab and ran again; a tab on a folder gone never
+  // answered at all.
+  const locating = new Set<string>();
+  async function locate(tab: string) {
+    if (locating.has(tab)) return;
+    locating.add(tab);
+    try {
+      const at = (await open(tab)).path;
+      foundAt.set(tab, at);
+      closedAway.found(tab, at);
+    } catch {
+      closedAway.found(tab, null);
+    } finally {
+      locating.delete(tab);
+    }
+  }
+
+  // Switching tabs loads that repository, and closing the last one puts it away; nothing else
+  // in the shell needs to know.
   let loadedPath = $state('');
   $effect(() => {
     // What the tab is showing, which is the submodule when one is open inside it.
@@ -5485,6 +5976,8 @@
       if (loadedPath !== '') untrack(leaveTheRepository);
       loadedPath = path;
       void load(path);
+    } else if (tabs.session.tabs.length === 0 && loadedPath !== '') {
+      untrack(putTheRepositoryAway);
     }
   });
 
@@ -5496,6 +5989,7 @@
    */
   function leaveTheRepository() {
     question?.answer(null, '');
+    choosing = null;
     filterWanted = false;
     revealSection = null;
     commitDraft.caretTaken();
@@ -5517,10 +6011,11 @@
    * Two of its four panes are about one repository, and they were read once, when the page was
    * opened. Clicking a tab with settings up therefore left the previous repository's ssh key
    * and signing configuration on screen underneath the new tab, with nothing on the page
-   * saying which of the two it was describing.
+   * saying which of the two it was describing. None over the start page, which shows no
+   * repository: with the last tab closed, it read the one that tab had shown.
    */
   $effect(() => {
-    if (!showPrefs || loadedPath === '') return;
+    if (!showPrefs || loadedPath === '' || onStart) return;
     const path = loadedPath;
     void signing.load(path);
     void ssh.load(path);
@@ -5550,8 +6045,10 @@
       // No ref names it, so the row has to be looked up by object id. Picking some branch
       // instead — which is what this used to do — moved the view to a commit that was not the
       // one just checked out.
-      const row = await graphRowOf(info.path, info.head.oid).catch(() => null);
-      if (row !== null) await revealAt(row, info.head.oid);
+      const { path, head } = info;
+      const row = await graphRowOf(path, head.oid).catch(() => null);
+      // Another tab may be in front by now, whose graph that row number means nothing in.
+      if (row !== null && inFront(path)) await revealAt(row, head.oid);
       return;
     }
     const name = info.head.name;
@@ -5758,6 +6255,23 @@
   });
 
   /** Opens a repository from the start page, and puts the page away. */
+  /**
+   * What opens a clone that is beginning: in a tab, unless another profile has been taken up by
+   * the time it is done. The repository has this one's identity and key, and opened under the
+   * other it joined that one's tabs and recent list.
+   */
+  function cloneOpener(): (path: string, notes?: string) => void {
+    const under = profiles.currentId;
+    const name = profiles.current.name;
+    return (path, notes) => {
+      if (profiles.currentId === under) {
+        void openFromStart(path, notes);
+        return;
+      }
+      toasts.push('info', 'Cloned, not opened', `${path} was cloned under ${name}, with its identity and key. It opens from there.`);
+    };
+  }
+
   async function openFromStart(path: string, notes?: string) {
     showStart = false;
     await tabs.open(path);
@@ -5874,10 +6388,21 @@
     // The keys are on this machine rather than in the repository; see `openSubmodulePanel`.
     void ssh.loadKeys();
     showNewSubmodule = true;
+    newSubmoduleForm += 1;
   }
 
   async function addSubmodule(request: SubmoduleRequest) {
-    if (await act({ kind: 'submoduleAdd', ...request })) showNewSubmodule = false;
+    // Landed once the form was closed and another opened, in another repository or this one,
+    // closing it took what was typed there.
+    const form = newSubmoduleForm;
+    const done = await act({ kind: 'submoduleAdd', ...request });
+    // Refused once its form was closed and a submodule's panel opened, its error read as that
+    // submodule's, in the line the two share. The toast names what was refused.
+    if (form !== newSubmoduleForm || !showNewSubmodule) {
+      if (!done) failure = null;
+    } else if (done) {
+      showNewSubmodule = false;
+    }
   }
 
   /**
@@ -5951,8 +6476,9 @@
           kind: 'item',
           label: 'Delete this submodule',
           danger: true,
+          // Opened as any panel is, so a deletion under way elsewhere knows it for another's.
           run: () => {
-            showSubmodule = submodule;
+            void openSubmodulePanel(submodule);
             void removeSubmodule();
           },
         },
@@ -6083,6 +6609,7 @@
     if (!done && /modified or untracked files/u.test(actions.report?.text ?? '')) {
       // Forcing is a second question rather than a flag on the first.
       const { choice: anyway } = await ask({
+        arrived: true,
         title: 'It has changes in it. Remove it anyway?',
         detail:
           'git refused because the working tree holds changes that are recorded nowhere else. ' +
@@ -6114,6 +6641,7 @@
 
   /** Opens the submodule panel and reads the commit it is pinned at and the key it uses. */
   async function openSubmodulePanel(submodule: Submodule, onKey = false) {
+    submodulePanel += 1;
     showSubmodule = submodule;
     submoduleAt = null;
     submoduleKey = null;
@@ -6128,12 +6656,18 @@
 
   async function refreshSubmodule() {
     const at = showSubmodule?.path;
-    if (!info || at === undefined) return;
+    const repo = info?.path;
+    if (repo === undefined || at === undefined) return;
     // The panel is holding the submodule as it was read before the action ran, and
     // `initialised` is what decides whether it offers to fetch a working copy or to open one.
     showSubmodule = refs.submodules.find((s) => s.path === at) ?? showSubmodule;
-    submoduleAt = await submoduleRevision(info.path, at).catch(() => null);
-    submoduleKey = await submoduleSsh(info.path, at).catch(() => null);
+    // Answered once another submodule's panel was open, its key showed there as that one's.
+    const panel = submodulePanel;
+    const revision = await submoduleRevision(repo, at).catch(() => null);
+    if (panel !== submodulePanel) return;
+    submoduleAt = revision;
+    const key = await submoduleSsh(repo, at).catch(() => null);
+    if (panel === submodulePanel) submoduleKey = key;
   }
 
   async function setSubmoduleUrl(url: string) {
@@ -6172,13 +6706,21 @@
       choices: [{ id: 'go', label: 'Delete it', danger: true }],
     });
     if (choice === null) return;
+    const panel = submodulePanel;
     // Forced: a submodule with local edits refuses otherwise, and the user has just been told
     // exactly what is being removed.
-    await act({ kind: 'submoduleRemove', path: submodule.path, force: true }, repo);
+    const done = await act({ kind: 'submoduleRemove', path: submodule.path, force: true }, repo);
     if (info?.path !== repo) return;
-    showSubmodule = null;
-    submoduleAt = null;
-    submoduleKey = null;
+    // Only the panel it was asked from, while it is up, and once it went: one opened since, its
+    // own again or another's, or the add form, went with what was typed in it, and a refusal
+    // there read as that one's. The toast names the submodule refused.
+    if (panel !== submodulePanel || showSubmodule?.path !== submodule.path) {
+      if (!done) failure = null;
+    } else if (done) {
+      showSubmodule = null;
+      submoduleAt = null;
+      submoduleKey = null;
+    }
     await Promise.all([refs.load(repo), worktree.load(repo)]);
   }
 
@@ -6231,16 +6773,6 @@
   });
 
   /**
-   * What is known about each row on screen.
-   *
-   * The engine's map is keyed by object id, because a row is a position in one walk and the
-   * walk is replaced whenever the repository moves. This turns it back into rows for the frame
-   * in hand, which is the only frame those rows mean anything in.
-   *
-   * Derived rather than looked up per use, so a row's object id is built once per repaint
-   * instead of once for its initials and again for its summary.
-   */
-  /**
    * The lanes canvas's height: a pane's worth, or the whole history when that is shorter.
    *
    * A full pane under the WIP row reached that row's height past the end of a short history,
@@ -6251,6 +6783,16 @@
     Math.min(rowsViewport, spacerHeight(graph.totalRows, metrics, rowsViewport)),
   );
 
+  /**
+   * What is known about each row on screen.
+   *
+   * The engine's map is keyed by object id, because a row is a position in one walk and the
+   * walk is replaced whenever the repository moves. This turns it back into rows for the frame
+   * in hand, which is the only frame those rows mean anything in.
+   *
+   * Derived rather than looked up per use, so a row's object id is built once per repaint
+   * instead of once for its initials and again for its summary.
+   */
   const visibleMeta = $derived.by(() => {
     const frame = graph.frame;
     const meta = graph.meta;
@@ -6322,6 +6864,10 @@
     void graph.loadMetadata(first, rows.length);
   });
 
+  function laneGap(row: number): number {
+    return bandWidth(graph.frame, row, columns.graph, metrics, rows);
+  }
+
   /**
    * How wide the lane column has to be for the lanes on screen.
    *
@@ -6329,24 +6875,8 @@
    * the corridor of empty pixels the wide setting left between a commit's node and its message
    * is what made the two read as unrelated.
    */
-  /**
-   * The metrics the canvas is drawing with, so anything placed beside a lane agrees with it.
-   *
-   * The canvas draws tighter than the shipped pitch once a merge region needs more lanes than
-   * the column has room for, and a strip measured against the shipped pitch would then start
-   * somewhere in the middle of the lanes.
-   */
-  function laneGap(row: number): number {
-    return bandWidth(graph.frame, row, columns.graph, metrics, rows);
-  }
-
   const laneFit = $derived(columnWidth(graph.frame, rows, paneWidth, metrics));
 
-  /*
-   * Applied untracked, because `fitGraph` reads the width before deciding to widen it: tracked,
-   * the effect would depend on the very state it writes and re-run itself until Svelte gave up,
-   * which shows as a window that renders nothing at all.
-   */
   /*
    * Whether the column was last fitted to provisional rows. Commit-time order tangles commits
    * that share a timestamp into lanes the real walk does not have, and the column only grows:
@@ -6354,6 +6884,11 @@
    * the messages pushed away from the one lane it drew.
    */
   let fittedToProvisional = false;
+  /*
+   * Applied untracked, because `fitGraph` reads the width before deciding to widen it: tracked,
+   * the effect would depend on the very state it writes and re-run itself until Svelte gave up,
+   * which shows as a window that renders nothing at all.
+   */
   $effect(() => {
     const px = laneFit;
     const provisional = graph.provisional;
@@ -6408,7 +6943,11 @@
     onDrag={stripDrag}
     onDoubleClick={stripDoubleClick}
     onMenu={stripMenu}
-    onOpenTab={openAnother}
+    onOpenTab={() => {
+      // As Ctrl+T, nothing under a dialog: the start page takes the place of the body the
+      // dialog is in, and a request form came back empty.
+      if (!underDialog()) openAnother();
+    }}
     onCloseNew={() => (showStart = false)}
     onPickTab={() => (showStart = false)}
     onAsk={askText}
@@ -6419,7 +6958,9 @@
     onClose={() => void shut()}
   />
 
-  {#if info && !showStart}
+  <!-- Its Undo, Fetch and Push act on the repository: over the start page left when the last
+       tab closes, that is one no tab shows. -->
+  {#if info && !onStart}
     {#if views.current.toolbar}
     <Toolbar
       repo={TabsState.title(tabs.active ?? { id: 0, path: info.path, submodule: null, group: null, missing: false })}
@@ -6489,8 +7030,8 @@
       {views}
       {identity}
       pane={prefsPane}
-      repository={loadedPath === '' ? null : loadedPath}
-      hasRepository={info !== null}
+      repository={loadedPath === '' || onStart ? null : loadedPath}
+      hasRepository={info !== null && !onStart}
       onPickGit={() => void chooseGitProgram()}
       onSwitchProfile={(id) => void changeProfile(id)}
       onDeleteProfile={(id) => void removeProfile(id)}
@@ -6519,6 +7060,13 @@
     </div>
   {/if}
 
+  <!-- Around whatever takes the window's middle, rather than only around the graph, so the
+       terminal beside it is not unmounted when the graph makes way for another screen. -->
+  <div
+    class="workspace"
+    class:bare={!graphUp}
+    class:beside={showTerminal && terminal.dock === 'right'}
+  >
   <!--
     Shown when asked for, and whenever there is nothing else to show. It takes the place of the
     workspace rather than covering the window, so the tab bar it was reached from is still
@@ -6531,10 +7079,12 @@
       requests={tabs.session.tabs.length === 0 ? null : openRequests}
       onOpenRequest={(url) => void openInBrowser(url)}
       sshKeys={ssh.keys}
-      defaultSshKey={profiles.current.settings.ssh.privateKey ?? ''}
+      defaultSshKey={keyOf(profiles.current.settings.ssh) ?? ''}
+      profile={profiles.currentId}
       unsetSshKey={everyRepository(ssh.app)}
       onChooseSshKey={() => ssh.chooseFile()}
       onOpen={(path, notes) => void openFromStart(path, notes)}
+      onCloneBegun={cloneOpener}
       onPickDirectory={pickDirectory}
       onConfirm={confirmThat}
       onClose={tabs.session.tabs.length === 0 ? null : () => (showStart = false)}
@@ -6563,10 +7113,6 @@
       stage={!info ? 'opening' : graph.provisional ? 'ordering' : 'walking'}
     />
   {:else if graph.frame}
-    <div
-      class="workspace"
-      class:beside={terminal.open && terminal.dock === 'right'}
-    >
     <div
       class="body"
       bind:clientWidth={frameWidth}
@@ -6686,24 +7232,34 @@
         targets={remoteBranchNames}
         label={requestWord}
         pushTo={unpushedTo(proposing)}
-        onPush={() => {
-          const remote = unpushedTo(proposing);
-          return remote === null || proposing === null
-            ? Promise.resolve(true)
-            : act({
-                kind: 'push',
-                remote,
-                setUpstream: true,
-                refspec: `refs/heads/${proposing}`,
-                tags: false,
-                forceWithLease: false,
-                delete: false,
-              });
+        onPush={async () => {
+          const branch = proposing;
+          const at = info?.path;
+          if (branch === null || at === undefined) return true;
+          const visit = visitOf(at);
+          // Read again: a push URL added in a terminal since the tab opened is pushed to too,
+          // and git filed the branch as pushed once it took the push the host turned away.
+          await remotes.load(at);
+          if (!inFront(at, visit)) return false;
+          const remote = unpushedTo(branch);
+          if (remote === null) return true;
+          const landed = await act(branchPush(remote, branch, true));
+          // Only with its tab in front, whose branches are the ones read: another clone's read
+          // as the push landed. A push that landed is its own proof: a shallow or single-branch
+          // clone files no remote branch for it, and the form said it was not pushed, every
+          // time. One turned away is through only where the remote now has the branch as it is
+          // here: a pull answering the refusal fetched the remote's own, which is not this one.
+          return inFront(at, visit) && (landed || filedAsPushed(remote, branch));
         }}
         onClose={() => (proposing = null)}
-        onOpened={(made) => {
-          toasts.push('ok', `${requestWord} opened`, `${quoteRequest(hosting.view?.host?.kind, made.number)} ${made.title}`);
-          void hosting.load(info?.path ?? '');
+        standing={() => {
+          const at = info?.path;
+          const visit = visitOf(at);
+          return () => inFront(at, visit);
+        }}
+        onOpened={(made, at) => {
+          toasts.push('ok', `${requestWord} opened`, `${quoteRequest(hosting.view?.host?.kind, made.number)} ${made.title}`, at);
+          if (inFront(at)) void hosting.load(at);
         }}
       />
     {/if}
@@ -6724,8 +7280,13 @@
         onMergeTool={(file) => void launched(tools.mergeTool(file), 'merge tool')}
         onDone={reloadAll}
         onRefused={async (message) => needsIdentity(message) && (await sayWhoYouAre())}
+        standing={() => {
+          const at = info?.path;
+          const visit = visitOf(at);
+          return () => inFront(at, visit);
+        }}
         message={() => commitDraft.edited()}
-        onMessageUsed={() => commitDraft.clear()}
+        onMessageUsed={(words) => commitDraft.clearIfStill(words)}
       />
     {:else if diff.path !== null}
       <DiffView
@@ -6983,9 +7544,9 @@
                   -->
                   <button
                     class="pill {label.kind.kind}"
-                    class:head={label.short === headName}
-                    class:dragging={dragged === label.short}
-                    class:over={dragOver === label.short}
+                    class:head={label.kind.kind === 'local_branch' && label.short === headName}
+                    class:dragging={dragged?.name === label.name}
+                    class:over={dragOver === label.name}
                     style:--tint="var(--lane-{laneOf(row)}-soft)"
                     style:--tint-line="var(--lane-{laneOf(row)})"
                     title="{label.short}&#10;{label.name}"
@@ -6993,11 +7554,11 @@
                     label.kind.kind === 'remote_branch'
                       ? 'true'
                       : 'false'}
-                    ondragstart={(e) => startPillDrag(e, label.short)}
+                    ondragstart={(e) => startPillDrag(e, label)}
                     ondragend={() => endPillDrag()}
-                    ondragover={(e) => overPill(e, label.short)}
-                    ondragleave={() => (dragOver === label.short ? (dragOver = null) : null)}
-                    ondrop={(e) => dropOnPill(e, label.short)}
+                    ondragover={(e) => overPill(e, label)}
+                    ondragleave={() => (dragOver === label.name ? (dragOver = null) : null)}
+                    ondrop={(e) => dropOnPill(e, label)}
                     onclick={(e) => pick(row, e)}
                     ondblclick={() => checkoutPill(label)}
                     oncontextmenu={(e) => {
@@ -7139,48 +7700,55 @@
       {/if}
     {/if}
     </div>
-
-    {#if terminal.open && info}
-      <Splitter
-        label="Resize the terminal"
-        value={terminal.size}
-        min={120}
-        max={900}
-        grows={terminal.dock === 'right' ? 'left' : 'left'}
-        vertical={terminal.dock === 'bottom'}
-        onresize={(px) => terminal.setSize(px)}
-        onreset={() => terminal.setDock(terminal.dock)}
-      />
-      <div
-        class="term"
-        style:height={terminal.dock === 'bottom' ? `${terminal.size}px` : undefined}
-        style:width={terminal.dock === 'right' ? `${terminal.size}px` : undefined}
-      >
-        <!-- One pane per repository whose terminal has been shown, the inactive ones hidden
-             rather than unmounted. A single pane showed the shell of whichever tab was open
-             first; rebuilding it per tab fixed that but threw away the scrollback and the
-             subscription, so coming back to a tab showed a blank pane in front of a shell
-             that was still running. -->
-        {#each terminalsFor as repo (repo)}
-          <div class="pane" hidden={repo !== info.path}>
-            <Terminal
-              session={terminal}
-              path={repo}
-              theme={theme.current}
-              fontSize={views.current.terminalFontSize}
-              onClose={() => (terminal.open = false)}
-            />
-          </div>
-        {/each}
-      </div>
-    {/if}
-    </div>
   {/if}
 
-  <!-- Not while the new-tab page is up: the strip presents it as a tab of its own, and a line
-       naming another tab's branch under a page with no repository on it is describing
-       something that is not on screen. -->
-  {#if info && !showStart}
+  {#if showTerminal}
+    <Splitter
+      label="Resize the terminal"
+      value={terminal.size}
+      min={120}
+      max={900}
+      grows={terminal.dock === 'right' ? 'left' : 'left'}
+      vertical={terminal.dock === 'bottom'}
+      onresize={(px) => terminal.setSize(px)}
+      onreset={() => terminal.setDock(terminal.dock)}
+    />
+  {/if}
+  <!-- Hidden rather than unmounted whenever it is not shown, for the same reason as the panes
+       inside it: unmounted, it came back blank in front of shells still running. -->
+  {#if terminalsFor.length > 0}
+    <div
+      class="term"
+      hidden={!showTerminal}
+      style:height={terminal.dock === 'bottom' ? `${terminal.size}px` : undefined}
+      style:width={terminal.dock === 'right' ? `${terminal.size}px` : undefined}
+    >
+      <!-- One pane per repository whose terminal has been shown, the inactive ones hidden
+           rather than unmounted. A single pane showed the shell of whichever tab was open
+           first; rebuilding it per tab fixed that but threw away the scrollback and the
+           subscription, so coming back to a tab showed a blank pane in front of a shell
+           that was still running. -->
+      {#each terminalsFor as repo (repo)}
+        <div class="pane" hidden={repo !== info?.path}>
+          <Terminal
+            session={terminal}
+            path={repo}
+            theme={theme.current}
+            fontSize={views.current.terminalFontSize}
+            open={showTerminal}
+            active={repo === info?.path}
+            onClose={() => (terminal.open = false)}
+          />
+        </div>
+      {/each}
+    </div>
+  {/if}
+  </div>
+
+  <!-- Not while the start page is up, a new tab's or the one left when the last tab closes:
+       the strip presents it as a tab of its own, and a line naming another tab's branch under
+       a page with no repository on it is describing something that is not on screen. -->
+  {#if info && !onStart}
     <StatusBar
       branch={headName}
       head={refs.groups.local.find((r) => r.short === headName)}
@@ -7188,11 +7756,15 @@
       changed={worktree.status?.entries.length ?? 0}
       gitVersion={info.gitVersion}
       host={hosting.view}
-      onLogs={() => openActivity()}
-      onHost={() => (showHostAccount = true)}
+      onLogs={() => {
+        if (!underDialog()) openActivity();
+      }}
+      onHost={openHostAccount}
       onPlace={() => void placeHost()}
       update={updates.available ? (updates.result?.latest ?? null) : null}
-      onUpdate={() => openPreferences('about')}
+      onUpdate={() => {
+        if (!underDialog()) openPreferences('about');
+      }}
       shallow={info.shallow}
       onShallow={(event) => deepenMenu(event)}
       uninitialised={absentSubmodules.length}
@@ -7217,7 +7789,7 @@
     shared={hosting.shared}
     error={hosting.error}
     onSignIn={(token) => void signInToHost(token)}
-    onSignOut={() => void hosting.signOut()}
+    onSignOut={() => void signOutOfHost()}
     onOpenUrl={(url) => void openInBrowser(url)}
     onClose={() => {
       showHostAccount = false;
@@ -7226,27 +7798,40 @@
   />
 {/if}
 
+<!-- Keyed: a question asked over another kept the first one's dialog, its typed text and its
+     focus, and Enter gave the first one's answer to the second. -->
 {#if question}
-  <Ask
-    title={question.title}
-    detail={question.detail}
-    asksText={question.asksText}
-    lines={question.lines ?? 1}
-    code={question.code ?? false}
-    optional={question.optional ?? false}
-    placeholder={question.placeholder}
-    initial={question.initial}
-    choices={question.choices}
-    onAnswer={question.answer}
-  />
+  {#key question}
+    <Ask
+      title={question.title}
+      detail={question.detail}
+      asksText={question.asksText}
+      lines={question.lines ?? 1}
+      code={question.code ?? false}
+      optional={question.optional ?? false}
+      placeholder={question.placeholder}
+      initial={question.initial}
+      choices={question.choices}
+      arrived={question.arrived ?? false}
+      onAnswer={question.answer}
+    />
+  {/key}
 {/if}
 
 {#if rebase.open}
-  <RebasePicker {rebase} onDone={reloadAll} onStopped={rebaseStopped} />
+  <RebasePicker
+    {rebase}
+    onDone={reloadAll}
+    onStopped={rebaseStopped}
+    onRefused={(message, path) => toasts.push('error', failedTitle('rebase'), message, path)}
+  />
 {/if}
 
 {#if showPalette}
-  <Palette {commands} onClose={() => (showPalette = false)} />
+  <Palette
+    commands={offered}
+    onClose={() => (showPalette = false)}
+  />
 {/if}
 
 {#if cleanup}
@@ -7331,10 +7916,14 @@
     gap: var(--space-1); padding: 0 var(--space-2) var(--space-2); background: var(--bg-1);
   }
   .workspace.beside { flex-direction: row; }
+  /* The start page, the loading screen and a gone folder are not cards on the ground, and laid
+     out as they were before the workspace was around them. */
+  .workspace.bare { gap: 0; padding: 0; background: none; }
   .term {
     flex: 0 0 auto; display: flex; min-height: 0; min-width: 0;
     border: var(--hairline) solid var(--border); border-radius: var(--radius-3); overflow: hidden;
   }
+  .term[hidden] { display: none; }
   .term .pane { flex: 1; display: flex; min-width: 0; min-height: 0; }
   .term .pane[hidden] { display: none; }
   .term :global(.terminal) { flex: 1; min-width: 0; }

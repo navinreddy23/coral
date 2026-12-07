@@ -223,7 +223,7 @@ pub async fn repo_clone(
     // profile is the default the form was filled in with.
     let key = ssh_key
         .filter(|k| !k.trim().is_empty())
-        .or_else(|| settings.ssh.private_key.clone());
+        .or_else(|| settings.ssh.key().map(str::to_owned));
     // And it is the key the stamp below should write, for the same reason.
     settings.ssh = ssh_for_clone(&settings.ssh, key.as_deref());
     let what = coral_core::create::Cloned {
@@ -298,15 +298,16 @@ fn ssh_for_clone(
     profile: &coral_core::ssh::SshOverrides,
     key: Option<&str>,
 ) -> coral_core::ssh::SshOverrides {
-    let key = key.map(str::to_owned);
-    if key == profile.private_key {
+    if key == profile.key() {
         return profile.clone();
     }
     coral_core::ssh::SshOverrides {
-        public_key: key.as_deref().and_then(public_half),
-        private_key: key,
-        // A key was chosen for this clone, which is not the agent's choice.
-        use_agent: false,
+        public_key: key.and_then(public_half),
+        signs_in: key.map_or(coral_core::ssh::SignsIn::Inherit, |path| {
+            coral_core::ssh::SignsIn::Key {
+                path: path.to_owned(),
+            }
+        }),
         credential_helper: profile.credential_helper.clone(),
     }
 }
@@ -449,14 +450,11 @@ pub async fn take_paths(
         coral_core::repo::RepoLocation::discover(&runner, std::path::Path::new(&path)).await?;
     let logged = crate::activity::started(&path, &format!("take {} file(s)", files.len()));
     let done = async {
-        for file in &files {
-            let source = match &from {
-                TakeFrom::Commit { rev } => rev.clone(),
-                TakeFrom::Stash { index } => loc.stash_source(&runner, *index, file).await?,
-            };
-            loc.restore_from(&runner, &source, &[file.as_str()]).await?;
+        let paths: Vec<&str> = files.iter().map(String::as_str).collect();
+        match &from {
+            TakeFrom::Commit { rev } => loc.restore_from(&runner, rev, &paths).await,
+            TakeFrom::Stash { index } => loc.restore_from_stash(&runner, *index, &paths).await,
         }
-        Ok::<(), coral_core::CoralError>(())
     }
     .await;
     match done {
@@ -550,6 +548,7 @@ mod tests {
             kind: "ED25519".to_owned(),
             fingerprint: "SHA256:bob".to_owned(),
             agent: false,
+            token: false,
         };
         SshConnection {
             host: "clone.example.org".to_owned(),
@@ -609,10 +608,11 @@ mod tests {
 
     fn profile(key: &str) -> SshOverrides {
         SshOverrides {
-            private_key: Some(key.to_owned()),
+            signs_in: coral_core::ssh::SignsIn::Key {
+                path: key.to_owned(),
+            },
             public_key: Some(format!("{key}.pub")),
             credential_helper: Some("manager".to_owned()),
-            ..SshOverrides::default()
         }
     }
 
@@ -631,7 +631,7 @@ mod tests {
         // Not the profile's: the pane offers that half for pasting into a host, and it would
         // name a key this repository does not sign in with.
         let stamped = ssh_for_clone(&profile("/keys/work"), Some("/keys/personal"));
-        assert_eq!(stamped.private_key.as_deref(), Some("/keys/personal"));
+        assert_eq!(stamped.key(), Some("/keys/personal"));
         assert_eq!(
             stamped.public_key, None,
             "there is no /keys/personal.pub on this machine to name"
@@ -653,7 +653,7 @@ mod tests {
 
         let stamped = ssh_for_clone(&profile("/keys/work"), Some(&key));
 
-        assert_eq!(stamped.private_key.as_deref(), Some(key.as_str()));
+        assert_eq!(stamped.key(), Some(key.as_str()));
         assert_eq!(stamped.public_key, Some(format!("{key}.pub")));
     }
 

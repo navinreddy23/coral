@@ -3,7 +3,16 @@
   import { copyText } from './clipboard';
   import type { SshState } from '../state/ssh.svelte';
   import { baseName } from './path';
-  import { appLevelNamed, choiceOf, keyInForm, sameKey, type RepoChoice } from './sshchoice';
+  import {
+    appLevelNamed,
+    choiceOf,
+    keyInForm,
+    keyOf,
+    ownCommand,
+    sameKey,
+    signsInFrom,
+    type RepoChoice,
+  } from './sshchoice';
   import { offers, passed, verdictText } from './sshtest';
 
   const { ssh, onCopied }: {
@@ -37,7 +46,12 @@
    */
   $effect(() => {
     const scopes = ssh.scopes;
-    if (!scopes) return;
+    // Gone while another repository is read. Forgotten, or that one reading the same as
+    // this one would keep what was typed here, and Save would write it there.
+    if (!scopes) {
+      seeded = '';
+      return;
+    }
     const key = `${ssh.level}:${JSON.stringify(scopes)}`;
     if (key === seeded) return;
     seeded = key;
@@ -52,7 +66,7 @@
     } else {
       const local = scopes.local;
       choice = choiceOf(local);
-      privateKey = local.privateKey ?? '';
+      privateKey = keyOf(local) ?? '';
       publicKey = local.publicKey ?? '';
       helper = local.credentialHelper ?? '';
     }
@@ -68,7 +82,7 @@
     problem = null;
     const typed = privateKey.trim();
     if (ssh.level === 'repo' && choice === 'key' && typed === '') {
-      problem = 'Choose the key this repository signs in with, or one of the other two.';
+      problem = 'Choose the key this repository signs in with, or another of the choices above.';
       return false;
     }
     if (!keyNamed || typed === '') return true;
@@ -85,9 +99,18 @@
     return `Other users can read ${baseName(path)}, so ssh will refuse it. Run chmod 600 on it first.`;
   }
 
+  /**
+   * Which form is up, the level and the repository: a key made or chosen for one, answering once
+   * another repository's or level's was up, went into that one, and its next Save wrote it.
+   */
+  function formOf(): string {
+    return `${ssh.level}\n${ssh.path}`;
+  }
+
   async function browse() {
+    const of = formOf();
     const got = await ssh.chooseFile();
-    if (got === null) return;
+    if (got === null || formOf() !== of) return;
     if ('error' in got) {
       problem = got.error;
       return;
@@ -96,13 +119,17 @@
   }
 
   async function save() {
-    if (!(await checked())) return;
+    // The repository the form is of, noted before the key is checked: a check outlasting a
+    // change of tab saved one repository's choice into the next, its pinned key replaced.
+    const of = ssh.path;
+    if (!(await checked()) || ssh.path !== of) return;
     if (ssh.level === 'app') {
       await ssh.saveApp({
         useAgent,
         privateKey: useAgent ? '' : privateKey.trim(),
         publicKey: publicKey.trim(),
-        command: '',
+        // Sent back as read, so a command of the user's own that the form left alone stays.
+        command: ssh.scopes?.global.command ?? null,
         credentialHelper: helper.trim(),
       });
       return;
@@ -110,8 +137,7 @@
     // An empty field at the repository level means "inherit", which is a different state from
     // an empty value; that difference is what lets an override be cleared.
     await ssh.saveRepo({
-      privateKey: choice === 'key' ? privateKey.trim() : null,
-      useAgent: choice === 'agent',
+      signsIn: signsInFrom(choice, privateKey, ssh.scopes?.local.signsIn ?? { kind: 'inherit' }),
       publicKey: publicKey.trim() || null,
       credentialHelper: helper.trim() || null,
     });
@@ -143,9 +169,10 @@
   let generating = $state(false);
 
   async function generate() {
+    const of = formOf();
     const key = await ssh.generate(newName.trim(), newComment.trim(), newPassphrase);
     if (key) {
-      choose(key.path);
+      if (formOf() === of) choose(key.path);
       generating = false;
       newPassphrase = '';
     }
@@ -157,8 +184,17 @@
   /** What every repository uses, for the repository level's first choice to name. */
   const inheritedSays = $derived(appLevelNamed(ssh.scopes?.global ?? null));
   const toTry = $derived(
-    ssh.scopes ? keyInForm({ level: ssh.level, useAgent, choice, privateKey }, ssh.scopes.global) : null,
+    ssh.scopes
+      ? keyInForm({ level: ssh.level, useAgent, choice, privateKey }, ssh.scopes.global, ssh.scopes.local.signsIn)
+      : null,
   );
+  /** A command of the user's own, at the level being edited: kept, and not editable here. */
+  const ownHere = $derived.by(() => {
+    const scopes = ssh.scopes;
+    if (!scopes) return null;
+    if (ssh.level === 'app') return ownCommand(scopes.global);
+    return scopes.local.signsIn.kind === 'command' ? scopes.local.signsIn.command : null;
+  });
   const sshRemotes = $derived(ssh.scopes?.remotes ?? []);
   /** The last test's result, while the form still holds the key it tried. */
   const results = $derived.by(() => {
@@ -191,6 +227,11 @@
     <p class="effective">
       {#if effective.useAgent}
         This repository uses the <strong>local ssh agent</strong>, which chooses the key.
+      {:else if effective.privateKey === '' && (effective.command ?? '').trim() === ''}
+        This repository’s <code>core.sshCommand</code> is set to nothing, so git cannot start ssh
+        here.
+      {:else if effective.privateKey === ''}
+        This repository runs its own ssh command, <code>{effective.command}</code>.
       {:else}
         This repository signs in with <strong class="mono">{effective.privateKey}</strong>.
       {/if}
@@ -223,6 +264,17 @@
       <input type="checkbox" bind:checked={useAgent} />
       Use the local ssh agent
     </label>
+    {#if ownHere !== null && !useAgent && privateKey.trim() === ''}
+      <p class="hint">
+        {#if ownHere.trim() === ''}
+          Every repository’s <code>core.sshCommand</code> is set to nothing, so git cannot start
+          ssh.
+        {:else}
+          Every repository runs <code>{ownHere}</code>, a command set outside Coral.
+        {/if}
+        It stays as it is until the agent or a key is chosen here.
+      </p>
+    {/if}
   {:else}
     <fieldset class="choice">
       <legend>This repository signs in with</legend>
@@ -238,6 +290,17 @@
         <input type="radio" name="ssh-choice" value="key" bind:group={choice} />
         The key below
       </label>
+      {#if ownHere !== null}
+        <!-- Only while it is there: Coral keeps a command it did not write, and cannot make one. -->
+        <label class="check">
+          <input type="radio" name="ssh-choice" value="command" bind:group={choice} />
+          {#if ownHere.trim() === ''}
+            <span>Its own command, set to nothing, which git cannot run</span>
+          {:else}
+            <span>Its own command, set outside Coral: <code>{ownHere}</code></span>
+          {/if}
+        </label>
+      {/if}
     </fieldset>
   {/if}
   <p class="hint">
@@ -287,7 +350,9 @@
       {:else}
         Signs in to {sshRemotes.join(', ')} with {toTry.kind === 'key'
           ? baseName(toTry.path)
-          : 'the agent’s keys'} and reads it, as the form stands, without saving anything.
+          : toTry.kind === 'command'
+            ? 'that command'
+            : 'the agent’s keys'} and reads it, as the form stands, without saving anything.
       {/if}
     </p>
   </div>
@@ -343,11 +408,11 @@
   {#if ssh.done}<p class="ok">{ssh.done}</p>{/if}
 
   <div class="buttons">
-    <button class="primary" disabled={ssh.busy} onclick={save}>
+    <button class="primary" disabled={ssh.busy || ssh.scopes === null} onclick={save}>
       {ssh.level === 'app' ? 'Save for every repository' : 'Save for this repository'}
     </button>
     {#if ssh.level === 'repo' && !ssh.inheriting}
-      <button disabled={ssh.busy} onclick={() => ssh.inherit()}>
+      <button disabled={ssh.busy || ssh.scopes === null} onclick={() => ssh.inherit()}>
         Clear the overrides and inherit
       </button>
     {/if}
@@ -360,8 +425,8 @@
     <div class="generate">
       <h3>New key pair</h3>
       <p class="hint">
-        An ed25519 key, written into your ssh directory. A passphrase is optional and cannot be
-        added afterwards without regenerating.
+        An ed25519 key, written into your ssh directory. A passphrase is optional:
+        <code>ssh-keygen -p</code> adds or changes one later, on the same key.
       </p>
       <label>
         File name

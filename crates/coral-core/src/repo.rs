@@ -199,17 +199,15 @@ impl RepoLocation {
     pub async fn head(&self, runner: &GitRunner) -> Result<Head, CoralError> {
         let dir = self.display_path();
         let symbolic = runner
-            .output(GitCommand::read("symbolic-ref", dir).args([
-                "symbolic-ref",
-                "--quiet",
-                "--short",
-                "HEAD",
-            ]))
+            .output(GitCommand::read("symbolic-ref", dir).args(["symbolic-ref", "--quiet", "HEAD"]))
             .await;
 
         match symbolic {
             Ok(out) => {
-                let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                // The full name, not `--short`: a branch `tags/v1` beside a tag `v1` is
+                // `heads/tags/v1` in git's short form, which checks out as the commit.
+                let full = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                let name = full.strip_prefix("refs/heads/").unwrap_or(&full).to_owned();
                 if self.resolve_rev(runner, "HEAD").await?.is_some() {
                     Ok(Head::Branch { name })
                 } else {
@@ -257,14 +255,33 @@ impl RepoLocation {
     /// # Errors
     /// Propagates git failures and [`CoralError::Protocol`] if the output does not parse.
     pub async fn status(&self, runner: &GitRunner) -> Result<crate::status::Status, CoralError> {
+        self.status_listing(runner, None).await
+    }
+
+    /// The working tree state with every untracked file named, one by one, whatever
+    /// `status.showUntrackedFiles` says: what a guard against writing over one has to see.
+    ///
+    /// # Errors
+    /// As [`Self::status`].
+    pub async fn status_every_untracked(
+        &self,
+        runner: &GitRunner,
+    ) -> Result<crate::status::Status, CoralError> {
+        self.status_listing(runner, Some("--untracked-files=all"))
+            .await
+    }
+
+    async fn status_listing(
+        &self,
+        runner: &GitRunner,
+        untracked: Option<&str>,
+    ) -> Result<crate::status::Status, CoralError> {
         let out = runner
-            .output(GitCommand::status("status", self.display_path()).args([
-                "status",
-                "--porcelain=v2",
-                "-z",
-                "--branch",
-                "--show-stash",
-            ]))
+            .output(
+                GitCommand::status("status", self.display_path())
+                    .args(["status", "--porcelain=v2", "-z", "--branch", "--show-stash"])
+                    .args(untracked),
+            )
             .await?;
         crate::status::Status::parse(&out.stdout)
     }
@@ -557,6 +574,7 @@ impl RepoLocation {
                 .args(["diff-tree", "-r", "-M", "--no-commit-id"])
                 .args(mode)
                 .args(args)
+                .arg("--end-of-options")
                 .args(revs)
                 .literal_paths(paths)
         };
@@ -624,7 +642,9 @@ impl RepoLocation {
         if q.follow && q.path.is_some() {
             cmd = cmd.arg("--follow");
         }
-        cmd = cmd.arg(q.rev.as_deref().unwrap_or("HEAD"));
+        cmd = cmd
+            .arg("--end-of-options")
+            .arg(q.rev.as_deref().unwrap_or("HEAD"));
         if let Some(p) = &q.path {
             cmd = cmd.literal_paths([p]);
         }
@@ -667,6 +687,7 @@ impl RepoLocation {
                     .arg(format!("-L{from},{to}:{path}"))
                     .args(["--no-patch", "--format=%x1e%H"])
                     .arg(format!("--max-count={limit}"))
+                    .arg("--end-of-options")
                     .arg(rev),
             )
             .await?;
@@ -984,7 +1005,8 @@ impl RepoLocation {
     /// wrote a line.
     ///
     /// # Errors
-    /// Propagates git failures and [`CoralError::Protocol`] on malformed output.
+    /// [`CoralError::Refused`] for a revision spelled like an option; otherwise propagates git
+    /// failures and [`CoralError::Protocol`] on malformed output.
     pub async fn blame(
         &self,
         runner: &GitRunner,
@@ -993,6 +1015,15 @@ impl RepoLocation {
         was: Option<&str>,
         listed: crate::blame::ListedCommits,
     ) -> Result<crate::blame::Blame, CoralError> {
+        // Refused rather than put after `--end-of-options`, which blame cannot take here: past
+        // it, the `--` that keeps the path a path is read as one more revision. Read as an
+        // option, `--contents=<file>` blamed that file's lines as these.
+        if rev.starts_with('-') {
+            return Err(CoralError::Refused {
+                label: "blame",
+                detail: format!("{rev} is not a revision: git would read it as an option"),
+            });
+        }
         let named = self.named_at(runner, rev, path, was).await?;
         let (skips, skipping) = self.skips(runner, listed).await?;
         let cmd = GitCommand::read("blame", self.display_path())
@@ -1125,37 +1156,81 @@ impl RepoLocation {
         runner.output(cmd).await.map(|_| ())
     }
 
-    /// Where a stash keeps `path`: the entry itself for a tracked file, its third parent for
-    /// one that was untracked when it was stashed.
+    /// Writes `paths` into the working tree as stash `index` has them, leaving the index alone:
+    /// from the entry what was tracked when it was stashed, from its untracked part what was
+    /// new, and a folder from both. A file the stash deleted is removed, as one a commit
+    /// deleted is.
     ///
     /// `git stash -u` records untracked files in a commit of their own, so a file that was new
-    /// is nowhere in the entry's tree and restoring it from there would delete it instead.
+    /// is nowhere in the entry's tree, and restored from there it would be deleted instead; so
+    /// would a path the stash never had, a file committed since with its edits.
     ///
     /// # Errors
-    /// Propagates git failures.
-    pub async fn stash_source(
+    /// [`CoralError::Refused`] for a path the stash never had, before anything is written;
+    /// otherwise propagates git failures.
+    pub async fn restore_from_stash(
         &self,
         runner: &GitRunner,
         index: usize,
-        path: &str,
-    ) -> Result<String, CoralError> {
+        paths: &[&str],
+    ) -> Result<(), CoralError> {
         let entry = format!("stash@{{{index}}}");
-        let has = |rev: String| {
-            GitCommand::read("cat-file", self.display_path())
-                .args(["cat-file", "-e"])
-                .arg(format!("{rev}:{path}"))
-        };
-        let tracked = runner
-            .output_allowing(has(entry.clone()), &[1, 128])
-            .await?;
-        if tracked.code == 0 {
-            return Ok(entry);
-        }
         let untracked = format!("{entry}^3");
-        let found = runner
-            .output_allowing(has(untracked.clone()), &[1, 128])
-            .await?;
-        Ok(if found.code == 0 { untracked } else { entry })
+        let mut tracked_part = Vec::new();
+        let mut untracked_part = Vec::new();
+        for &path in paths {
+            let in_entry = self.has_path(runner, &entry, path).await?;
+            let in_untracked = self.has_path(runner, &untracked, path).await?;
+            let deleted = !(in_entry || in_untracked)
+                && self.has_path(runner, &format!("{entry}^1"), path).await?;
+            if !(in_entry || in_untracked || deleted) {
+                return Err(CoralError::Refused {
+                    label: "take files",
+                    detail: format!("{entry} never had {path}"),
+                });
+            }
+            if in_entry || deleted {
+                tracked_part.push(path);
+            }
+            if in_untracked {
+                untracked_part.push(path);
+            }
+        }
+        self.restore_from(runner, &entry, &tracked_part).await?;
+        self.overlay_from(runner, &untracked, &untracked_part).await
+    }
+
+    async fn has_path(
+        &self,
+        runner: &GitRunner,
+        rev: &str,
+        path: &str,
+    ) -> Result<bool, CoralError> {
+        // `rev:` alone is the whole tree; `rev:.` names nothing.
+        let path = if path == "." { "" } else { path };
+        let has = GitCommand::read("cat-file", self.display_path())
+            .args(["cat-file", "-e"])
+            .arg(format!("{rev}:{path}"));
+        Ok(runner.output_allowing(has, &[1, 128]).await?.code == 0)
+    }
+
+    // Overlaid: a stash's untracked part holds only what was new, and restored as a whole folder
+    // without, every tracked file beside those went.
+    async fn overlay_from(
+        &self,
+        runner: &GitRunner,
+        rev: &str,
+        paths: &[&str],
+    ) -> Result<(), CoralError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let cmd = GitCommand::write("restore", self.display_path())
+            .arg("restore")
+            .arg(format!("--source={rev}"))
+            .args(["--worktree", "--overlay"])
+            .literal_paths(paths);
+        runner.output(cmd).await.map(|_| ())
     }
 
     /// Removes tracked `paths` from the working tree, staging the deletion.

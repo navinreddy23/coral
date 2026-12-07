@@ -79,6 +79,67 @@ fn a_registry_survives_a_restart() {
     );
 }
 
+/// 2.0.0 reads a profile's ssh choice from `privateKey` and `useAgent`, and saves back only
+/// those. Written as `signsIn` alone, a key chosen here was gone after going back to 2.0.0,
+/// and stayed gone after coming forward again.
+#[test]
+fn a_profiles_key_survives_going_back_to_the_version_before() {
+    use coral_app_lib::profile::ProfileSettings;
+    use coral_core::ssh::{SignsIn, SshOverrides};
+    let dir = config();
+    let profiles = Profiles::load(dir.path().to_path_buf());
+    let agent = profiles.create("Agent", GroupColour::Lane2);
+    let keyed = profiles.read().profiles[0].id.clone();
+    for (id, signs_in) in [
+        (
+            &keyed,
+            SignsIn::Key {
+                path: "/keys/work".to_owned(),
+            },
+        ),
+        (&agent, SignsIn::Agent),
+    ] {
+        profiles.set_settings(
+            id,
+            ProfileSettings {
+                ssh: SshOverrides {
+                    signs_in,
+                    ..SshOverrides::default()
+                },
+                ..ProfileSettings::default()
+            },
+        );
+    }
+
+    let file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("profiles.json")).unwrap()).unwrap();
+    for profile in file["profiles"].as_array().unwrap() {
+        let ssh = &profile["settings"]["ssh"];
+        // What 2.0.0 keeps: the older fields, without `signsIn`.
+        let older = serde_json::json!({
+            "privateKey": ssh["privateKey"],
+            "useAgent": ssh["useAgent"],
+            "publicKey": null,
+            "credentialHelper": null,
+        });
+        let back: SshOverrides = serde_json::from_value(older).unwrap();
+        let now: SshOverrides = serde_json::from_value(ssh.clone()).unwrap();
+        assert_eq!(back.signs_in, now.signs_in, "{ssh}");
+    }
+    let again = Profiles::load(dir.path().to_path_buf()).read();
+    assert_eq!(
+        again
+            .profiles
+            .iter()
+            .find(|p| p.id == keyed)
+            .unwrap()
+            .settings
+            .ssh
+            .key(),
+        Some("/keys/work")
+    );
+}
+
 #[test]
 fn a_registry_that_cannot_be_read_still_opens_the_window() {
     // A hand-edited or truncated file must leave somebody with a working application, and the
@@ -256,7 +317,7 @@ async fn a_repository_made_under_a_profile_carries_its_ssh_key() {
     let key = repo.path().join("keys/work").display().to_string();
     let settings = ProfileSettings {
         ssh: SshOverrides {
-            private_key: Some(key.clone()),
+            signs_in: coral_core::ssh::SignsIn::Key { path: key.clone() },
             public_key: Some(format!("{key}.pub")),
             ..SshOverrides::default()
         },
@@ -318,7 +379,9 @@ async fn a_key_chosen_for_one_clone_is_not_overwritten_by_the_profile_default() 
 
     let settings = ProfileSettings {
         ssh: SshOverrides {
-            private_key: Some(chosen.clone()),
+            signs_in: coral_core::ssh::SignsIn::Key {
+                path: chosen.clone(),
+            },
             ..SshOverrides::default()
         },
         ..ProfileSettings::default()
@@ -443,4 +506,426 @@ fn deleting_another_profile_leaves_the_one_in_use_alone() {
     assert_eq!(switched.registry.current, personal);
     assert_eq!(switched.session.tabs.len(), 1);
     assert!(!profiles.session_path(&work).parent().unwrap().exists());
+}
+
+/// A profile kept from 1.9.4 holds a credential helper and no key. Applied to a repository with
+/// a command of its own, the key it names no part of was unset with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn applying_a_profile_that_names_no_key_keeps_the_repositorys_own() {
+    use coral_core::ssh::{SignsIn, SshOverrides};
+    let repo = coral_core::testutil::TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first");
+    repo.git(["config", "core.sshCommand", "ssh -p 2222 -i ~/.ssh/own"]);
+    repo.git(["config", "coral.sshPublicKey", "/keys/own.pub"]);
+    let runner = coral_core::process::GitRunner::discover().await.unwrap();
+    let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+        .await
+        .unwrap();
+    let profile = SshOverrides {
+        signs_in: SignsIn::Inherit,
+        public_key: None,
+        credential_helper: Some("store".to_owned()),
+    };
+
+    let (own, ssh) = coral_app_lib::profile::ssh_from_profile(&runner, &loc, &profile)
+        .await
+        .unwrap();
+    loc.edit_ssh_local(&runner, &own, &ssh).await.unwrap();
+
+    assert_eq!(
+        repo.git(["config", "--local", "core.sshCommand"]).trim(),
+        "ssh -p 2222 -i ~/.ssh/own"
+    );
+    assert_eq!(
+        repo.git(["config", "--local", "coral.sshPublicKey"]).trim(),
+        "/keys/own.pub"
+    );
+    assert_eq!(
+        repo.git(["config", "--local", "credential.helper"]).trim(),
+        "store"
+    );
+}
+
+/// One that names a key puts it, and its public half, in place of the repository's.
+#[tokio::test(flavor = "multi_thread")]
+async fn applying_a_profile_that_names_a_key_puts_it_in_place() {
+    use coral_core::ssh::{SignsIn, SshOverrides};
+    let repo = coral_core::testutil::TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first");
+    repo.git(["config", "core.sshCommand", "ssh -p 2222 -i ~/.ssh/own"]);
+    repo.git(["config", "coral.sshPublicKey", "/keys/own.pub"]);
+    let runner = coral_core::process::GitRunner::discover().await.unwrap();
+    let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+        .await
+        .unwrap();
+    let profile = SshOverrides {
+        signs_in: SignsIn::Key {
+            path: "/keys/work".to_owned(),
+        },
+        public_key: None,
+        credential_helper: None,
+    };
+
+    let (_, ssh) = coral_app_lib::profile::ssh_from_profile(&runner, &loc, &profile)
+        .await
+        .unwrap();
+
+    assert_eq!(ssh.signs_in, profile.signs_in);
+    assert_eq!(ssh.public_key, None);
+}
+
+/// Each part of a profile is written only once none of them would be refused: the identity
+/// went in, then the ssh settings were refused over an included command, and the repository
+/// committed under the profile's name with its old key.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_with_a_part_that_would_be_refused_writes_none_of_it() {
+    use coral_core::ssh::{SignsIn, SshOverrides};
+    let repo = coral_core::testutil::TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first");
+    let dir = tempfile::tempdir().unwrap();
+    let included = dir.path().join("ssh.inc");
+    std::fs::write(&included, "[core]\n\tsshCommand = work-ssh -p 2222\n").unwrap();
+    repo.git(["config", "include.path", included.to_str().unwrap()]);
+    let config = repo.path().join(".git/config");
+    let before = std::fs::read_to_string(&config).unwrap();
+    let runner = coral_core::process::GitRunner::discover().await.unwrap();
+    let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+        .await
+        .unwrap();
+    let settings = coral_app_lib::profile::ProfileSettings {
+        user: Identity {
+            name: Some("Alice".to_owned()),
+            email: Some("alice@example.invalid".to_owned()),
+        },
+        ssh: SshOverrides {
+            signs_in: SignsIn::Key {
+                path: "/keys/alice".to_owned(),
+            },
+            public_key: None,
+            credential_helper: None,
+        },
+        ..Default::default()
+    };
+
+    let refused = coral_app_lib::profile::apply_here(&runner, &loc, &settings)
+        .await
+        .unwrap_err();
+
+    assert!(refused.to_string().contains("ssh.inc"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+}
+
+/// The same when it is the signing key that would be refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_whose_signing_would_be_refused_writes_none_of_it() {
+    let repo = coral_core::testutil::TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first");
+    let dir = tempfile::tempdir().unwrap();
+    let included = dir.path().join("sign.inc");
+    std::fs::write(&included, "[user]\n\tsigningkey = WORKKEY\n").unwrap();
+    repo.git(["config", "include.path", included.to_str().unwrap()]);
+    let config = repo.path().join(".git/config");
+    let before = std::fs::read_to_string(&config).unwrap();
+    let runner = coral_core::process::GitRunner::discover().await.unwrap();
+    let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+        .await
+        .unwrap();
+    let settings = coral_app_lib::profile::ProfileSettings {
+        user: Identity {
+            name: Some("Alice".to_owned()),
+            email: Some("alice@example.invalid".to_owned()),
+        },
+        signing: coral_core::signing::SigningOverrides {
+            key: Some("ALICEKEY".to_owned()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let refused = coral_app_lib::profile::apply_here(&runner, &loc, &settings)
+        .await
+        .unwrap_err();
+
+    assert!(refused.to_string().contains("sign.inc"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+}
+
+/// A profile with an email and no name keeps the repository's own name. Unset, git dropped the
+/// emptied `[user]`, the email went to a new one after an include, and the signing key, now
+/// landing after the include too, was refused with the identity and ssh already written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_with_an_email_alone_keeps_the_repositorys_name() {
+    let repo = coral_core::testutil::TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first");
+    let dir = tempfile::tempdir().unwrap();
+    let release = dir.path().join("release.inc");
+    std::fs::write(&release, "[user]\n\tsigningkey = RELEASEKEY\n").unwrap();
+    repo.git(["config", "--unset-all", "user.email"]);
+    repo.git(["config", "user.name", "Bob"]);
+    repo.git([
+        "config",
+        "includeIf.onbranch:release/**.path",
+        release.to_str().unwrap(),
+    ]);
+    let runner = coral_core::process::GitRunner::discover().await.unwrap();
+    let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+        .await
+        .unwrap();
+    let settings = coral_app_lib::profile::ProfileSettings {
+        user: Identity {
+            name: None,
+            email: Some("alice@example.invalid".to_owned()),
+        },
+        signing: coral_core::signing::SigningOverrides {
+            key: Some("ALICEKEY".to_owned()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    coral_app_lib::profile::apply_here(&runner, &loc, &settings)
+        .await
+        .unwrap();
+
+    let own = |key: &str| repo.git(["config", "--local", "--no-includes", "--get", key]);
+    assert_eq!(own("user.name"), "Bob");
+    assert_eq!(own("user.email"), "alice@example.invalid");
+    assert_eq!(own("user.signingkey"), "ALICEKEY");
+}
+
+/// The repository's name emptied, as a blanked field once wrote it, reads as none and is
+/// unset; git then dropped the emptied `[user]`, so the email went to a new one past the
+/// release include, overriding its email there, and the signing key, landing there too, was
+/// refused with the identity already written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_over_an_emptied_name_writes_every_part_ahead_of_an_include() {
+    let repo = coral_core::testutil::TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first");
+    let dir = tempfile::tempdir().unwrap();
+    let release = dir.path().join("release.inc");
+    std::fs::write(
+        &release,
+        "[user]\n\temail = release-bot@example.invalid\n\tsigningkey = RELEASEKEY\n",
+    )
+    .unwrap();
+    repo.git(["config", "--unset-all", "user.email"]);
+    repo.git(["config", "user.name", ""]);
+    repo.git([
+        "config",
+        "includeIf.onbranch:release/**.path",
+        release.to_str().unwrap(),
+    ]);
+    let runner = coral_core::process::GitRunner::discover().await.unwrap();
+    let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+        .await
+        .unwrap();
+    let settings = coral_app_lib::profile::ProfileSettings {
+        user: Identity {
+            name: None,
+            email: Some("alice@example.invalid".to_owned()),
+        },
+        signing: coral_core::signing::SigningOverrides {
+            key: Some("ALICEKEY".to_owned()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    coral_app_lib::profile::apply_here(&runner, &loc, &settings)
+        .await
+        .unwrap();
+
+    let own = |key: &str| repo.git(["config", "--local", "--no-includes", "--get", key]);
+    assert_eq!(own("user.email"), "alice@example.invalid");
+    assert_eq!(own("user.signingkey"), "ALICEKEY");
+    repo.git(["checkout", "--quiet", "-b", "release/1"]);
+    let read = |key: &str| repo.git(["config", "--get", key]);
+    assert_eq!(read("user.email"), "release-bot@example.invalid");
+    assert_eq!(read("user.signingkey"), "RELEASEKEY");
+}
+
+/// A profile that leaves the key to the repository leaves its working tree's own command and
+/// helpers as they are: read as unset by the repository's file, they were cleared to say so,
+/// and the whole profile was refused over a file it never touches.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_that_leaves_the_key_alone_applies_beside_the_working_tree_s_own() {
+    use coral_core::ssh::SshOverrides;
+    for (key, value) in [
+        ("core.sshCommand", "ssh -i /k/wt"),
+        ("credential.helper", "wt-helper"),
+    ] {
+        let repo = coral_core::testutil::TestRepo::new()
+            .write("a.txt", "a\n")
+            .commit("first");
+        repo.git(["config", "extensions.worktreeConfig", "true"]);
+        repo.git(["config", "--worktree", key, value]);
+        let runner = coral_core::process::GitRunner::discover().await.unwrap();
+        let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+            .await
+            .unwrap();
+        let ssh = if key == "credential.helper" {
+            SshOverrides {
+                public_key: Some("/k/alice.pub".to_owned()),
+                ..SshOverrides::default()
+            }
+        } else {
+            SshOverrides {
+                credential_helper: Some("store".to_owned()),
+                ..SshOverrides::default()
+            }
+        };
+        let settings = coral_app_lib::profile::ProfileSettings {
+            user: Identity {
+                name: Some("Alice".to_owned()),
+                email: None,
+            },
+            ssh,
+            ..Default::default()
+        };
+
+        coral_app_lib::profile::apply_here(&runner, &loc, &settings)
+            .await
+            .unwrap();
+
+        let own = |key: &str| repo.git(["config", "--local", "--no-includes", "--get", key]);
+        assert_eq!(own("user.name"), "Alice", "{key}");
+        assert_eq!(repo.git(["config", "--get-all", key]), value, "{key}");
+        if key == "core.sshCommand" {
+            assert_eq!(own("credential.helper"), "store");
+        }
+    }
+}
+
+/// The identity is checked with the rest: an email written after an include that sets one
+/// would take its place, and it went in unchecked ahead of the ssh and signing settings.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_whose_identity_would_be_refused_writes_none_of_it() {
+    use coral_core::ssh::{SignsIn, SshOverrides};
+    let repo = coral_core::testutil::TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first");
+    repo.git(["config", "--remove-section", "user"]);
+    let dir = tempfile::tempdir().unwrap();
+    let included = dir.path().join("id.inc");
+    std::fs::write(&included, "[user]\n\temail = work@example.invalid\n").unwrap();
+    repo.git(["config", "include.path", included.to_str().unwrap()]);
+    let config = repo.path().join(".git/config");
+    let before = std::fs::read_to_string(&config).unwrap();
+    let runner = coral_core::process::GitRunner::discover().await.unwrap();
+    let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+        .await
+        .unwrap();
+    let settings = coral_app_lib::profile::ProfileSettings {
+        user: Identity {
+            name: Some("Alice".to_owned()),
+            email: Some("alice@example.invalid".to_owned()),
+        },
+        ssh: SshOverrides {
+            signs_in: SignsIn::Key {
+                path: "/keys/alice".to_owned(),
+            },
+            public_key: None,
+            credential_helper: None,
+        },
+        ..Default::default()
+    };
+
+    let refused = coral_app_lib::profile::apply_here(&runner, &loc, &settings)
+        .await
+        .unwrap_err();
+
+    assert!(refused.to_string().contains("id.inc"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+}
+
+// One key of the repository's own file, `None` when it sets none.
+fn own_value(repo: &coral_core::testutil::TestRepo, key: &str) -> Option<String> {
+    let out = repo
+        .command(["config", "--local", "--get", key])
+        .output()
+        .unwrap();
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// A profile naming only a signing key keeps the rest of the repository's signing: written as
+/// given, it unset the repository's format, program and switches, and an ssh key went to gpg.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_naming_a_signing_key_alone_keeps_the_repositorys_other_signing() {
+    let repo = coral_core::testutil::TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first");
+    repo.git(["config", "gpg.format", "ssh"]);
+    repo.git(["config", "gpg.ssh.program", "/opt/signer/ssh-sign"]);
+    repo.git(["config", "gpg.program", "/usr/bin/gpg2"]);
+    repo.git(["config", "commit.gpgsign", "true"]);
+    repo.git(["config", "tag.gpgSign", "true"]);
+    let runner = coral_core::process::GitRunner::discover().await.unwrap();
+    let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+        .await
+        .unwrap();
+    let settings = coral_app_lib::profile::ProfileSettings {
+        signing: coral_core::signing::SigningOverrides {
+            key: Some("/keys/alice.pub".to_owned()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    coral_app_lib::profile::apply_here(&runner, &loc, &settings)
+        .await
+        .unwrap();
+
+    let own = |key: &str| own_value(&repo, key);
+    assert_eq!(own("user.signingkey").as_deref(), Some("/keys/alice.pub"));
+    assert_eq!(own("gpg.format").as_deref(), Some("ssh"));
+    assert_eq!(
+        own("gpg.ssh.program").as_deref(),
+        Some("/opt/signer/ssh-sign")
+    );
+    assert_eq!(own("gpg.program").as_deref(), Some("/usr/bin/gpg2"));
+    assert_eq!(own("commit.gpgsign").as_deref(), Some("true"));
+    assert_eq!(own("tag.gpgSign").as_deref(), Some("true"));
+}
+
+/// One naming a format alone leaves the programs where they are: the repository's for the new
+/// format was cleared, as the profile named none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_naming_a_format_alone_leaves_the_repositorys_programs() {
+    let repo = coral_core::testutil::TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first");
+    repo.git(["config", "gpg.format", "openpgp"]);
+    repo.git(["config", "gpg.program", "/usr/bin/gpg2"]);
+    repo.git(["config", "gpg.ssh.program", "/opt/signer/ssh-sign"]);
+    let runner = coral_core::process::GitRunner::discover().await.unwrap();
+    let loc = coral_core::repo::RepoLocation::discover(&runner, repo.path())
+        .await
+        .unwrap();
+    let settings = coral_app_lib::profile::ProfileSettings {
+        signing: coral_core::signing::SigningOverrides {
+            format: Some(coral_core::signing::SigningFormat::Ssh),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    coral_app_lib::profile::apply_here(&runner, &loc, &settings)
+        .await
+        .unwrap();
+
+    let own = |key: &str| own_value(&repo, key);
+    assert_eq!(own("gpg.format").as_deref(), Some("ssh"));
+    assert_eq!(own("gpg.program").as_deref(), Some("/usr/bin/gpg2"));
+    assert_eq!(
+        own("gpg.ssh.program").as_deref(),
+        Some("/opt/signer/ssh-sign")
+    );
 }

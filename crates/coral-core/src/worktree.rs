@@ -35,17 +35,16 @@ pub struct Worktree {
     pub main: bool,
 }
 
-/// Parses `git worktree list --porcelain`.
+/// Parses `git worktree list --porcelain -z`.
 ///
-/// Records are separated by a blank line and each attribute is its own line, which is the only
-/// listing format that survives a path containing spaces.
+/// Each attribute ends in a NUL and a record in a second one, which is the only listing
+/// format that survives a path with a space, a newline or a trailing blank in it.
 #[must_use]
 pub fn parse_list(stdout: &[u8]) -> Vec<Worktree> {
     let mut out = Vec::new();
     let mut current: Option<Worktree> = None;
 
-    for line in stdout.split(|b| *b == b'\n') {
-        let line = line.trim();
+    for line in stdout.split(|b| *b == 0) {
         if line.is_empty() {
             out.extend(current.take());
             continue;
@@ -75,7 +74,8 @@ pub fn parse_list(stdout: &[u8]) -> Vec<Worktree> {
             }
             b"branch" => {
                 if let Some(w) = current.as_mut() {
-                    w.branch = Some(value.trim_start_matches("refs/heads/").to_owned());
+                    let name = value.strip_prefix("refs/heads/").unwrap_or(&value);
+                    w.branch = Some(name.to_owned());
                 }
             }
             b"locked" => {
@@ -128,6 +128,7 @@ impl RepoLocation {
                 "worktree",
                 "list",
                 "--porcelain",
+                "-z",
             ]))
             .await?;
         Ok(parse_list(&out.stdout))
@@ -167,7 +168,7 @@ impl RepoLocation {
             Some(name) => cmd = cmd.args(["-b", name]),
             None => cmd = cmd.arg("--detach"),
         }
-        cmd = cmd.arg(path).arg(rev);
+        cmd = cmd.arg("--end-of-options").arg(path).arg(rev);
         runner.output(cmd).await?;
         Ok(path.to_path_buf())
     }

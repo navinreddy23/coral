@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
-import { render, waitFor } from '@testing-library/svelte';
+import { cleanup, render, waitFor } from '@testing-library/svelte';
 import { fireEvent } from '@testing-library/dom';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
  * Searching the history, driven through the shell.
@@ -137,6 +137,9 @@ async function shell(over: Record<string, unknown> = {}, awaitRefs = false) {
 }
 
 
+
+// A window left mounted keeps its listeners: it took the next test's keys before its own did.
+afterEach(cleanup);
 describe('finding a commit', () => {
   beforeEach(() => {
     invoke.mockReset();

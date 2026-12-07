@@ -318,6 +318,7 @@ impl crate::repo::RepoLocation {
                         "--name-status",
                         "-M",
                         "--no-commit-id",
+                        "--end-of-options",
                     ])
                     .args([from, to]),
             )

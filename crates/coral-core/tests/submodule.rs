@@ -2,7 +2,7 @@
 
 use coral_core::process::GitRunner;
 use coral_core::repo::RepoLocation;
-use coral_core::ssh::{SshOverrides, command_for};
+use coral_core::ssh::{SignsIn, SshOverrides, command_for};
 use coral_core::submodule::{SuperprojectSsh, parse_gitlinks, parse_gitmodules};
 use coral_core::testutil::TestRepo;
 
@@ -116,6 +116,21 @@ async fn located(repo: &coral_core::testutil::TestRepo) -> (GitRunner, RepoLocat
     let runner = GitRunner::discover().await.unwrap();
     let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
     (runner, loc)
+}
+
+// git keeps the file transport from submodules (CVE-2022-39253), and no repository's own setting
+// reaches the clone `submodule add` runs; a `-c` on the command line does.
+#[cfg(unix)]
+async fn cloning_files(dir: &std::path::Path) -> GitRunner {
+    use std::os::unix::fs::PermissionsExt;
+    let git = dir.join("git");
+    std::fs::write(
+        &git,
+        "#!/bin/sh\nexec git -c protocol.file.allow=always \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    GitRunner::at(git).await.unwrap()
 }
 
 #[test]
@@ -358,6 +373,78 @@ fn removing_a_submodule_takes_its_working_copy_its_entry_and_its_clone() {
     assert!(listed.is_empty(), "{listed:?}");
 }
 
+/// git reads a path as a pattern as well, and `lib[1]` matches `lib1`: removing the submodule
+/// took the file beside it off the disk and out of the index with it.
+#[test]
+fn removing_a_submodule_named_like_a_pattern_removes_nothing_the_pattern_also_matches() {
+    let inner = TestRepo::new().write("lib.txt", "v1").commit("inner one");
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    // Before the file: `submodule add` reads the path as a pattern too, and refuses it as
+    // already in the index once `lib1` is.
+    repo.git([
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        inner.path().to_str().unwrap(),
+        "lib[1]",
+    ]);
+    let repo = repo
+        .commit("add the submodule")
+        .write("lib1", "not a submodule\n")
+        .commit("a file the pattern matches");
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_remove(&runner, "lib[1]", true).await.unwrap();
+    });
+
+    assert!(!repo.path().join("lib[1]").exists(), "the submodule went");
+    assert!(
+        repo.path().join("lib1").exists(),
+        "the file beside it stayed"
+    );
+    assert_eq!(repo.git(["ls-files", "--", ":(literal)lib1"]), "lib1");
+}
+
+/// git's `rm` drops a submodule's `.gitmodules` stanza through a section matcher that stops at
+/// the first `]`, quoted or not, so the stanza of `lib[1]` stayed and the deleted submodule was
+/// listed again as one not yet cloned.
+#[test]
+fn removing_a_submodule_with_a_bracket_in_its_name_leaves_it_undeclared() {
+    let inner = TestRepo::new().write("lib.txt", "v1").commit("inner one");
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    for path in ["lib[1]", "other"] {
+        repo.git([
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            inner.path().to_str().unwrap(),
+            path,
+        ]);
+    }
+    let repo = repo.commit("add two submodules");
+
+    let listed = run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_remove(&runner, "lib[1]", true).await.unwrap();
+        loc.submodules(&runner).await.unwrap()
+    });
+
+    let paths: Vec<&str> = listed.iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(paths, ["other"]);
+    assert_eq!(
+        repo.git(["config", "-f", ".gitmodules", "--get-regexp", r"\.path$"]),
+        "submodule.other.path other"
+    );
+    assert_eq!(repo.git(["diff", "--name-only", "--", ".gitmodules"]), "");
+    assert_eq!(
+        repo.git(["diff", "--cached", "--name-only", "--", ".gitmodules"]),
+        ".gitmodules"
+    );
+}
+
 #[test]
 fn an_update_to_the_branch_tip_is_a_different_operation_from_one_to_the_recorded_commit() {
     // Without --remote git checks out what the superproject records; with it, git fetches the
@@ -457,7 +544,9 @@ fn pin(repo: &TestRepo, key: Option<&str>) {
         loc.set_ssh_local(
             &runner,
             &SshOverrides {
-                private_key: key.map(str::to_owned),
+                signs_in: key.map_or(SignsIn::Inherit, |path| SignsIn::Key {
+                    path: path.to_owned(),
+                }),
                 ..SshOverrides::default()
             },
         )
@@ -486,6 +575,27 @@ fn a_submodule_is_reached_with_the_key_the_superproject_is_pinned_to() {
         recorded_key(&repo, "external/dev-scripts"),
         Some(command_for(&key)),
         "a fetch from inside the submodule has to find the key too"
+    );
+}
+
+/// Read as its key, a command with a key and something more was handed on as Coral's pin of
+/// the key, and the submodule lost the rest: here the port its server listens on.
+#[test]
+fn a_submodule_is_reached_with_the_superprojects_own_command_as_it_is_written() {
+    let (repo, _inner) = with_submodule();
+    let written = "ssh -i /keys/work -p 2222";
+    repo.git(["config", "core.sshCommand", written]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_init(&runner, &["external/dev-scripts".to_owned()], false, false)
+            .await
+            .unwrap();
+    });
+
+    assert_eq!(
+        recorded_key(&repo, "external/dev-scripts").as_deref(),
+        Some(written)
     );
 }
 
@@ -536,6 +646,293 @@ fn a_repository_that_sets_nothing_leaves_its_submodules_to_the_app_level() {
     assert_eq!(recorded_key(&repo, "external/dev-scripts"), None);
 }
 
+/// A command written by hand in the submodule's own clone, and a superproject that hands it
+/// nothing: the update unset it, though nobody had chosen anything there.
+#[test]
+fn a_submodules_own_command_stays_when_the_superproject_hands_it_nothing() {
+    let (repo, _inner) = with_submodule();
+    let at = "external/dev-scripts";
+    let own = "ssh -o ServerAliveInterval=30";
+    repo.git(["-C", at, "config", "core.sshCommand", own]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_init(&runner, &[at.to_owned()], false, false)
+            .await
+            .unwrap();
+    });
+
+    assert_eq!(recorded_key(&repo, at).as_deref(), Some(own));
+}
+
+/// The superproject's own command, handed down whole, and then removed there: the submodule
+/// kept signing in as that command did, which is the wrong account the clearing is for.
+#[test]
+fn a_command_handed_down_is_cleared_when_the_superproject_drops_it() {
+    let (repo, _inner) = with_submodule();
+    let at = "external/dev-scripts";
+    repo.git(["config", "core.sshCommand", "ssh -i /keys/work -p 2222"]);
+    let update = || {
+        run(async {
+            let (runner, loc) = located(&repo).await;
+            loc.submodule_init(&runner, &[at.to_owned()], false, false)
+                .await
+                .unwrap();
+        });
+    };
+    update();
+    repo.git(["config", "--unset", "core.sshCommand"]);
+
+    update();
+
+    assert_eq!(recorded_key(&repo, at), None);
+}
+
+/// A key or the agent chosen in the submodule's own settings, which write the same shapes Coral
+/// hands down: an update from a superproject that chose nothing unset them, and the submodule
+/// signed in through the app level instead, as whichever account that is.
+#[test]
+fn a_choice_made_in_the_submodules_own_settings_stays_when_nothing_is_handed() {
+    for own in [command_for("/keys/own"), "ssh".to_owned()] {
+        let (repo, _inner) = with_submodule();
+        let at = "external/dev-scripts";
+        repo.git(["-C", at, "config", "core.sshCommand", own.as_str()]);
+
+        run(async {
+            let (runner, loc) = located(&repo).await;
+            loc.submodule_init(&runner, &[at.to_owned()], false, false)
+                .await
+                .unwrap();
+        });
+
+        assert_eq!(recorded_key(&repo, at), Some(own));
+    }
+}
+
+/// A key handed down, then a file the clone includes after it setting a command of the user's
+/// own, and the superproject drops the key: compared through the include, the key looked like
+/// the user's choice and stayed in the clone's own file, its note gone, to sign in again once the
+/// include went.
+#[test]
+fn a_key_handed_down_behind_an_include_is_cleared_when_the_superproject_drops_it() {
+    let (repo, _inner) = with_submodule();
+    let at = "external/dev-scripts";
+    let own = "ssh -o ServerAliveInterval=30";
+    repo.git(["config", "core.sshCommand", &command_for("/keys/work")]);
+    let update = || {
+        run(async {
+            let (runner, loc) = located(&repo).await;
+            loc.submodule_init(&runner, &[at.to_owned()], false, false)
+                .await
+                .unwrap();
+        });
+    };
+    update();
+    let include = repo.path().join("own.inc");
+    std::fs::write(&include, format!("[core]\n\tsshCommand = {own}\n")).unwrap();
+    repo.git([
+        "-C",
+        at,
+        "config",
+        "include.path",
+        include.to_str().unwrap(),
+    ]);
+    repo.git(["config", "--unset", "core.sshCommand"]);
+
+    update();
+
+    let in_own_file = repo
+        .command([
+            "-C",
+            at,
+            "config",
+            "--local",
+            "--no-includes",
+            "--get",
+            "core.sshCommand",
+        ])
+        .output()
+        .expect("spawn git");
+    assert!(!in_own_file.status.success(), "{in_own_file:?}");
+    assert_eq!(
+        repo.git(["-C", at, "config", "--get", "core.sshCommand"]),
+        own
+    );
+}
+
+/// The superproject's working tree reads its own `config.worktree` over the repository's file,
+/// and the submodule was handed the file's: here the key the working tree moved off.
+#[test]
+fn a_submodule_is_handed_what_the_superproject_s_working_tree_reads() {
+    let (repo, _inner) = with_submodule();
+    let at = "external/dev-scripts";
+    repo.git(["config", "extensions.worktreeConfig", "true"]);
+    repo.git(["config", "core.sshCommand", &command_for("/keys/repo")]);
+    repo.git([
+        "config",
+        "--worktree",
+        "core.sshCommand",
+        &command_for("/keys/tree"),
+    ]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_init(&runner, &[at.to_owned()], false, false)
+            .await
+            .unwrap();
+    });
+
+    assert_eq!(recorded_key(&repo, at), Some(command_for("/keys/tree")));
+}
+
+/// A `.git` in the submodule's path that git does not take for a repository sent discovery up
+/// to the superproject, and the submodule's key went over the superproject's own command.
+#[test]
+fn a_key_for_a_submodule_with_a_broken_clone_goes_nowhere_else() {
+    let (repo, _inner) = with_submodule();
+    let at = "external/dev-scripts";
+    let own = "ssh -o ServerAliveInterval=30 -i /keys/superproject";
+    repo.git(["config", "core.sshCommand", own]);
+    repo.git(["submodule", "deinit", "--quiet", "--force", at]);
+    std::fs::create_dir_all(repo.path().join(at).join(".git")).unwrap();
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.set_submodule_ssh(&runner, at, Some("/keys/submodule-only"))
+            .await
+            .unwrap();
+    });
+
+    assert_eq!(repo.git(["config", "--local", "core.sshCommand"]), own);
+    let note = repo
+        .command(["config", "--local", "--get", "coral.handedSshCommand"])
+        .output()
+        .expect("spawn git");
+    assert!(!note.status.success(), "{note:?}");
+}
+
+/// A submodule's path, or a folder above it, replaced by a link to a clone of the user's own:
+/// git will not use it as the submodule, and the superproject's key went over that clone's own
+/// command.
+#[cfg(unix)]
+#[test]
+fn a_key_for_a_submodule_reached_through_a_link_goes_nowhere() {
+    for linked in ["external/dev-scripts", "external"] {
+        let (repo, inner) = with_submodule();
+        let at = "external/dev-scripts";
+        let elsewhere = tempfile::tempdir().unwrap();
+        let mine = elsewhere.path().join("external/dev-scripts");
+        inner.git(["clone", "--quiet", ".", mine.to_str().unwrap()]);
+        let own = "ssh -i /keys/personal -p 2222";
+        let config = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&mine)
+                .args(["config", "--local"])
+                .args(args)
+                .output()
+                .expect("spawn git")
+        };
+        config(&["core.sshCommand", own]);
+        repo.git(["submodule", "deinit", "--quiet", "--force", at]);
+        std::fs::remove_dir_all(repo.path().join(linked)).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path().join(linked), repo.path().join(linked))
+            .unwrap();
+
+        run(async {
+            let (runner, loc) = located(&repo).await;
+            loc.set_submodule_ssh(&runner, at, Some("/keys/work"))
+                .await
+                .unwrap();
+        });
+
+        let kept = config(&["--get", "core.sshCommand"]);
+        assert_eq!(
+            String::from_utf8_lossy(&kept.stdout).trim(),
+            own,
+            "{linked}"
+        );
+        assert!(
+            !config(&["--get", "coral.handedSshCommand"])
+                .status
+                .success()
+        );
+    }
+}
+
+/// A path `.gitmodules` names that the index holds no submodule at is not a submodule to git:
+/// a repository of the user's own there had its command replaced by the superproject's.
+#[test]
+fn a_key_goes_to_no_repository_the_index_holds_no_submodule_at() {
+    let (repo, inner) = with_submodule();
+    repo.git([
+        "config",
+        "-f",
+        ".gitmodules",
+        "submodule.tool.path",
+        "vendor/tool",
+    ]);
+    repo.git([
+        "config",
+        "-f",
+        ".gitmodules",
+        "submodule.tool.url",
+        inner.path().to_str().unwrap(),
+    ]);
+    let repo = repo.commit("declare a tool");
+    let mine = repo.path().join("vendor/tool");
+    std::fs::create_dir_all(&mine).unwrap();
+    let own = "ssh -o ProxyJump=bastion.invalid";
+    let config = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&mine)
+            .args(args)
+            .output()
+            .expect("spawn git")
+    };
+    config(&["init", "--quiet"]);
+    config(&["config", "core.sshCommand", own]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.set_submodule_ssh(&runner, "vendor/tool", Some("/keys/work"))
+            .await
+            .unwrap();
+    });
+
+    let kept = config(&["config", "--get", "core.sshCommand"]);
+    assert_eq!(String::from_utf8_lossy(&kept.stdout).trim(), own);
+    assert!(
+        !config(&["config", "--get", "coral.handedSshCommand"])
+            .status
+            .success()
+    );
+}
+
+/// A key handed down and then dropped in the superproject still goes from the submodule.
+#[test]
+fn a_key_handed_down_is_cleared_when_the_superproject_drops_it() {
+    let (repo, _inner) = with_submodule();
+    let at = "external/dev-scripts";
+    repo.git(["config", "core.sshCommand", &command_for("/keys/work")]);
+    let update = || {
+        run(async {
+            let (runner, loc) = located(&repo).await;
+            loc.submodule_init(&runner, &[at.to_owned()], false, false)
+                .await
+                .unwrap();
+        });
+    };
+    update();
+    assert_eq!(recorded_key(&repo, at), Some(command_for("/keys/work")));
+    repo.git(["config", "--unset", "core.sshCommand"]);
+
+    update();
+
+    assert_eq!(recorded_key(&repo, at), None);
+}
+
 #[test]
 fn a_repository_that_chose_the_agent_hands_its_submodules_the_agent() {
     // The agent chosen here over a key every repository is pinned to is a command naming no
@@ -546,7 +943,7 @@ fn a_repository_that_chose_the_agent_hands_its_submodules_the_agent() {
         loc.set_ssh_local(
             &runner,
             &SshOverrides {
-                use_agent: true,
+                signs_in: SignsIn::Agent,
                 ..SshOverrides::default()
             },
         )
@@ -890,5 +1287,426 @@ fn updating_every_submodule_leaves_one_switched_off_alone() {
         repo.git(["config", "--get", "submodule.vendor/tool.active"]),
         "false",
         "and switched back on"
+    );
+}
+
+/// git keeps a clone under the submodule's name, which a `git mv` or `--name` makes other than
+/// its path: removed by its path, another submodule's clone went, its unpushed work with it, and
+/// the one removed stayed behind.
+#[test]
+fn removing_a_submodule_takes_its_own_clone_not_one_named_as_its_path() {
+    let inner = TestRepo::new().write("lib.txt", "v1").commit("inner one");
+    let url = inner.path().to_str().unwrap();
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    let file = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "--name",
+    ];
+    repo.git([&file[..], &["x", url, "lib"]].concat());
+    repo.git([&file[..], &["lib", url, "vendor/lib"]].concat());
+    let repo = repo.commit("add two submodules");
+    std::fs::write(repo.path().join("vendor/lib/work.txt"), "unpushed\n").unwrap();
+    repo.git(["-C", "vendor/lib", "add", "work.txt"]);
+    repo.git([
+        "-C",
+        "vendor/lib",
+        "commit",
+        "--quiet",
+        "-m",
+        "unpushed work",
+    ]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_remove(&runner, "lib", false).await.unwrap();
+    });
+
+    assert!(
+        !repo.path().join(".git/modules/x").exists(),
+        "its own clone went"
+    );
+    assert!(
+        repo.path().join(".git/modules/lib").exists(),
+        "the other's stayed"
+    );
+    assert_eq!(
+        repo.git(["-C", "vendor/lib", "log", "-1", "--format=%s"]),
+        "unpushed work"
+    );
+}
+
+/// The key lives in the configuration every working tree shares: deleted in a linked working
+/// tree, on a branch of its own, the submodule the main working tree still has lost its pin, and
+/// its next update signed in as another account.
+#[test]
+fn removing_a_submodule_in_another_working_tree_keeps_the_key_this_one_pins() {
+    let (repo, _inner) = with_submodule();
+    let key = repo.path().join("keys/work").display().to_string();
+    let wt = tempfile::tempdir().unwrap();
+    let linked = wt.path().join("wt");
+    repo.git([
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "feature",
+        linked.to_str().unwrap(),
+    ]);
+    repo.git([
+        "-C",
+        linked.to_str().unwrap(),
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "update",
+        "--init",
+    ]);
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.set_submodule_ssh(&runner, "external/dev-scripts", Some(&key))
+            .await
+            .unwrap();
+        let runner = GitRunner::discover().await.unwrap();
+        let there = RepoLocation::discover(&runner, &linked).await.unwrap();
+        there
+            .submodule_remove(&runner, "external/dev-scripts", true)
+            .await
+            .unwrap();
+    });
+
+    assert_eq!(
+        repo.git(["config", "coral.submodule.external/dev-scripts.sshKey"]),
+        key
+    );
+}
+
+/// A key pinned under a name stays when the submodule goes, and a submodule added by that name
+/// later, another repository, was handed it: added with none chosen, it uses this repository's.
+#[cfg(unix)]
+#[test]
+fn a_submodule_added_by_a_removed_ones_name_is_not_handed_its_key() {
+    let (repo, inner) = with_submodule();
+    let url = inner.path().to_str().unwrap().to_owned();
+    repo.git([
+        "config",
+        "coral.submodule.external/dev-scripts.sshKey",
+        "/keys/old",
+    ]);
+
+    let bin = tempfile::tempdir().unwrap();
+    run(async {
+        let (_, loc) = located(&repo).await;
+        let runner = cloning_files(bin.path()).await;
+        loc.submodule_remove(&runner, "external/dev-scripts", true)
+            .await
+            .unwrap();
+        repo.git(["commit", "-q", "-m", "removed"]);
+        loc.submodule_add(&runner, &url, Some("external/dev-scripts"), None, None)
+            .await
+            .unwrap();
+    });
+
+    let pinned = repo
+        .command([
+            "config",
+            "--get",
+            "coral.submodule.external/dev-scripts.sshKey",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(pinned.status.code(), Some(1), "{pinned:?}");
+    let handed = repo
+        .command([
+            "-C",
+            "external/dev-scripts",
+            "config",
+            "--local",
+            "--get",
+            "core.sshCommand",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(handed.status.code(), Some(1), "{handed:?}");
+}
+
+/// Added again in a linked working tree with no key chosen, the submodule the main working tree
+/// still has lost its pin, which is in the configuration both share, and its next update took
+/// the key Coral had handed its clone.
+#[cfg(unix)]
+#[test]
+fn a_submodule_added_again_in_another_working_tree_keeps_the_key_this_one_pins() {
+    let (repo, inner) = with_submodule();
+    let url = inner.path().to_str().unwrap().to_owned();
+    let key = repo.path().join("keys/work").display().to_string();
+    let wt = tempfile::tempdir().unwrap();
+    let linked = wt.path().join("wt");
+    let there = linked.to_str().unwrap().to_owned();
+    repo.git(["worktree", "add", "-q", "-b", "feature", &there]);
+    repo.git([
+        "-C",
+        &there,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "update",
+        "--init",
+    ]);
+    let bin = tempfile::tempdir().unwrap();
+
+    run(async {
+        let (_, loc) = located(&repo).await;
+        let runner = cloning_files(bin.path()).await;
+        loc.set_submodule_ssh(&runner, "external/dev-scripts", Some(&key))
+            .await
+            .unwrap();
+        let other = RepoLocation::discover(&runner, &linked).await.unwrap();
+        other
+            .submodule_remove(&runner, "external/dev-scripts", true)
+            .await
+            .unwrap();
+        repo.git(["-C", &there, "commit", "-q", "-m", "removed"]);
+        other
+            .submodule_add(&runner, &url, Some("external/dev-scripts"), None, None)
+            .await
+            .unwrap();
+    });
+    let pin = || {
+        repo.git([
+            "config",
+            "--default",
+            "",
+            "coral.submodule.external/dev-scripts.sshKey",
+        ])
+    };
+    assert_eq!(pin(), key);
+
+    let chosen = repo.path().join("keys/fork").display().to_string();
+    repo.git(["-C", &there, "commit", "-q", "-m", "added"]);
+    run(async {
+        let runner = cloning_files(bin.path()).await;
+        let other = RepoLocation::discover(&runner, &linked).await.unwrap();
+        other
+            .submodule_remove(&runner, "external/dev-scripts", true)
+            .await
+            .unwrap();
+        repo.git(["-C", &there, "commit", "-q", "-m", "removed again"]);
+        other
+            .submodule_add(
+                &runner,
+                &url,
+                Some("external/dev-scripts"),
+                None,
+                Some(&chosen),
+            )
+            .await
+            .unwrap();
+    });
+    assert_eq!(pin(), chosen, "a key chosen is the one written");
+}
+
+/// A gitlink `.gitmodules` no longer declares has no name to find its clone by; its path is the
+/// name git gives, but not where another submodule goes by it: that one's clone went.
+#[test]
+fn removing_an_undeclared_submodule_leaves_the_clone_another_goes_by_its_path() {
+    let inner = TestRepo::new().write("lib.txt", "v1").commit("inner one");
+    let url = inner.path().to_str().unwrap();
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    let file = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "--name",
+    ];
+    repo.git([&file[..], &["x", url, "lib"]].concat());
+    repo.git([&file[..], &["lib", url, "vendor/lib"]].concat());
+    repo.git([
+        "config",
+        "-f",
+        ".gitmodules",
+        "--remove-section",
+        "submodule.x",
+    ]);
+    repo.git(["add", ".gitmodules"]);
+    let repo = repo.commit("x no longer declared");
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_remove(&runner, "lib", true).await.unwrap();
+    });
+
+    assert!(
+        repo.path().join(".git/modules/lib").exists(),
+        "the other's stayed"
+    );
+    assert_eq!(
+        repo.git(["-C", "vendor/lib", "log", "-1", "--format=%s"]),
+        "inner one"
+    );
+}
+
+/// With no submodule declared, the clone is the one the folder's own `.git` points into: by the
+/// path, another undeclared submodule's clone went, its unpushed commits with it.
+#[test]
+fn removing_a_submodule_none_declares_takes_the_clone_its_folder_points_into() {
+    let inner = TestRepo::new().write("lib.txt", "v1").commit("inner one");
+    let url = inner.path().to_str().unwrap();
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    let file = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "--name",
+    ];
+    repo.git([&file[..], &["x", url, "lib"]].concat());
+    repo.git([&file[..], &["lib", url, "vendor/lib"]].concat());
+    repo.git(["commit", "-q", "-m", "two submodules"]);
+    repo.git([
+        "-C",
+        "vendor/lib",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "unpushed",
+    ]);
+    repo.git(["rm", "-q", ".gitmodules"]);
+    let repo = repo.commit("nothing declared");
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_remove(&runner, "lib", true).await.unwrap();
+    });
+
+    assert!(!repo.path().join(".git/modules/x").exists(), "its own went");
+    assert_eq!(
+        repo.git(["-C", "vendor/lib", "log", "-1", "--format=%s"]),
+        "unpushed"
+    );
+}
+
+/// A copy of a submodule's folder, staged as a gitlink of its own, points into the original's
+/// clone: deleting the copy leaves that clone to the submodule declared by its name.
+#[test]
+fn removing_a_copy_of_a_submodule_leaves_the_clone_it_shares() {
+    let inner = TestRepo::new().write("lib.txt", "v1").commit("inner one");
+    let url = inner.path().to_str().unwrap();
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    let file = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "--name",
+    ];
+    repo.git([&file[..], &["lib", url, "vendor/lib"]].concat());
+    repo.git(["commit", "-q", "-m", "a submodule"]);
+    let copy = repo.path().join("old");
+    std::fs::create_dir(&copy).unwrap();
+    let clone = repo.path().join(".git/modules/lib");
+    std::fs::write(copy.join(".git"), format!("gitdir: {}\n", clone.display())).unwrap();
+    let oid = repo.git(["-C", "vendor/lib", "rev-parse", "HEAD"]);
+    repo.git([
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{oid},old"),
+    ]);
+    let repo = repo.commit("a copy");
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_remove(&runner, "old", true).await.unwrap();
+    });
+
+    assert!(clone.exists(), "the clone vendor/lib goes by stayed");
+}
+
+/// Two folders no `.gitmodules` declares, the second a copy of the first, point into one clone,
+/// which still names the first as its working tree: deleting the copy took it, and the first's
+/// unpushed commits with it.
+#[test]
+fn removing_a_copy_of_an_undeclared_submodule_leaves_the_clone_the_first_works_in() {
+    let inner = TestRepo::new().write("lib.txt", "v1").commit("inner one");
+    let url = inner.path().to_str().unwrap();
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    repo.git([
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "--name",
+        "x",
+        url,
+        "lib",
+    ]);
+    repo.git(["commit", "-q", "-m", "a submodule"]);
+    repo.git([
+        "-C",
+        "lib",
+        "commit",
+        "--allow-empty",
+        "-q",
+        "-m",
+        "unpushed",
+    ]);
+    repo.git(["rm", "-q", ".gitmodules"]);
+    repo.git(["commit", "-q", "-m", "nothing declared"]);
+    let copy = repo.path().join("old");
+    std::fs::create_dir(&copy).unwrap();
+    std::fs::copy(repo.path().join("lib/.git"), copy.join(".git")).unwrap();
+    let oid = repo.git(["-C", "lib", "rev-parse", "HEAD"]);
+    repo.git([
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{oid},old"),
+    ]);
+    let repo = repo.commit("a copy");
+
+    run(async {
+        let (runner, loc) = located(&repo).await;
+        loc.submodule_remove(&runner, "old", true).await.unwrap();
+    });
+
+    assert!(repo.path().join(".git/modules/x").exists());
+    assert_eq!(
+        repo.git(["-C", "lib", "log", "-1", "--format=%s"]),
+        "unpushed"
+    );
+}
+
+/// git keeps the spaces a path ends in, and the folder is named with them: trimmed, a repository
+/// already at `lib` was taken in as the submodule, at a commit the URL given does not have.
+#[cfg(unix)]
+#[test]
+fn a_submodule_path_ending_in_a_space_is_added_there() {
+    let inner = TestRepo::new().write("lib.txt", "v1").commit("inner one");
+    let url = inner.path().to_str().unwrap().to_owned();
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    let other = TestRepo::new().write("o.txt", "o").commit("something else");
+    std::fs::rename(other.path(), repo.path().join("lib")).unwrap();
+
+    let bin = tempfile::tempdir().unwrap();
+    let added = run(async {
+        let (_, loc) = located(&repo).await;
+        let runner = cloning_files(bin.path()).await;
+        loc.submodule_add(&runner, &url, Some("lib "), None, None)
+            .await
+            .unwrap()
+    });
+
+    assert_eq!(added.path, "lib ");
+    assert_eq!(
+        repo.git(["-C", "lib", "log", "-1", "--format=%s"]),
+        "something else"
+    );
+    assert_eq!(
+        repo.git(["-C", "lib ", "log", "-1", "--format=%s"]),
+        "inner one"
     );
 }

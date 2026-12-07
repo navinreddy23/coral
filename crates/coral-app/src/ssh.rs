@@ -34,26 +34,42 @@ pub async fn ssh_read_app() -> Result<SshConfig, IpcError> {
     Ok(coral_core::ssh::app_level(&runner, &anywhere, AppConfig::default()).await?)
 }
 
-/// Sets the app-level defaults every repository inherits.
+/// Sets the app-level defaults every repository inherits: only what `config` changes from
+/// `read`, what the form was filled from, or all of it with none.
 ///
 /// # Errors
 /// Propagates git failures.
 #[tauri::command]
-pub async fn ssh_set_app(path: String, config: SshConfig) -> Result<SshScopes, IpcError> {
+pub async fn ssh_set_app(
+    path: String,
+    config: SshConfig,
+    read: Option<SshConfig>,
+) -> Result<SshScopes, IpcError> {
     let (runner, loc) = located(&path).await?;
-    loc.set_ssh_global(&runner, AppConfig::default(), &config)
-        .await?;
-    Ok(loc.ssh_scopes(&runner, AppConfig::default()).await?)
+    let app = AppConfig::default();
+    match &read {
+        Some(read) => loc.edit_ssh_global(&runner, app, read, &config).await?,
+        None => loc.set_ssh_global(&runner, app, &config).await?,
+    }
+    Ok(loc.ssh_scopes(&runner, app).await?)
 }
 
-/// Sets what this repository overrides. A `null` field clears that override.
+/// Sets what this repository overrides, as `ssh_set_app` does. A `null` field clears that
+/// override.
 ///
 /// # Errors
 /// Propagates git failures.
 #[tauri::command]
-pub async fn ssh_set_repo(path: String, overrides: SshOverrides) -> Result<SshScopes, IpcError> {
+pub async fn ssh_set_repo(
+    path: String,
+    overrides: SshOverrides,
+    read: Option<SshOverrides>,
+) -> Result<SshScopes, IpcError> {
     let (runner, loc) = located(&path).await?;
-    loc.set_ssh_local(&runner, &overrides).await?;
+    match &read {
+        Some(read) => loc.edit_ssh_local(&runner, read, &overrides).await?,
+        None => loc.set_ssh_local(&runner, &overrides).await?,
+    }
     Ok(loc.ssh_scopes(&runner, AppConfig::default()).await?)
 }
 
@@ -161,6 +177,7 @@ pub async fn ssh_test(
         KeyToTry::AsConfigured => "Test the configured ssh key".to_owned(),
         KeyToTry::Agent => "Test the ssh agent's keys".to_owned(),
         KeyToTry::Key { path } => format!("Test ssh key {path}"),
+        KeyToTry::Command { command } => format!("Test the ssh command {command}"),
     };
     let entry = crate::activity::started(&path, &label);
     let mut tested = Vec::new();
@@ -219,6 +236,20 @@ pub fn verdict_said(verdict: &SshVerdict) -> (crate::activity::Level, String) {
         ),
         SshVerdict::NoConnection => (Level::Warn, "could not connect.".to_owned()),
         SshVerdict::Failed => (Level::Warn, "failed.".to_owned()),
+        SshVerdict::Unanswered => (
+            Level::Warn,
+            "offered a key, and the server had not answered it when ssh was stopped.".to_owned(),
+        ),
+        SshVerdict::Stalled => (
+            Level::Warn,
+            "signed in, then the server stopped answering.".to_owned(),
+        ),
+        SshVerdict::StillSigning => (
+            Level::Warn,
+            "the server would take the key, and ssh was still signing with it when stopped: a \
+             security key waiting for a touch, or an agent asking for a confirmation."
+                .to_owned(),
+        ),
         SshVerdict::NotSsh => (
             Level::Info,
             "not reached over ssh, so no key to try.".to_owned(),

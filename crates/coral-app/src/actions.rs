@@ -2,7 +2,7 @@ use coral_core::ops::MergeMode;
 use coral_core::process::GitRunner;
 use coral_core::proposal::CheckedOut;
 use coral_core::remote::{PullMode, PushOpts};
-use coral_core::repo::RepoLocation;
+use coral_core::repo::{Head, RepoLocation};
 
 use crate::commands::IpcError;
 
@@ -39,6 +39,9 @@ pub enum Action {
         /// Stash uncommitted work around the pull and put it back after.
         #[serde(default)]
         autostash: bool,
+        /// The branch the pull is for, refused with another checked out when it runs.
+        #[serde(default)]
+        into: Option<String>,
     },
     Push {
         remote: Option<String>,
@@ -49,8 +52,8 @@ pub enum Action {
         /// Send every tag as well. Tags travel only when they are asked for.
         #[serde(default)]
         tags: bool,
-        /// Overwrite what is on the remote, provided nothing has moved it since it was last
-        /// fetched. `--force-with-lease`, never a bare force; see `remote.rs`.
+        /// Overwrite a tag on the remote, provided nothing has moved it since it was read
+        /// there. A branch is forced by [`Action::ForcePush`] only.
         #[serde(default)]
         force_with_lease: bool,
         /// Remove the named ref from the remote instead of updating it.
@@ -85,12 +88,18 @@ pub enum Action {
         /// means and what makes it different from a merge.
         #[serde(default)]
         mode: MergeMode,
+        /// The branch the merge is for, refused with another checked out when it runs.
+        #[serde(default)]
+        into: Option<String>,
     },
     Rebase {
         onto: String,
         /// Only the commits after this one are replayed: `git rebase --onto <onto> <from>`.
         #[serde(default)]
         from: Option<String>,
+        /// The branch the rebase is for, refused with another checked out when it runs.
+        #[serde(default)]
+        into: Option<String>,
     },
     CherryPick {
         revs: Vec<String>,
@@ -109,6 +118,11 @@ pub enum Action {
         /// Which parent's line to keep, counting from one. See [`Action::CherryPick`].
         #[serde(default)]
         mainline: Option<u32>,
+    },
+    /// Replace a branch on a remote with what it was here when the plan was read, provided
+    /// the remote still holds what it did then.
+    ForcePush {
+        lease: coral_core::lease::Lease,
     },
     StashPush {
         message: Option<String>,
@@ -356,6 +370,12 @@ fn bare_ref(name: &str) -> &str {
 /// of an object id and cuts `origin/dummy-branch` down to `origin/d`. What follows the id is
 /// kept, because `<oid>~1` is a place people recognise and `~1` alone is not.
 fn named(rev: &str) -> std::borrow::Cow<'_, str> {
+    // The window sends a ref by its full name, which git cannot read as another; the journal
+    // says it as the window shows it.
+    let rev = ["refs/heads/", "refs/remotes/", "refs/tags/"]
+        .iter()
+        .find_map(|prefix| rev.strip_prefix(prefix))
+        .unwrap_or(rev);
     let id = rev
         .split(|c: char| !c.is_ascii_hexdigit())
         .next()
@@ -386,15 +406,25 @@ impl Action {
                 refspec: Some(refspec),
                 ..
             } => format!("delete {} from the remote", bare_ref(refspec)),
+            // The window names a branch at both ends, `refs/heads/x:refs/heads/x`; the
+            // label names what was sent.
             Self::Push {
                 refspec: Some(refspec),
                 ..
-            } => format!("push {}", bare_ref(refspec)),
+            } => format!(
+                "push {}",
+                bare_ref(
+                    refspec
+                        .split_once(':')
+                        .map_or(refspec.as_str(), |(sent, _)| sent)
+                )
+            ),
             Self::Push { tags: true, .. } => "push every tag".to_owned(),
             Self::Push {
                 force_with_lease: true,
                 ..
             } => "force push".to_owned(),
+            Self::ForcePush { lease } => format!("force push {}", lease.branch),
             _ => "push".to_owned(),
         }
     }
@@ -419,7 +449,7 @@ impl Action {
         match self {
             Self::Fetch { .. } | Self::Deepen { .. } => self.fetch_label(),
             Self::Pull { .. } => "pull".to_owned(),
-            Self::Push { .. } => self.push_label(),
+            Self::Push { .. } | Self::ForcePush { .. } => self.push_label(),
             Self::Checkout { rev } => format!("checkout {}", named(rev)),
             Self::BranchCreate { name, .. } => format!("create branch {name}"),
             Self::BranchDelete { name, .. } => format!("delete branch {name}"),
@@ -427,14 +457,17 @@ impl Action {
                 format!("delete {} branches", merged.len() + unmerged.len())
             }
             Self::BranchRename { from, to } => format!("rename {from} to {to}"),
-            Self::Merge { rev, mode } => match mode {
+            Self::Merge { rev, mode, .. } => match mode {
                 MergeMode::FfOnly => format!("fast-forward to {}", named(rev)),
                 _ => format!("merge {}", named(rev)),
             },
-            Self::Rebase { onto, from: None } => format!("rebase onto {}", named(onto)),
+            Self::Rebase {
+                onto, from: None, ..
+            } => format!("rebase onto {}", named(onto)),
             Self::Rebase {
                 onto,
                 from: Some(from),
+                ..
             } => format!(
                 "move the commits after {} onto {}",
                 named(from),
@@ -515,12 +548,16 @@ impl Action {
     /// False for the bisect steps, whose state is git's own log rather than refs alone:
     /// undoing one by putting the refs back would leave `BISECT_LOG` saying otherwise, and the
     /// way back from a bisection is ending it. False for a background fetch too, which nobody
-    /// asked for and so nobody would think to undo.
+    /// asked for and so nobody would think to undo. False for a push: what it changed is on
+    /// the remote, and putting back the remote-tracking ref said "undid push" while the remote
+    /// kept every commit.
     const fn journaled(&self) -> bool {
         !matches!(
             self,
             Self::BisectMark { .. }
                 | Self::BisectReset
+                | Self::Push { .. }
+                | Self::ForcePush { .. }
                 | Self::Fetch {
                     background: true,
                     ..
@@ -544,6 +581,7 @@ impl Action {
                 | Self::Deepen { .. }
                 | Self::Pull { .. }
                 | Self::Push { .. }
+                | Self::ForcePush { .. }
                 | Self::CheckoutProposal { .. }
         )
     }
@@ -803,10 +841,24 @@ fn short(oid: &str) -> &str {
     oid.get(..8).unwrap_or(oid)
 }
 
-/// Performs the action, reporting whether it stopped and what git said.
-///
-/// Split by what the action is about rather than by size: the three groups below touch the
-/// network, the refs, and the working tree respectively, and nothing crosses between them.
+// Read from git's per-ref answers, which are the only place "Everything up-to-date" and a
+// rejection are told apart.
+fn pushed(results: &[coral_core::remote::PushResult]) -> Done {
+    Done {
+        conflicted: results.iter().any(|r| r.flag.is_failure()),
+        stopped: false,
+        message: results
+            .iter()
+            .map(|r| format!("{} -> {} {}", r.local, r.remote, r.summary))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+// Performs the action, reporting whether it stopped and what git said.
+//
+// Split by what the action is about rather than by size: the three groups below touch the
+// network, the refs, and the working tree respectively, and nothing crosses between them.
 async fn run(
     loc: &RepoLocation,
     runner: &GitRunner,
@@ -818,6 +870,7 @@ async fn run(
         | Action::Deepen { .. }
         | Action::Pull { .. }
         | Action::Push { .. }
+        | Action::ForcePush { .. }
         | Action::CheckoutProposal { .. } => run_remote(loc, runner, action, report).await,
         Action::Checkout { .. }
         | Action::BranchCreate { .. }
@@ -837,6 +890,46 @@ async fn run(
         | Action::ApplyPatch { .. } => run_refs(loc, runner, action).await,
         _ => run_tree(loc, runner, action).await,
     }
+}
+
+// A pull goes into whatever is checked out when it runs, read from git then: the window's own
+// reading follows a checkout in the terminal only once a status has been read, a second or
+// more on a large tree, and a pull answering a refused push of one branch rebased another.
+async fn checked_out(
+    loc: &RepoLocation,
+    runner: &GitRunner,
+    branch: &str,
+    label: &'static str,
+) -> Result<(), coral_core::CoralError> {
+    let detail = match loc.head(runner).await? {
+        Head::Branch { name } if name == branch => return Ok(()),
+        // Deleted while checked out: HEAD still names it, with no commit behind the name.
+        Head::Unborn { name } if name == branch => {
+            format!("{branch} has no commit now; it was deleted while checked out")
+        }
+        Head::Branch { name } | Head::Unborn { name } => {
+            format!("{name} is checked out now, not {branch}; check {branch} out first")
+        }
+        Head::Detached { .. } => {
+            format!("a detached HEAD is checked out now, not {branch}; check {branch} out first")
+        }
+    };
+    Err(coral_core::CoralError::Refused { label, detail })
+}
+
+// The window checks out what it lists by name, and git reads two names as somewhere else
+// whatever stands under them (git-checkout(1)): a branch named `@` "checked out" left HEAD on
+// its branch, and the reset to `origin/@` that follows a checkout moved that branch instead.
+fn read_as_another(rev: &str) -> Result<(), coral_core::CoralError> {
+    let reads_as = match rev {
+        "@" => "HEAD",
+        "-" => "the branch checked out before",
+        _ => return Ok(()),
+    };
+    Err(coral_core::CoralError::Refused {
+        label: "check out",
+        detail: format!("git reads {rev} as {reads_as}, not as a branch of that name"),
+    })
 }
 
 /// The actions that reach the network.
@@ -863,7 +956,11 @@ async fn run_remote(
             remote,
             mode,
             autostash,
+            into,
         } => {
+            if let Some(branch) = into {
+                checked_out(loc, runner, &branch, "pull").await?;
+            }
             let out = loc
                 .pull(runner, remote.as_deref(), mode.into(), autostash, |p| {
                     report(p);
@@ -887,20 +984,11 @@ async fn run_remote(
                 force_with_lease,
                 delete,
             };
-            let results = loc.push(runner, &opts, |p| report(&p)).await?;
-            // git's per-ref answers, which is the only place "Everything up-to-date" and a
-            // rejection are told apart.
-            let message = results
-                .iter()
-                .map(|r| format!("{} -> {} {}", r.local, r.remote, r.summary))
-                .collect::<Vec<_>>()
-                .join("\n");
-            Ok(Done {
-                conflicted: results.iter().any(|r| r.flag.is_failure()),
-                stopped: false,
-                message,
-            })
+            Ok(pushed(&loc.push(runner, &opts, |p| report(&p)).await?))
         }
+        Action::ForcePush { lease } => Ok(pushed(
+            &loc.force_push(runner, &lease, |p| report(&p)).await?,
+        )),
         Action::CheckoutProposal { number } => {
             let (remote, proposal) = crate::hosting::proposal(loc, runner, number).await?;
             let did = loc
@@ -929,7 +1017,10 @@ async fn run_refs(
     action: Action,
 ) -> Result<Done, coral_core::CoralError> {
     match action {
-        Action::Checkout { rev } => loc.checkout(runner, &rev).await?,
+        Action::Checkout { rev } => {
+            read_as_another(&rev)?;
+            loc.checkout(runner, &rev).await?;
+        }
         Action::BranchCreate { name, at, checkout } => {
             loc.branch_create(runner, &name, at.as_deref(), checkout)
                 .await?;
@@ -944,11 +1035,17 @@ async fn run_refs(
             }
         }
         Action::BranchRename { from, to } => loc.branch_rename(runner, &from, &to).await?,
-        Action::Merge { rev, mode } => {
+        Action::Merge { rev, mode, into } => {
+            if let Some(branch) = into {
+                checked_out(loc, runner, &branch, "merge").await?;
+            }
             let out = loc.merge(runner, &rev, mode, None).await?;
             return Ok(Done::from(&out));
         }
-        Action::Rebase { onto, from } => {
+        Action::Rebase { onto, from, into } => {
+            if let Some(branch) = into {
+                checked_out(loc, runner, &branch, "rebase").await?;
+            }
             // No --update-refs: it also moved a branch on the same commit, which is usually the
             // copy kept to compare against. Stacks move here when `rebase.updateRefs` asks.
             let out = match from {
@@ -1283,6 +1380,9 @@ mod tests {
         // the journal read "rebase onto d38081e90dcfd1183977998a03aed3fe8e324949~1".
         assert_eq!(named(&format!("{}~1", "b".repeat(40))), "bbbbbbbb~1");
         assert_eq!(named(&format!("{}^2", "c".repeat(40))), "cccccccc^2");
+        assert_eq!(named("refs/heads/v1"), "v1");
+        assert_eq!(named("refs/remotes/origin/foo"), "origin/foo");
+        assert_eq!(named("refs/tags/v1"), "v1");
     }
 
     /// The journal is read to find out what happened, and "push" and "force push" are not the
@@ -1337,6 +1437,16 @@ mod tests {
             delete: false,
         };
         assert_eq!(action.label(), "push v1.0");
+
+        let both_ends = Action::Push {
+            remote: Some("origin".to_owned()),
+            set_upstream: true,
+            refspec: Some("refs/heads/fix/login:refs/heads/fix/login".to_owned()),
+            tags: false,
+            force_with_lease: false,
+            delete: false,
+        };
+        assert_eq!(both_ends.label(), "push fix/login");
 
         let all = Action::Push {
             remote: None,

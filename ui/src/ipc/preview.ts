@@ -250,12 +250,14 @@ const REMOTES = [
   {
     name: 'origin',
     fetchUrl: 'git@github.com:coral-dev/coral.git',
-    pushUrl: 'git@github.com:coral-dev/coral.git',
+    pushUrls: ['git@github.com:coral-dev/coral.git'],
+    pushesWhereItFetches: true,
   },
   {
     name: 'upstream',
     fetchUrl: 'https://gitlab.com/open-source-23/coral.git',
-    pushUrl: 'https://gitlab.com/open-source-23/coral.git',
+    pushUrls: ['https://gitlab.com/open-source-23/coral.git'],
+    pushesWhereItFetches: true,
   },
 ];
 
@@ -311,7 +313,7 @@ const FIXTURES: Record<string, unknown> = {
         colour: 'lane1',
         settings: {
           user: { name: 'Ada Lovelace', email: 'ada@example.invalid' },
-          ssh: { privateKey: null, useAgent: false, publicKey: null, credentialHelper: null },
+          ssh: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
           signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
         },
       },
@@ -322,8 +324,7 @@ const FIXTURES: Record<string, unknown> = {
         settings: {
           user: { name: 'A. Lovelace', email: 'a.lovelace@analytical.invalid' },
           ssh: {
-            privateKey: '/home/dev/.ssh/id_work',
-            useAgent: false,
+            signsIn: { kind: 'key', path: '/home/dev/.ssh/id_work' },
             publicKey: null,
             credentialHelper: null,
           },
@@ -350,12 +351,11 @@ const FIXTURES: Record<string, unknown> = {
       useAgent: true,
       privateKey: '',
       publicKey: '',
-      command: '',
+      command: null,
       credentialHelper: '',
     },
     local: {
-      privateKey: '/home/dev/.ssh/id_ed25519',
-      useAgent: false,
+      signsIn: { kind: 'key', path: '/home/dev/.ssh/id_ed25519' },
       publicKey: '/home/dev/.ssh/id_ed25519.pub',
       credentialHelper: null,
     },
@@ -366,7 +366,7 @@ const FIXTURES: Record<string, unknown> = {
     useAgent: true,
     privateKey: '',
     publicKey: '',
-    command: '',
+    command: null,
     credentialHelper: '',
   },
   ssh_test: [
@@ -387,6 +387,7 @@ const FIXTURES: Record<string, unknown> = {
               kind: 'ED25519',
               fingerprint: 'SHA256:PreviewKeyNotARealFingerprint0000000000000',
               agent: false,
+              token: false,
             },
           ],
           outcome: {
@@ -396,6 +397,7 @@ const FIXTURES: Record<string, unknown> = {
               kind: 'ED25519',
               fingerprint: 'SHA256:PreviewKeyNotARealFingerprint0000000000000',
               agent: false,
+              token: false,
             },
           },
         },

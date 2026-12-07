@@ -25,6 +25,7 @@ pub async fn run(
 ) -> Result<DiffSet, CoralError> {
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
+    let paths = crate::typed_path::from_top(&loc, path, paths)?;
     let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
     let files = match since {
         Some(rev) => {

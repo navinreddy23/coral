@@ -36,6 +36,10 @@ export class TerminalState {
    * repository.
    */
   #shells = new Map<string, Opened>();
+  /** Starts under way: a second asked for before the first answers is the same start. */
+  #starting = new Map<string, Promise<Opened | null>>();
+  /** Repositories whose tab went while their shell was starting. */
+  #abandoned = new Set<string>();
 
   /**
    * Where it sits and how big it is, held with the window's other view choices rather than in
@@ -76,9 +80,20 @@ export class TerminalState {
   }
 
   /** Starts a shell in `path`, or hands back the one already running there. */
-  async start(path: string, cols: number, rows: number): Promise<Opened | null> {
+  start(path: string, cols: number, rows: number): Promise<Opened | null> {
+    this.#abandoned.delete(path);
     const running = this.#shells.get(path);
-    if (running) return running;
+    if (running) return Promise.resolve(running);
+    const under = this.#starting.get(path);
+    if (under !== undefined) return under;
+    const starting: Promise<Opened | null> = this.#open(path, cols, rows).finally(() => {
+      if (this.#starting.get(path) === starting) this.#starting.delete(path);
+    });
+    this.#starting.set(path, starting);
+    return starting;
+  }
+
+  async #open(path: string, cols: number, rows: number): Promise<Opened | null> {
     this.error = null;
     try {
       const opened = await terminalOpen(
@@ -88,6 +103,13 @@ export class TerminalState {
         this.#views.current.terminalShell,
         this.#views.current.terminalLogin,
       );
+      if (this.#abandoned.delete(path)) {
+        // No longer this path's start while it is ended: a tab back meanwhile was handed the
+        // end, and its pane showed no shell.
+        this.#starting.delete(path);
+        await terminalClose(opened.id);
+        return null;
+      }
       this.#shells.set(path, opened);
       return opened;
     } catch (e) {
@@ -104,15 +126,26 @@ export class TerminalState {
    * invisible, unreachable, and hold a pseudo-terminal each.
    */
   async keepOnly(paths: Set<string>): Promise<void> {
+    // One still starting is ended as it comes: it came up after the tabs were read, and ran on
+    // with no pane and no tab to end it. A tab back in the meantime keeps it.
+    for (const p of this.#starting.keys()) {
+      if (paths.has(p)) this.#abandoned.delete(p);
+      else this.#abandoned.add(p);
+    }
     const gone = [...this.#shells.keys()].filter((p) => !paths.has(p));
     await Promise.all(gone.map((p) => this.stop(p)));
   }
 
-  /** Ends the shell in `path`, for one that exited or a tab that is closing. */
-  async stop(path: string): Promise<void> {
+  /**
+   * Ends the shell in `path`, for one that exited or a tab that is closing; with `id`, only
+   * while that is still the shell there. The end of one a restart replaced arrived after the
+   * new one had started, and stopped that instead.
+   */
+  async stop(path: string, id?: number): Promise<void> {
     const running = this.#shells.get(path);
+    if (running === undefined || (id !== undefined && running.id !== id)) return;
     this.#shells.delete(path);
-    if (running) await terminalClose(running.id);
+    await terminalClose(running.id);
   }
 }
 

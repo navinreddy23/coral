@@ -236,7 +236,7 @@ rebase.items = [
 ];
 mount(RebasePicker, {
   target: panel("Interactive rebase", "340px"),
-  props: { rebase, onDone: () => {}, onStopped: () => {} },
+  props: { rebase, onDone: () => {}, onStopped: () => {}, onRefused: () => {} },
 });
 
 mount(Palette, {
@@ -353,6 +353,8 @@ signing.scopes = {
     signCommits: true,
     signTags: null,
   },
+  effectivePrograms: { openpgp: "gpg", x509: "", ssh: "" },
+  globalPrograms: { openpgp: "", x509: "", ssh: "" },
 };
 signing.keys = [
   {
@@ -445,6 +447,7 @@ mount(Start, {
       },
     ],
     defaultSshKey: "/home/dev/.ssh/id_ed25519",
+    profile: "personal",
     unsetSshKey: "What every repository uses: the ssh agent",
     onChooseSshKey: async () => null,
     onClose: () => {},
@@ -470,6 +473,7 @@ mount(Start, {
       },
     ],
     defaultSshKey: "/home/dev/.ssh/id_ed25519",
+    profile: "personal",
     unsetSshKey: "What every repository uses: the ssh agent",
     onChooseSshKey: async () => null,
     onClose: () => {},

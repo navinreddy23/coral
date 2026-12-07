@@ -82,20 +82,36 @@ export function baseName(path: string): string {
 }
 
 /**
- * Where `git submodule add` puts a submodule when it is given no path: the URL's last
- * component, without `.git`.
+ * Where git puts a clone or a submodule given no name for it: the URL's last component,
+ * without `.git`.
  *
- * Follows `git_url_basename` in git's `dir.c`, so the path the form fills in is the one git
- * would have chosen: the scheme and any `user@` are skipped, trailing slashes and a `/.git`
- * are dropped, and a colon separates components as a slash does, for `host:repo.git`.
+ * Follows `git_url_basename` in git's `dir.c`, so the name the form shows is the one git, and
+ * the engine, would choose: the scheme and everything to the last `@` before the path are
+ * skipped, trailing slashes and a `/.git` dropped, a port after a host with no path dropped,
+ * a colon separates components as a slash does, for `host:repo.git`, and a run of spaces or
+ * control characters is one space. A bundle file, which loses `.bundle` instead, only the engine
+ * can tell, from the disk: the form shows such a clone's name as a URL's.
  */
-export function submodulePath(url: string): string {
-  let rest = url.trim();
+export function nameFromUrl(url: string): string {
+  let rest = url;
   const scheme = rest.indexOf('://');
   if (scheme >= 0) rest = rest.slice(scheme + 3);
-  const stop = rest.search(/[/\\@]/u);
-  if (stop >= 0 && rest[stop] === '@') rest = rest.slice(stop + 1);
-  rest = rest.replace(/[/\\\s]+$/u, '').replace(/[/\\]\.git$/u, '').replace(/[/\\]+$/u, '');
+  const path = rest.search(/[/\\]/u);
+  const user = rest.slice(0, path < 0 ? rest.length : path).lastIndexOf('@');
+  if (user >= 0) rest = rest.slice(user + 1);
+  // git's own isspace (ctype.c): ASCII, and neither \v nor \f.
+  rest = rest.replace(/[/\\ \t\n\r]+$/u, '').replace(/[/\\]\.git$/u, '').replace(/[/\\]+$/u, '');
+  if (!/[/\\]/u.test(rest)) rest = rest.replace(/:\d*$/u, '');
   const last = Math.max(rest.lastIndexOf('/'), rest.lastIndexOf('\\'), rest.lastIndexOf(':'));
-  return rest.slice(last + 1).replace(/\.git$/u, '');
+  return folded(rest.slice(last + 1).replace(/\.git$/u, ''));
+}
+
+/** git's last step: a control character is a space, a run of spaces one, and none at either end. */
+function folded(name: string): string {
+  return [...name]
+    .map((c) => (c <= ' ' ? ' ' : c))
+    .join('')
+    .split(' ')
+    .filter((word) => word !== '')
+    .join(' ');
 }

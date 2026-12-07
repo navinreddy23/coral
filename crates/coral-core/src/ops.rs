@@ -56,7 +56,7 @@ pub enum ResetMode {
 }
 
 impl ResetMode {
-    const fn flag(self) -> &'static str {
+    pub(crate) const fn flag(self) -> &'static str {
         match self {
             Self::Soft => "--soft",
             Self::Mixed => "--mixed",
@@ -166,10 +166,22 @@ impl RepoLocation {
         at: Option<&str>,
         checkout: bool,
     ) -> Result<(), CoralError> {
+        // `--end-of-options` ahead of every name the command line was given: one spelled like an
+        // option was read as one, and `-f` moved the branch named as where the new one goes.
         let mut cmd = if checkout {
-            GitCommand::write("checkout", self.display_path()).args(["checkout", "-b", name])
+            if let Some(start) = at {
+                self.refuse_a_shadowed_name(runner, start).await?;
+            }
+            let names: Vec<&str> = at.into_iter().collect();
+            GitCommand::write("checkout", self.display_path())
+                .args(["checkout", "-b", name])
+                .args(runner.options_end_before("check out", &names)?)
         } else {
-            GitCommand::write("branch", self.display_path()).args(["branch", name])
+            GitCommand::write("branch", self.display_path()).args([
+                "branch",
+                "--end-of-options",
+                name,
+            ])
         };
         if let Some(rev) = at {
             cmd = cmd.arg(rev);
@@ -189,7 +201,12 @@ impl RepoLocation {
     ) -> Result<(), CoralError> {
         let flag = if force { "-D" } else { "-d" };
         runner
-            .output(GitCommand::write("branch", self.display_path()).args(["branch", flag, name]))
+            .output(GitCommand::write("branch", self.display_path()).args([
+                "branch",
+                flag,
+                "--end-of-options",
+                name,
+            ]))
             .await
             .map(|_| ())
     }
@@ -229,9 +246,13 @@ impl RepoLocation {
         to: &str,
     ) -> Result<(), CoralError> {
         runner
-            .output(
-                GitCommand::write("branch", self.display_path()).args(["branch", "-m", from, to]),
-            )
+            .output(GitCommand::write("branch", self.display_path()).args([
+                "branch",
+                "-m",
+                "--end-of-options",
+                from,
+                to,
+            ]))
             .await
             .map(|_| ())
     }
@@ -250,6 +271,7 @@ impl RepoLocation {
             .output(GitCommand::write("branch", self.display_path()).args([
                 "branch",
                 &format!("--set-upstream-to={upstream}"),
+                "--end-of-options",
                 branch,
             ]))
             .await
@@ -264,7 +286,7 @@ impl RepoLocation {
         runner
             .output(
                 GitCommand::write("branch", self.display_path())
-                    .args(["branch", "--unset-upstream"])
+                    .args(["branch", "--unset-upstream", "--end-of-options"])
                     .arg(branch),
             )
             .await
@@ -276,14 +298,87 @@ impl RepoLocation {
     /// # Errors
     /// Propagates git failures, including a dirty worktree that would be overwritten.
     pub async fn checkout(&self, runner: &GitRunner, rev: &str) -> Result<(), CoralError> {
+        // git reads `--` as the end of the revisions even past `--end-of-options`, and restored
+        // a file of that name from the index over its edits.
+        if rev == "--" {
+            return Err(CoralError::Refused {
+                label: "check out",
+                detail: "git reads -- as the end of the revisions, not as a name".to_owned(),
+            });
+        }
+        self.refuse_a_shadowed_name(runner, rev).await?;
+        // `--` after it: with no branch of the name, git read a folder of that name as paths to
+        // restore from the index, and the edits under it went. A branch only a remote has is
+        // still made into a local one with it.
+        let rev = self.commit_if_full_id(runner, rev).await?;
         runner
             .output(
                 GitCommand::write("checkout", self.display_path())
                     .args(["checkout", "--quiet"])
-                    .arg(rev),
+                    .args(runner.options_end_before("check out", &[&rev])?)
+                    .arg(&rev)
+                    .arg("--"),
             )
             .await
             .map(|_| ())
+    }
+
+    // `git checkout` reads a name as a branch first, even one spelled as a full ref
+    // (`parse_branchname_arg` in checkout.c): a branch called `refs/tags/v1` was checked out in
+    // place of the tag. A branch made from a full name another ref also answers to had one of
+    // their trees written into the index, and then git died over which was meant.
+    async fn refuse_a_shadowed_name(
+        &self,
+        runner: &GitRunner,
+        name: &str,
+    ) -> Result<(), CoralError> {
+        if !name.starts_with("refs/") {
+            return Ok(());
+        }
+        let others =
+            ["refs/heads/", "refs/", "refs/tags/", "refs/remotes/"].map(|p| format!("{p}{name}"));
+        let out = runner
+            .output(
+                GitCommand::read("for-each-ref", self.display_path())
+                    .args(["for-each-ref", "--format=%(refname)"])
+                    .args(&others),
+            )
+            .await?;
+        let listed = String::from_utf8_lossy(&out.stdout);
+        match listed.lines().find(|r| others.iter().any(|o| o == r)) {
+            None => Ok(()),
+            Some(other) => Err(CoralError::Refused {
+                label: "check out",
+                detail: format!(
+                    "{other} also answers to {name}, and git would take it instead; rename or \
+                     delete it first"
+                ),
+            }),
+        }
+    }
+
+    // A full commit id as the commit itself: `git checkout` takes a branch named like one first,
+    // and HEAD went to that branch's commit instead of the one asked for. Full for this
+    // repository's hash: a 64-digit name in a SHA-1 repository can only be a branch, and went
+    // to that branch's commit detached.
+    async fn commit_if_full_id(&self, runner: &GitRunner, rev: &str) -> Result<String, CoralError> {
+        if !matches!(rev.len(), 40 | 64) || !rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(rev.to_owned());
+        }
+        let format = self
+            .config_get(
+                runner,
+                crate::config::Scope::Repository,
+                "extensions.objectFormat",
+            )
+            .await?;
+        let sha256 = format.is_some_and(|f| f.eq_ignore_ascii_case("sha256"));
+        let full = if sha256 { 64 } else { 40 };
+        Ok(if rev.len() == full {
+            format!("{rev}^{{commit}}")
+        } else {
+            rev.to_owned()
+        })
     }
 
     /// Creates a tag. A message makes it annotated, and `tag.gpgSign` then signs it.
@@ -308,7 +403,7 @@ impl RepoLocation {
             Some(m) => cmd = cmd.args(["-a", "-m", m]),
             None => cmd = cmd.arg("--no-sign"),
         }
-        cmd = cmd.arg(name);
+        cmd = cmd.arg("--end-of-options").arg(name);
         if let Some(rev) = at {
             cmd = cmd.arg(rev);
         }
@@ -355,7 +450,8 @@ impl RepoLocation {
             }
             _ => cmd.arg("--no-sign"),
         };
-        runner.output(cmd.arg(name).arg(at)).await.map(|_| ())
+        let cmd = cmd.arg("--end-of-options").arg(name).arg(at);
+        runner.output(cmd).await.map(|_| ())
     }
 
     /// Moves a branch that is not checked out up to `at`, refusing anything but a
@@ -389,7 +485,12 @@ impl RepoLocation {
     /// Propagates git failures.
     pub async fn tag_delete(&self, runner: &GitRunner, name: &str) -> Result<(), CoralError> {
         runner
-            .output(GitCommand::write("tag", self.display_path()).args(["tag", "-d", name]))
+            .output(GitCommand::write("tag", self.display_path()).args([
+                "tag",
+                "-d",
+                "--end-of-options",
+                name,
+            ]))
             .await
             .map(|_| ())
     }
@@ -489,6 +590,7 @@ impl RepoLocation {
             GitCommand::write("stash", self.display_path()).args([
                 "stash",
                 "branch",
+                "--end-of-options",
                 name,
                 &format!("stash@{{{index}}}"),
             ]),
@@ -522,11 +624,23 @@ impl RepoLocation {
         rev: &str,
         mode: ResetMode,
     ) -> Result<(), CoralError> {
+        // As for checkout, `--` is the end of the revisions to git, and the staged version of a
+        // file named `--` went.
+        if rev == "--" {
+            return Err(CoralError::Refused {
+                label: "reset",
+                detail: "git reads -- as the end of the revisions, not as a name".to_owned(),
+            });
+        }
+        // `--` after it, as for checkout: with no revision of the name, git reset a folder of
+        // that name in the index, and what was staged under it went.
         runner
             .output(
                 GitCommand::write("reset", self.display_path())
                     .args(["reset", "--quiet", mode.flag()])
-                    .arg(rev),
+                    .args(runner.options_end_before("reset", &[rev])?)
+                    .arg(rev)
+                    .arg("--"),
             )
             .await
             .map(|_| ())
@@ -544,6 +658,15 @@ fn with_mainline(cmd: GitCommand, mainline: Option<u32>) -> GitCommand {
         Some(n) => cmd.args(["-m", &n.to_string()]),
         None => cmd,
     }
+}
+
+// git reads `-` as `@{-1}`, the branch checked out before, as the first revision of a
+// cherry-pick or revert, and not once `--end-of-options` stands there instead. See
+// `run_sequencer` in git's builtin/revert.c.
+fn dash_as_previous<'a>(revs: &[&'a str]) -> Vec<&'a str> {
+    revs.iter()
+        .map(|rev| if *rev == "-" { "@{-1}" } else { rev })
+        .collect()
 }
 
 /// git's output as a terminal would have shown it.
@@ -638,8 +761,37 @@ impl RepoLocation {
             cmd = cmd.args(["-m", m]);
         }
         // Without this git opens an editor for the merge message and hangs.
-        cmd = cmd.arg("--no-edit").arg(rev);
+        let rev = self.shortest_name(runner, rev).await?;
+        cmd = cmd.args(["--no-edit", "--end-of-options"]).arg(rev);
         self.run_stoppable(runner, cmd).await
+    }
+
+    // git names what it merged in the message by the name it was given, so a full one went into
+    // history as `Merge branch 'refs/heads/x'`. The shortest name that still means the ref, as
+    // git's own `%(refname:short)` finds it, is the one a user would have typed: `heads/v1`
+    // beside a tag `v1`. Anything else, a commit id or a name not found, is handed on as given.
+    async fn shortest_name(&self, runner: &GitRunner, rev: &str) -> Result<String, CoralError> {
+        if !rev.starts_with("refs/") {
+            return Ok(rev.to_owned());
+        }
+        let out = runner
+            .output(
+                GitCommand::read("for-each-ref", self.display_path())
+                    .args([
+                        "for-each-ref",
+                        "--count=1",
+                        "--format=%(refname) %(refname:short)",
+                    ])
+                    .arg(rev),
+            )
+            .await?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let short = text
+            .trim_end_matches('\n')
+            .strip_prefix(rev)
+            .and_then(|rest| rest.strip_prefix(' '))
+            .filter(|short| !short.is_empty() && !read_as_another(short));
+        Ok(short.unwrap_or(rev).to_owned())
     }
 
     /// Replays the current branch onto `onto`.
@@ -656,7 +808,10 @@ impl RepoLocation {
         if update_refs {
             cmd = cmd.arg("--update-refs");
         }
-        self.run_stoppable(runner, cmd.arg(onto)).await
+        // As with every revision the command line hands on: `--skip`, asked for while one was
+        // stopped, dropped the commit and the resolution staged for it.
+        self.run_stoppable(runner, cmd.arg("--end-of-options").arg(onto))
+            .await
     }
 
     /// Replays the current branch's commits after `from` onto `onto`, leaving `from` and
@@ -681,8 +836,12 @@ impl RepoLocation {
         if update_refs {
             cmd = cmd.arg("--update-refs");
         }
-        self.run_stoppable(runner, cmd.arg("--onto").arg(onto).arg(from))
-            .await
+        let cmd = cmd
+            .arg("--onto")
+            .arg(onto)
+            .arg("--end-of-options")
+            .arg(from);
+        self.run_stoppable(runner, cmd).await
     }
 
     /// Applies commits onto the current branch.
@@ -696,6 +855,7 @@ impl RepoLocation {
         commit: bool,
         mainline: Option<u32>,
     ) -> Result<OpOutcome, CoralError> {
+        let revs = &dash_as_previous(revs);
         let mut cmd = GitCommand::write("cherry-pick", self.display_path())
             .args(["cherry-pick", "--no-edit"]);
         cmd = with_mainline(cmd, mainline);
@@ -706,7 +866,8 @@ impl RepoLocation {
             // resolved and continued the same way.
             cmd = cmd.arg("--no-commit");
         }
-        let out = self.run_stoppable(runner, cmd.args(revs)).await?;
+        let end = runner.options_end_before("cherry-pick", revs)?;
+        let out = self.run_stoppable(runner, cmd.args(end).args(revs)).await?;
         if !commit && revs.len() > 1 && out.completed {
             // git leaves only the last commit's message in MERGE_MSG, which is where the
             // commit box starts; folded together, the changes are every commit's.
@@ -723,6 +884,7 @@ impl RepoLocation {
             .output(
                 GitCommand::read("log", self.display_path())
                     .args(["log", "--no-walk=unsorted", "--format=%B%x00"])
+                    .arg("--end-of-options")
                     .args(revs),
             )
             .await
@@ -749,8 +911,11 @@ impl RepoLocation {
         revs: &[&str],
         mainline: Option<u32>,
     ) -> Result<OpOutcome, CoralError> {
+        let revs = dash_as_previous(revs);
         let cmd = GitCommand::write("revert", self.display_path()).args(["revert", "--no-edit"]);
-        let cmd = with_mainline(cmd, mainline).args(revs);
+        let cmd = with_mainline(cmd, mainline)
+            .args(runner.options_end_before("revert", &revs)?)
+            .args(revs);
         self.run_stoppable(runner, cmd).await
     }
 
@@ -795,13 +960,15 @@ impl RepoLocation {
             OpState::Rebase => "rebase",
             OpState::CherryPick => "cherry-pick",
             OpState::Revert => "revert",
-            OpState::Bisect | OpState::Clean => {
-                return Err(CoralError::Refused {
-                    label: "continue",
-                    detail: "no merge, rebase, cherry-pick or revert is in progress".to_owned(),
-                });
-            }
+            OpState::Bisect | OpState::Clean => self.left_run(runner, action, verb).await?,
         };
+        // git has no `merge --skip`, and its "unknown option" came back as a stop.
+        if matches!(action, OpAction::Skip) && subcommand == "merge" {
+            return Err(CoralError::Refused {
+                label: "skip",
+                detail: "a merge has no commit to skip; continue it, or abort it".to_owned(),
+            });
+        }
 
         // An interactive rebase can owe a new message to the commit it is stopped on. Written
         // in before continuing, because continuing is what records that commit: a reword whose
@@ -844,6 +1011,35 @@ impl RepoLocation {
             self.forget_rewords();
         }
         Ok(outcome)
+    }
+
+    // A run that stopped on something other than a conflict, a merge picked with no mainline,
+    // leaves only `sequencer/todo`: git still reads it as under way, as undo does, and nothing
+    // else could end it. Skipped or aborted there, git sets the index back to HEAD, and what was
+    // staged since went with no conflict being settled to explain it.
+    async fn left_run(
+        &self,
+        runner: &GitRunner,
+        action: OpAction,
+        verb: &'static str,
+    ) -> Result<&'static str, CoralError> {
+        let label = verb.trim_start_matches('-');
+        let Some(subcommand) = self.run_left() else {
+            return Err(CoralError::Refused {
+                label,
+                detail: "no merge, rebase, cherry-pick or revert is in progress".to_owned(),
+            });
+        };
+        if action == OpAction::Continue || self.nothing_staged(runner).await? {
+            return Ok(subcommand);
+        }
+        Err(CoralError::Refused {
+            label,
+            detail: format!(
+                "the {subcommand} stopped before a conflict, and git would unstage what is \
+                 staged; commit or stash it first"
+            ),
+        })
     }
 
     /// What a `git am` stopped on a patch that did not apply at all looks like: continuing it
@@ -944,6 +1140,17 @@ impl RepoLocation {
             Ok(outcome)
         }
     }
+}
+
+// A short name `%(refname:short)` finds unambiguous among the refs, which git still reads as
+// something else: `@` as HEAD and `-` as the branch checked out before, a full commit id as that
+// commit, and `FETCH_HEAD` as the file a fetch leaves, which merge reads whether or not there is
+// one; the rest of the `HEAD` family as the files an operation writes in the git folder.
+fn read_as_another(short: &str) -> bool {
+    let full_id = matches!(short.len(), 40 | 64) && short.bytes().all(|b| b.is_ascii_hexdigit());
+    let pseudo_ref =
+        short.ends_with("HEAD") && short.bytes().all(|b| b.is_ascii_uppercase() || b == b'_');
+    matches!(short, "@" | "-") || full_id || pseudo_ref
 }
 
 #[cfg(test)]

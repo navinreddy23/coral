@@ -6,7 +6,7 @@
   import type { SshState } from '../state/ssh.svelte';
   import { laneColour } from './lane';
   import SshKeyField from './SshKeyField.svelte';
-  import { everyRepository } from './sshchoice';
+  import { everyRepository, keyOf } from './sshchoice';
 
   const { profiles, ssh, repository, identity, onSwitch, onDelete, onApplyHere }: {
     profiles: ProfilesState;
@@ -39,6 +39,14 @@
   let name = $state('');
   let email = $state('');
   let sshKey = $state('');
+
+  // Only into the profile it was chosen for: answering once another was current, the key went
+  // into that one's form, and its Save stamped it on every repository cloned under it.
+  async function chooseKeyFile() {
+    const of = profiles.currentId;
+    const got = await ssh.chooseFile();
+    return profiles.currentId === of ? got : null;
+  }
   let editedId = $state('');
 
   $effect(() => {
@@ -47,7 +55,7 @@
     editedId = profile.id;
     name = profile.settings.user.name ?? '';
     email = profile.settings.user.email ?? '';
-    sshKey = profile.settings.ssh.privateKey ?? '';
+    sshKey = keyOf(profile.settings.ssh) ?? '';
   });
 
   // The pane can be the first thing opened, before anything else has asked for the keys.
@@ -58,7 +66,7 @@
   const dirty = $derived(
     name !== (profiles.current.settings.user.name ?? '') ||
       email !== (profiles.current.settings.user.email ?? '') ||
-      sshKey !== (profiles.current.settings.ssh.privateKey ?? ''),
+      sshKey !== (keyOf(profiles.current.settings.ssh) ?? ''),
   );
 
   /** What the repository would commit as, against what this profile says it should. */
@@ -90,12 +98,11 @@
    * credential helper is about the host rather than the key, so it stays.
    */
   function sshFor(was: SshOverrides): SshOverrides {
-    if (sshKey === (was.privateKey ?? '')) return was;
+    if (sshKey === (keyOf(was) ?? '')) return was;
     const key = ssh.keys.find((k) => k.path === sshKey);
     return {
-      privateKey: sshKey === '' ? null : sshKey,
       // A key chosen here is the profile's; none chosen goes back to inheriting.
-      useAgent: false,
+      signsIn: sshKey === '' ? { kind: 'inherit' } : { kind: 'key', path: sshKey },
       publicKey: key?.publicPath ?? null,
       credentialHelper: was.credentialHelper,
     };
@@ -109,6 +116,8 @@
   }
 
   function commitRename(id: string, to: string) {
+    // Once: the field's blur as it goes, after Enter or Escape, is not another answer.
+    if (editing !== id) return;
     editing = null;
     if (to.trim() !== '') void profiles.rename(id, to);
   }
@@ -142,7 +151,11 @@
             onblur={(e) => commitRename(profile.id, e.currentTarget.value)}
             onkeydown={(e) => {
               if (e.key === 'Enter') commitRename(profile.id, e.currentTarget.value);
-              if (e.key === 'Escape') editing = null;
+              if (e.key === 'Escape') {
+                // Taken, so Preferences around it does not close on the same key.
+                e.preventDefault();
+                editing = null;
+              }
             }}
           />
         {:else}
@@ -210,7 +223,7 @@
       keys={ssh.keys}
       value={sshKey}
       onChange={(path) => (sshKey = path)}
-      onChooseFile={() => ssh.chooseFile()}
+      onChooseFile={chooseKeyFile}
       unset={everyRepository(ssh.app)}
     />
   </div>

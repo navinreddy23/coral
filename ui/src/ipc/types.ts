@@ -253,6 +253,11 @@ export type Fold = "fixup" | "squash";
  */
 export type FoldInto = { how: Fold, target: string, };
 
+/**
+ * A forced push read and judged, for the window to ask about.
+ */
+export type ForcePlan = { lease: Lease, replaces: Replaces, };
+
 export type GitRef = { 
 /**
  * Full name, e.g. `refs/heads/main`.
@@ -356,7 +361,31 @@ export type Judged = { oid: string, verdict: Verdict, };
 /**
  * The key to try against a repository's ssh remotes.
  */
-export type KeyToTry = { "kind": "asConfigured" } | { "kind": "agent" } | { "kind": "key", path: string, };
+export type KeyToTry = { "kind": "asConfigured" } | { "kind": "agent" } | { "kind": "key", path: string, } | { "kind": "command", command: string, };
+
+/**
+ * Where a forced push goes and what it stands on.
+ */
+export type Lease = { remote: string, 
+/**
+ * The branch, short name: the same on both sides.
+ */
+branch: string, 
+/**
+ * What the remote must still hold for the push to go through: the remote-tracking ref as
+ * it was read. `None` when there is none, which is the lease that the remote has no such
+ * branch.
+ */
+expect: string | null, 
+/**
+ * What is pushed: the branch as it was read, not as it is when the push runs.
+ */
+tip: string, 
+/**
+ * Where the remote fetched from and then where it pushed to, as git rewrites them, when
+ * the plan was read: the force goes nowhere else.
+ */
+urls: Array<string>, };
 
 /**
  * A file locked on the LFS server.
@@ -422,7 +451,11 @@ fingerprint: string,
 /**
  * Held by the agent rather than read from a file.
  */
-agent: boolean, };
+agent: boolean, 
+/**
+ * Held on a PKCS#11 token, which may wait for its PIN or a touch before it signs.
+ */
+token: boolean, };
 
 /**
  * The result of an operation that may stop for conflicts.
@@ -556,9 +589,20 @@ lost: boolean, };
  */
 export type Remote = { name: string, fetchUrl: string, 
 /**
- * Differs from `fetch_url` when the user configured a separate push URL.
+ * Where a push goes, in git's order: `fetch_url` alone, unless push URLs are configured,
+ * when it goes to every one of them.
  */
-pushUrl: string, };
+pushUrls: Array<string>, 
+/**
+ * Whether every push goes to the repository `fetch_url` names: its one URL, rewritten for
+ * pushing or not, or push URLs that are the fetch URL byte for byte.
+ */
+pushesWhereItFetches: boolean, };
+
+/**
+ * Whose commits a force would take off the remote.
+ */
+export type Replaces = { "kind": "ownOnly", commits: number, } | { "kind": "nothing" } | { "kind": "unproven" };
 
 /**
  * What changed since the last notification. Never "nothing": an empty set is not emitted.
@@ -686,6 +730,11 @@ expired: boolean, };
 export type SigningOverrides = { format: SigningFormat | null, program: string | null, key: string | null, signCommits: boolean | null, signTags: boolean | null, };
 
 /**
+ * The program each format signs with at one level, empty for git's default.
+ */
+export type SigningPrograms = { openpgp: string, x509: string, ssh: string, };
+
+/**
  * Signing as it stands for one repository: what will happen, what it inherits, what it sets.
  */
 export type SigningScopes = { 
@@ -700,7 +749,21 @@ global: SigningConfig,
 /**
  * What this repository sets for itself.
  */
-local: SigningOverrides, };
+local: SigningOverrides, 
+/**
+ * Each format's program as git runs it here: git keeps one per format, and a form switched
+ * to another shows that format's own.
+ */
+effectivePrograms: SigningPrograms, 
+/**
+ * Each format's program at the app level.
+ */
+globalPrograms: SigningPrograms, };
+
+/**
+ * What a repository's own `core.sshCommand` says.
+ */
+export type SignsIn = { "kind": "inherit" } | { "kind": "agent" } | { "kind": "key", path: string, } | { "kind": "command", command: string, };
 
 /**
  * Which commits a blame looked past, and why.
@@ -727,11 +790,12 @@ folders: Array<string>, };
  */
 export type SshConfig = { 
 /**
- * True when nothing overrides `ssh`, so the running agent decides which key to offer.
+ * True when git runs a plain `ssh`, so the running agent decides which key to offer.
+ * False with no `private_key` is a command of the user's own, in `command`.
  */
 useAgent: boolean, 
 /**
- * The private key git is pointed at, when it is pointed at one.
+ * The private key Coral pinned git to, when it pinned one.
  */
 privateKey: string, 
 /**
@@ -739,9 +803,10 @@ privateKey: string,
  */
 publicKey: string, 
 /**
- * `core.sshCommand`, verbatim, since a user may have written one by hand.
+ * `core.sshCommand`, verbatim, since a user may have written one by hand. Set to nothing
+ * is not the same as not set: git runs it, and fails.
  */
-command: string, 
+command: string | null, 
 /**
  * `credential.helper`, so the screen can say which one is answering.
  */
@@ -796,22 +861,12 @@ tooOpen: boolean, };
 /**
  * How one connection ended, as far as keys are concerned.
  */
-export type SshOutcome = { "kind": "signedIn", key: OfferedKey, } | { "kind": "signedInWithout", method: string, } | { "kind": "refused" } | { "kind": "couldNotSign", key: OfferedKey, } | { "kind": "reused" } | { "kind": "noAnswer", reason: string | null, };
+export type SshOutcome = { "kind": "signedIn", key: OfferedKey, } | { "kind": "signedInWithout", method: string, } | { "kind": "refused" } | { "kind": "couldNotSign", key: OfferedKey, } | { "kind": "reused" } | { "kind": "noAnswer", reason: string | null, } | { "kind": "unanswered", key: OfferedKey, } | { "kind": "stillSigning", key: OfferedKey, };
 
 /**
  * What this repository sets for itself. `None` means it inherits.
  */
-export type SshOverrides = { 
-/**
- * The private key to use here. Setting it writes `core.sshCommand`.
- */
-privateKey: string | null, 
-/**
- * The agent chooses here, even where every other repository is pinned to a key: a plain
- * `ssh` written over the pin. Wins over a key named beside it. Absent from profiles saved
- * before it existed, which meant no.
- */
-useAgent: boolean, publicKey: string | null, credentialHelper: string | null, };
+export type SshOverrides = { signsIn: SignsIn, publicKey: string | null, credentialHelper: string | null, };
 
 /**
  * Ssh as it stands for one repository: what will happen, what it inherits, what it sets.
@@ -838,7 +893,7 @@ detail: string, };
 /**
  * How trying a key against one remote ended.
  */
-export type SshVerdict = { "kind": "reads", head: string | null, } | { "kind": "cannotRead" } | { "kind": "refused" } | { "kind": "couldNotSign" } | { "kind": "noConnection" } | { "kind": "failed" } | { "kind": "notSsh" };
+export type SshVerdict = { "kind": "reads", head: string | null, } | { "kind": "cannotRead" } | { "kind": "refused" } | { "kind": "couldNotSign" } | { "kind": "noConnection" } | { "kind": "failed" } | { "kind": "stalled" } | { "kind": "unanswered" } | { "kind": "stillSigning" } | { "kind": "notSsh" };
 
 /**
  * One entry on the stash stack.

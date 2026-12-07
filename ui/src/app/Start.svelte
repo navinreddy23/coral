@@ -10,7 +10,8 @@
   import type { KeyChoice } from '../state/ssh.svelte';
   import SshKeyField from './SshKeyField.svelte';
   import type { CloneHistory } from '../ipc/start';
-  import { elidePath } from './path';
+  import { elidePath, nameFromUrl } from './path';
+  import { topModal } from './modal';
 
   const {
     start,
@@ -18,9 +19,11 @@
     onOpenRequest = () => undefined,
     sshKeys,
     defaultSshKey,
+    profile,
     unsetSshKey,
     onChooseSshKey,
     onOpen,
+    onCloneBegun,
     onPickDirectory,
     onClose,
     onConfirm,
@@ -34,15 +37,25 @@
     sshKeys: SshKey[];
     /** The current profile's key, which is what the form starts on. */
     defaultSshKey: string;
+    /** The current profile's id, which a key file browsed to belongs to. */
+    profile: string;
     /** What a clone with no key chosen is reached with. */
     unsetSshKey: string;
     /** Asks for a key file anywhere on disk, since keys are not always in `~/.ssh`. */
     onChooseSshKey: () => Promise<KeyChoice | null>;
     /** Asks before something that cannot be undone. Returns whether to go ahead. */
     onConfirm: (title: string, detail: string) => Promise<boolean>;
-    /** Opens a repository at a path, in a tab. */
-    /** `notes` is anything git said about a clone that was not progress and not a failure. */
+    /**
+     * Opens a repository at a path, in a tab.
+     *
+     * `notes` is anything git said about a clone that was not progress and not a failure.
+     */
     onOpen: (path: string, notes?: string) => void;
+    /**
+     * Called as a clone begins, for what opens it when it is done; `onOpen` where absent. The
+     * clone takes the profile current as it begins, which can be another by the time it ends.
+     */
+    onCloneBegun?: () => (path: string, notes?: string) => void;
     /** Asks for a directory, since the file picker belongs to the window. */
     onPickDirectory: (title: string) => Promise<string | null>;
     /** Null when there is nothing to go back to, and the page is all there is. */
@@ -57,6 +70,12 @@
         'are not touched.',
     );
     if (yes) await start.forgetAll();
+  }
+
+  // A form left open comes back with the page, which can come up beneath a dialog: the last
+  // tab closed with Preferences open, whose keys its field then took.
+  function focusOverNothing(node: HTMLElement) {
+    if (topModal() === undefined) node.focus();
   }
 
   let cloneUrl = $state('');
@@ -95,18 +114,6 @@
   /** The name the clone will land under, so the destination is never a surprise. */
   const clonedAs = $derived(cloneName.trim() || nameFromUrl(cloneUrl));
 
-  /**
-   * The directory name git would choose for a URL.
-   *
-   * The engine decides this for real; this is only so the form can say where the repository
-   * will be before it is fetched.
-   */
-  function nameFromUrl(url: string): string {
-    const trimmed = url.trim().replace(/\/+$/u, '');
-    const last = trimmed.split(/[/:]/u).filter(Boolean).at(-1) ?? '';
-    return last.replace(/\.git$/u, '');
-  }
-
   async function pickInto(which: 'clone' | 'create') {
     const chosen = await onPickDirectory('Choose where it goes');
     if (chosen === null) return;
@@ -120,6 +127,7 @@
   }
 
   async function doClone() {
+    const open = onCloneBegun?.() ?? onOpen;
     const made = await start.clone({
       url: cloneUrl,
       parent: cloneParent,
@@ -131,7 +139,16 @@
     });
     // The notice goes with it: opening the repository takes this screen away, and a clone
     // that checked nothing out is exactly the one worth saying something about.
-    if (made !== null) onOpen(made, start.notice ?? undefined);
+    if (made !== null) open(made, start.notice ?? undefined);
+  }
+
+  // Answered once another profile was current, the key was kept against that one's, and the
+  // clone used it and stamped it on the new repository. Told apart by the profile, not its key:
+  // two profiles with no key of their own have the same one.
+  async function chooseKeyFile() {
+    const under = profile;
+    const got = await onChooseSshKey();
+    return profile === under ? got : null;
   }
 
   async function doCreate() {
@@ -227,7 +244,7 @@
           <input
             bind:value={cloneUrl}
             placeholder="https://host/team/thing.git"
-            {@attach (node) => node.focus()}
+            {@attach focusOverNothing}
           />
         </label>
         <label>
@@ -256,7 +273,7 @@
               keys={sshKeys}
               value={cloneKey}
               onChange={(path) => (pickedKey = { over: defaultSshKey, path })}
-              onChooseFile={onChooseSshKey}
+              onChooseFile={chooseKeyFile}
               unset={unsetSshKey}
             />
           </div>
@@ -338,7 +355,7 @@
             bind:value={createParent}
             placeholder="type or choose a directory"
             spellcheck="false"
-            {@attach (node) => node.focus()}
+            {@attach focusOverNothing}
           />
           <button type="button" class="pick" onclick={() => void pickInto('create')}>Choose…</button>
         </label>

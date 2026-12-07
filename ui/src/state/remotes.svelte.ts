@@ -31,9 +31,18 @@ export class RemotesState {
     if (this.#path === path) this.read = true;
   }
 
-  async edit(edit: RemoteEdit): Promise<boolean> {
-    if (!this.#path) return false;
-    const path = this.#path;
+  /** The repository whose remotes these are. */
+  get path(): string {
+    return this.#path;
+  }
+
+  /**
+   * Makes one edit, to the repository named, which an edit of several steps reads once: read
+   * again for the next step, it was whichever repository was in front by then, and a URL meant
+   * for this one's remote was written into another's.
+   */
+  async edit(edit: RemoteEdit, path = this.#path): Promise<boolean> {
+    if (!path) return false;
     return this.#run(() => remoteEdit(path, edit), path);
   }
 

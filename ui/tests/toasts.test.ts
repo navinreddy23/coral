@@ -29,6 +29,41 @@ describe('toasts', () => {
     expect(toasts.items.at(-1)?.title).toBe('toast 8');
   });
 
+  it('keeps a failure that waits to be dismissed when a burst comes after it', () => {
+    // A push turned away, then five more answers: the refusal fell off the top unread.
+    const toasts = new ToastsState();
+    toasts.push('error', 'refused');
+    for (let i = 0; i < 6; i++) toasts.push('info', `toast ${i}`);
+
+    expect(toasts.items).toHaveLength(ToastsState.MAX);
+    expect(toasts.items[0]?.title).toBe('refused');
+    expect(toasts.items.at(-1)?.title).toBe('toast 5');
+  });
+
+  it('lets the oldest failure go when every one waits', () => {
+    const toasts = new ToastsState();
+    for (let i = 0; i < 7; i++) toasts.push('error', `error ${i}`);
+
+    expect(toasts.items.map((t) => t.title)).toEqual(['error 2', 'error 3', 'error 4', 'error 5', 'error 6']);
+  });
+
+  it('lets a success go rather than a failure when every older one waits', () => {
+    // A refused push, four failed fetches, then one that worked: the refusal fell off for a
+    // notice that would have gone by itself in seconds.
+    const toasts = new ToastsState();
+    toasts.push('warn', 'push was rejected');
+    for (let i = 0; i < 4; i++) toasts.push('error', `fetch failed ${i}`);
+    toasts.push('ok', 'fetch complete');
+
+    expect(toasts.items.map((t) => t.title)).toEqual([
+      'push was rejected',
+      'fetch failed 0',
+      'fetch failed 1',
+      'fetch failed 2',
+      'fetch failed 3',
+    ]);
+  });
+
   it('dismisses a success by itself but leaves a failure up', () => {
     vi.useFakeTimers();
     try {
@@ -101,6 +136,19 @@ describe('what to call an outcome that did not complete', () => {
       true,
     );
     expect(said.title).toBe('push was rejected');
+    expect(said.kind).toBe('warn');
+  });
+
+  it('says a force refused for a stale lease replaced nothing, because the remote moved', () => {
+    // The lease doing its job: something reached the remote after the question was asked.
+    const said = phrase(
+      'force push topic',
+      'b1c2d3e4 -> refs/heads/topic [rejected] (stale info)',
+      true,
+    );
+    expect(said.title).toBe('force push topic was refused');
+    expect(said.detail).toContain('moved after Coral read it');
+    expect(said.detail).toContain('nothing there was replaced');
     expect(said.kind).toBe('warn');
   });
 

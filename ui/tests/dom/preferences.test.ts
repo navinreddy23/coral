@@ -55,6 +55,27 @@ function prefs(over: Record<string, unknown> = {}) {
   };
 }
 
+describe('renaming a profile', () => {
+  it('leaves Preferences open, and the name as it was, when Escape leaves the field', async () => {
+    const profiles = new ProfilesState();
+    profiles.all = [{ ...profiles.all[0], id: 'p1', name: 'Personal' } as (typeof profiles.all)[number]];
+    const rename = vi.spyOn(profiles, 'rename').mockResolvedValue();
+    const { container, onClose } = prefs({ profiles, pane: 'profiles' });
+    const start = [...container.querySelectorAll('button.link')].find((b) => b.textContent?.trim() === 'Rename');
+    await fireEvent.click(start as HTMLButtonElement);
+    const field = container.querySelector('input.rename') as HTMLInputElement;
+    field.value = 'Work';
+
+    expect(await fireEvent.keyDown(field, { key: 'Escape' })).toBe(false);
+    // WebKit blurs a focused field as it is taken away.
+    await fireEvent.blur(field);
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(rename).not.toHaveBeenCalled();
+    expect(container.querySelector('input.rename')).toBeNull();
+  });
+});
+
 describe('the way out of preferences', () => {
   /**
    * This panel covers the whole window, so leaving it is the one thing somebody who opened it

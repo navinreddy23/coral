@@ -203,6 +203,29 @@ async fn an_empty_repository_walks_to_nothing() {
     assert!(rows.is_empty(), "{rows:?}");
 }
 
+/// `origin/HEAD` names the remote's default branch, and a `fetch --prune` after the remote
+/// renamed `master` to `main` deletes `origin/master` and leaves it naming nothing. git ignores
+/// such a ref ("ignoring broken ref"); the graph took it for one whose commits it could not
+/// read and drew nothing at all.
+#[test]
+fn a_symbolic_ref_left_naming_a_deleted_branch_does_not_stop_the_graph() {
+    let repo = TestRepo::new()
+        .write("a.txt", "a\n")
+        .commit("first")
+        .write("b.txt", "b\n")
+        .commit("second");
+    repo.git([
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/master",
+    ]);
+
+    let stream = coral_core::graph::GixCommitStream::open(repo.path()).unwrap();
+    let rows = collect(&stream, &StreamOpts::default());
+
+    assert_eq!(rows.len(), 2, "{rows:?}");
+}
+
 #[test]
 fn a_ref_pointing_at_an_object_that_cannot_be_read_is_refused() {
     // Skipping it produces a graph missing whole branches with nothing anywhere to say so.

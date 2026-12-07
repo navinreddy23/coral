@@ -23,7 +23,8 @@ pub async fn signing_read(path: String) -> Result<SigningScopes, IpcError> {
     Ok(loc.signing_scopes(&runner, AppConfig::default()).await?)
 }
 
-/// Sets the app-level defaults every repository inherits.
+/// Sets the app-level defaults every repository inherits: only what `config` changes from
+/// `read`, what the form was filled from, or all of it with none.
 ///
 /// # Errors
 /// Propagates git failures.
@@ -31,14 +32,19 @@ pub async fn signing_read(path: String) -> Result<SigningScopes, IpcError> {
 pub async fn signing_set_app(
     path: String,
     config: SigningConfig,
+    read: Option<SigningConfig>,
 ) -> Result<SigningScopes, IpcError> {
     let (runner, loc) = located(&path).await?;
-    loc.set_signing_global(&runner, AppConfig::default(), &config)
-        .await?;
-    Ok(loc.signing_scopes(&runner, AppConfig::default()).await?)
+    let app = AppConfig::default();
+    match &read {
+        Some(read) => loc.edit_signing_global(&runner, app, read, &config).await?,
+        None => loc.set_signing_global(&runner, app, &config).await?,
+    }
+    Ok(loc.signing_scopes(&runner, app).await?)
 }
 
-/// Sets what this repository overrides. A `null` field clears that override.
+/// Sets what this repository overrides, as `signing_set_app` does. A `null` field clears that
+/// override; `shown` is the format the form shows, which what it sets is for.
 ///
 /// # Errors
 /// Propagates git failures.
@@ -46,11 +52,20 @@ pub async fn signing_set_app(
 pub async fn signing_set_repo(
     path: String,
     overrides: SigningOverrides,
+    read: Option<SigningOverrides>,
+    shown: SigningFormat,
 ) -> Result<SigningScopes, IpcError> {
     let (runner, loc) = located(&path).await?;
-    let scopes = loc.signing_scopes(&runner, AppConfig::default()).await?;
-    let format = overrides.format.unwrap_or(scopes.effective.format);
-    loc.set_signing_local(&runner, &overrides, format).await?;
+    // Not the format in force now: one set in a terminal since the form was filled had the
+    // program it showed filed under another format's name, over a program it never showed.
+    // Nor the repository's own, which the working tree's `config.worktree` may override.
+    match &read {
+        Some(read) => {
+            loc.edit_signing_local(&runner, read, &overrides, shown)
+                .await?;
+        }
+        None => loc.set_signing_local(&runner, &overrides, shown).await?,
+    }
     Ok(loc.signing_scopes(&runner, AppConfig::default()).await?)
 }
 

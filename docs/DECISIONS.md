@@ -66,7 +66,10 @@ failure downstream.
 
 **One filesystem watcher process-wide, not one per repository.** This machine's
 `fs.inotify.max_user_instances` is 128, which a per-tab watcher would exhaust with enough open
-repositories. `max_user_watches` is 524288, which is ample for the kernel tree.
+repositories. `max_user_watches` is 524288, which is ample for the kernel tree. A watch that
+is replaced ends then, not at its repository's next event: until 2.0.1 each tab switch left the
+old one alive while its repository stayed quiet, instance and watches with it, and a few
+switches over a tree with a build directory took the whole budget from every other program.
 
 ## Interface
 
@@ -325,7 +328,12 @@ cloned or created under the profile, since there is nothing there to overwrite. 
 repository that was merely opened: the Profiles pane says who that repository commits as, says
 when it differs from the profile, and offers one button. A repository is somebody's, and
 changing how it records authorship because they looked at it is not a thing to do without
-being asked.
+being asked. That button writes only what the profile sets: a profile that names no ssh key
+leaves the repository's own command, and its public key, where they are, as a profile kept
+from 1.9.4 with a credential helper alone did not, and a signing setting the profile leaves
+unset is the repository's own, where a key alone unset its format, its program and whether
+it signed. A clone that ends once another profile has been taken up is not opened under that
+one: it has the first's identity and key, and opened, it joined the other's tabs and recent list.
 
 ## What a profile does not own
 
@@ -406,6 +414,359 @@ Somebody who has already built host aliases for this — one `Host` per account,
 own key — should keep using them and leave Coral on the agent. Their alias in the URL does the
 same job with the config intact, and it travels with the remote rather than with one client.
 
+## A `core.sshCommand` Coral did not write is kept as it is
+
+What a level's `core.sshCommand` says is one of four things: nothing, plain `ssh` (the agent),
+Coral's own pin of one key (`ssh -F none -i <key> -o IdentitiesOnly=yes`, word for word), or
+anything else. Until 2.0.1 there were only the first three: a command
+written by hand that named no key, `ssh -o ServerAliveInterval=30` or `ssh -F work_config`,
+read as the agent. The pane said so, its key test ran a bare `ssh`, and saving the pane for
+any reason, the credential helper say, wrote plain `ssh` over it and lost what it said. A
+command with a key and something more lost the something more the same way.
+
+So anything that is not exactly one of Coral's own shapes is the user's own command. The pane
+names it and offers it as a choice of its own while it is there; a test runs it as written;
+and a save leaves `core.sshCommand` alone unless the choice was changed, comparing what the
+value there amounts to rather than its spelling. Coral never writes such a command, only
+keeps one.
+
+A pane's save writes only what was changed in the pane, and only into the repository it was
+filled from: a save waiting on its key's check while another tab came to the front wrote one
+repository's key into the other. It sends back what it was filled
+from with what it holds, and a setting left alone is not written, whatever is there now: one
+edited or unset in a terminal since is the newer word, so a save of something else leaves it.
+Sent back as read and compared with what was there, a command written since unset itself on a
+save of the helper, and a key pinned since went back to the one read. The signing pane saves
+the same way: the app level alone reads `commit.gpgsign` from an `includeIf` as unset, and the
+`false` sent back for it, written after the include, turned signing off for every repository
+the include was for. A repository's signing form shows what git uses there, its own values
+where nothing reads over them, and sends its own value for each field left alone, with the
+format it shows. Where the working tree's own `config.worktree` sets another format or program
+than the repository's file, the form showed the file's, with the keys of the one in force: a
+key generated or picked there was saved as no change, git handed it to the other program, and
+every signed commit failed. A save, or a key generated, for another format than that file sets is refused, naming
+it. A switch of format compares the program with the one the form was
+filled with for its format: compared with the one in force, a program of the repository's own
+that `config.worktree` overrides was taken for one typed, and saved as the next format's. Filled from
+the app level, which cannot see an include for this repository, a save of the tags box wrote
+the app level's key and `commit.gpgsign = false` into a repository the include signed.
+"Follow every repository's settings" is asked for outright and clears every override,
+whatever was read, every credential helper the repository lists with it, an empty one ahead of
+the rest still turning the app level's away; so does applying a profile, which writes what it
+sets. The helper field emptied in the repository's form drops the list the same way, and a
+helper changed there replaces the entry the form showed, not one a terminal added after it
+since; one typed where the form showed none goes after any added since, where it took that
+one's place. Following the app level again drops the program of every format the repository sets,
+not only the one in effect: another's left behind came back with the next change of format.
+One a file the repository includes sets is that file's, and stays, as does a public key or
+helper only an included file sets: asked to clear it too, following the app level was refused
+whole, the repository's own key and command left in place. A command only an included file
+sets is another matter: it is what git signs in with once the repository's own is gone, so
+following the app level is refused over it, naming that file; skipped, the save said it was
+done and every push went on with the include's key. A public key emptied in the form is asked
+for as plainly, and refused the same way, where the include brought it back with the next
+read, and so is the helper field emptied where the helper it showed, the one git reads last,
+is listed by a file the repository includes: the save said it was done, wrote nothing, and git
+went on asking the include's helper. One the repository's own file lists last goes, beside an
+include's ahead of it that was asked all along; an include holding only git's empty entry
+lists no helper, and counted as one it refused a save that did what it said. The entry weighed
+is the one the form showed: where git reads another last since, from a terminal, the clear is
+refused, where it dropped the helper the form never showed and kept the one emptied. Following the
+app level drops the repository's own helpers even where an include after them lists one of
+its own, which stays. One the working tree's own `config.worktree` sets is refused, naming
+that file: left there, it went on being used under a save that said it was done.
+`coral signing-set` changes only what it names; the rest, written as unset, stopped commits
+being signed. A key set with no format named is for the format git signs with, the working
+tree's where `config.worktree` sets one: for the repository file's, it was refused.
+
+A pin is a key only word for word. `ssh -i <key>`, with or without `IdentitiesOnly`, lets
+`~/.ssh/config` offer another key first, and a path the shell reads more into (`$HOME`, a
+backquote, a `;`) is not the path it seems to name; read as the key, either was tested as
+Coral's pin of it, which passed where the real fetch signed in as someone else. A value set
+to nothing is a command too: git runs it and every fetch over ssh fails, so the pane says so
+rather than naming the agent, at either level, and a save keeps it as it keeps any other. At
+the app level, where the agent is said by saying nothing, a
+plain `ssh` written there by hand is kept when the agent is saved, and a key field cleared
+unpins the key rather than keeping the pin the form read.
+
+Each level is read with the files it includes, as git reads it: without them, signing turned
+on in an included file read as off, and a save of the app level wrote `false` after the
+include, which won. The app level is read from a directory that is no repository, the system's
+temporary one, with git kept from looking above it: git weighs an `includeIf "gitdir:..."`
+against the directory it runs in, and read in the repository open, the app level showed that one
+repository's command, or credential helper, as every repository's, and a save wrote it there
+for all of them. From nowhere, a `gitdir:` or `onbranch:` include applies to no repository,
+which is what the level is. A set replaces every value of the key at its level, since git turns
+away a plain set over a key given twice and kept reading the old ones. `credential.helper` is
+the exception: it is a list git asks in turn, and the pane shows its last entry, so it is
+written only when that entry changed, and then in its place alone (`--fixed-value
+--replace-all`); the other helpers stay, and so does an empty entry clearing the system's, as
+Git Credential Manager writes one. An empty last entry is that reset, shown as no helper, and
+one typed there goes after it: put in its place, the helpers it turned away answered first. A save goes to the level's own file, which git reads before
+the files it includes, so a key read from one of those is not saved over: written beside the
+include it changed nothing, or half a save took, a new signing format with the old key, and
+every signed commit failed. A save that would change such a key is refused before anything is
+written, naming the file to change it in. git runs whichever of `gpg.program` and
+`gpg.openpgp.program` it reads last, at every level, so that is the program read, and a change
+goes under that name; cleared, both names go, or the other is the one git runs. Every rule
+below weighs the two names as one setting: an include or a working tree's file naming it the
+older way lost it to a program written under the newer. The program is kept per format and the
+form shows the one of the format it read, so a program left as read is no change, whatever
+the format: changed alone, the format wrote the old format's program under the new one's name,
+or cleared the new one's program the form had never shown. A format picked shows that format's
+own program, read at both levels for each format, and the keys it lists: kept, the old one
+listed gpg's keys for X.509 and made an OpenPGP key with `op-ssh-sign`. One typed before the
+switch stays, as asked for, and one changed after it is weighed against the program the form
+showed then: weighed against the old format's, a program emptied, or typed as the old format's,
+passed for one left as read and was not saved. Whatever a save leaves the form showing is
+listed again, a format picked while it answered included.
+
+Where in its file a level's value goes decides what an include does to it, conditional or not,
+and a conditional include that is not this repository's is not seen from it at all. A key new
+to a level goes in the last section of its name, or a new one at the end; written after an
+`includeIf "gitdir:~/work/"` that sets it, it took over every repository the include was for,
+and those signed in with the personal key. A cleared key gives way to an include ahead of the
+level's own value, which comes back: the agent was chosen and every repository ran the
+included key. So a save that would land a key after an include that sets it, or clear one an
+include ahead of it sets, is refused, naming that file; a value replaced where it stands stays
+ahead of or after whatever it was. Where git adds a key is read off a copy of the level's file
+git has added it to: a section holding only a comment lists nothing, and git wrote into one
+after the include a key that read as landing ahead of it. An include is followed as git follows
+it, ten deep, whatever its condition: the level is read for more repositories than the one
+open, and an `includeIf` inside an included file, weighed against the open repository, read as
+setting nothing for every other. `credential.helper` is a list git asks in turn,
+so an include's helper is hidden only by an empty entry after it, and brought back only when
+that goes, which the whole list going does: following the app level again is refused then. A
+working tree's own `config.worktree` is read over the repository's file once
+`extensions.worktreeConfig` is on, so a key set there is refused at the repository level, not
+saved where it changes nothing. Applying a profile checks its ssh and signing parts against
+these rules before writing any part, and writes its identity first, through the same checks:
+refused half way, it left the repository committing under the profile's name with the old key.
+Its ssh part is saved as an edit of what the repository's own file holds, as its signing part
+is, so what it leaves is not touched: read as unset there, a command or helper the working
+tree's own `config.worktree` sets was cleared to say so, and the whole profile was refused over
+a file it never names. Following the app level in the signing pane refuses over a key or
+format `config.worktree` sets, as the ssh pane does: read as unset by the repository's file,
+they were dropped from the save as unchanged, and git went on reading them.
+A half of the identity the profile leaves unset is the repository's own: unset, git dropped the
+emptied `[user]`, the email went into a new one after an include, and the signing key, landing
+there too, was refused with the rest already written. A name emptied, as a blanked field once
+wrote it, reads as none and is unset, so a save writes every value before any removal: the
+section an unset empties goes only once nothing more is to go into it.
+
+The app level is two files where both are there: git reads `~/.config/git/config`
+(`$XDG_CONFIG_HOME/git/config`) ahead of `~/.gitconfig`, and `--global` reads and writes
+`~/.gitconfig` alone. A key the first sets, itself or through an include of any condition, is to
+a save in the second what an include ahead of it is: written new there, it took over every
+repository the first's `includeIf "gitdir:~/work/"` was for, and cleared there, the first's
+came back. Both are refused, naming the file. One `~/.gitconfig` sets already has that place,
+and stays the user's to change; a helper in the first is asked ahead of the rest whatever is
+saved, as an included one is. Without a `~/.gitconfig`, `--global` reads and writes the first,
+and these are the rules above; with `GIT_CONFIG_GLOBAL` set, that is the only file. A
+`~/.gitconfig` that links to the first is one file under two names, and nothing is ahead of it:
+every clear there was refused as set ahead of the file it was made in.
+
+## A forced push stands on what was read
+
+Until 2.0.1 the window forced a branch with a bare `--force-with-lease`, which compares the
+remote with the remote-tracking ref as it is when the push runs. Anything that fetches moves
+that ref: the window's own timer, the terminal beside the graph, an editor. A question left
+open long enough for a teammate's commit to arrive and be fetched forced that commit away.
+Two more gaps sat beside it. The branch was named, not its commit, so a reset in the terminal
+while the question was open widened what was forced. And a name with no colon is mapped by
+git: under `push.default=upstream` a branch following `origin/main` forced `main`, and a `+`
+in `remote.<name>.push` lifts any lease.
+
+So `lease.rs` reads a plan once, the remote-tracking value `X` and the branch's tip, and the
+force is `--force-with-lease=refs/heads/<b>:X <remote> <tip>^{commit}:refs/heads/<b>`: an
+explicit expectation, an explicit source, an explicit destination and no `+`. The `^{commit}`
+is there because git reads a source as a ref name before an object id, and a branch may be
+named with forty hex digits. A pre-push hook is told that source as the local ref, where a plain
+push names `refs/heads/<b>`, so a hook that goes by the local ref's name passes the force by;
+the remote ref still names the branch, and the pinned source is the point of the force. A fetch in between makes
+it "stale info", and the branch having moved here is refused before git is asked. Not
+`--force-if-includes`: with an explicit expectation git ignores it (git-push(1)). The cost is
+that an object id cannot carry `--set-upstream`, so a force leaves the upstream as it was.
+`push()` itself refuses to force anything but a named tag, and any refspec it is given with a
+`+`, so neither the window nor `coral push --force-with-lease` can send a branch on a bare
+lease; the CLI's flag plans and forces as the window does, at once. A mirror is refused
+outright: git pushes one whole. A `+` in `remote.<name>.push` is another matter: it is the
+repository's own instruction to force that branch on every push, git follows it on a plain
+`git push`, and Coral's plain push is git's. Coral does not plan a force for such a remote
+(`maps_pushes`), and does not second-guess the instruction on a plain push.
+
+The same-name destination is only sure where git's own push would have gone there. After a
+refusal, git's rejected line `refs/heads/<b> -> refs/heads/<b>` says so. Force from the push
+menu has no such line, so it is planned only when `<b>@{push}` is `refs/remotes/<remote>/<b>`
+and git's push remote for the branch (`%(push:remotename)`) is that remote: a
+`remote.<name>.push` mapping to `me/*`, or a branch following another name, had it replace a
+teammate's branch of this one's name, and a fork whose fetch writes under `origin/` makes
+`@{push}` name origin's ref for a push that goes to the fork. `@{push}` is the destination
+mapped back through the remote's fetch refspec, not the destination itself, so a push mapped to
+`alice/*` and fetched back from there into `origin/*` read as pushed to its own name: nothing
+is planned for a remote with any `remote.<name>.push`, whose mapping only a dry run can apply.
+Nothing is planned where git cannot resolve `@{push}`, which includes a branch never fetched
+from its remote. The tracking ref stands for the remote's branch only where the fetch files
+`refs/heads/<b>` there and no other refspec, the remote's own or another remote's, fills it:
+a fork filing into `origin/*`, with the branch following the fork under
+`push.default=upstream`, had a force planned for origin that git's own push refuses. A
+remote whose fetch files anywhere outside `refs/` has nothing planned, as git's fetch and
+`@{push}` read such a destination as two different refs. A pattern filing there fills
+nothing, as `fetch` ignores it, but `@{push}` reads it as a ref name all the same
+(`get_fetch_map` in git's remote.c): `+refs/heads/revi*w:origin/featur*` had a force planned
+on `feature` for a push of `review`. One that is no pattern is filed as a branch
+(`get_local_ref`), while `@{push}` gives it as written: `+refs/heads/review:origin/feature`
+had `@{push}` read `refs/remotes/origin/feature` until a branch `origin/feature` was there,
+and the same force planned. Compared as written, a fork filing as `remotes/origin/x` had gone
+unseen and the force was planned again. Under `push.default=upstream` and a
+namespace fetch (`refs/heads/alice/*:refs/remotes/origin/*`) `@{push}` read as the branch's own
+name while the ref held another branch, and a force planned on it replaced what the lease had
+never seen. Nor is anything planned for a remote with a push URL of its own, which has no
+tracking ref for where it pushes; for the same reason no pull answers a refusal from one. git
+pushes to every push URL a remote has, so one of several is enough: only the last was read,
+and with the fetch URL last a force was planned, and a pull offered, for a push another URL
+had turned away. A remote's one URL with no push URL is pushed where it fetches, rewritten by
+`url.<base>.pushInsteadOf` or not: that rewrite is the user's own word that https to fetch and
+ssh to push are one repository, and compared as spelled it read as a fork and a refused push
+asked nothing at all. Push URLs are compared with the fetch URL as bytes, not as shown, where
+an escaped `\xff` equals a URL spelled that way, and one holding a newline, which
+`git remote -v` prints across two lines, is never taken for it, nor is an empty one, which git
+2.46 reads as clearing the list and earlier gits as a URL. The core says this once, as
+`Remote.pushesWhereItFetches`, for the lease, the CLI and the window alike, and the lease reads
+it again as the force runs: a push URL added in a terminal while the question was open took the
+force to a fork the plan never read. The plan keeps the URLs it read, the fetch URL and then
+where pushes go, after git's rewrites, and the force goes only while they are the same: a
+`remote set-url`, an `insteadOf`, or the remote removed and added again elsewhere took the
+force to another repository, wherever its branch stood as origin's had. Each URL is kept in a
+spelling of its own, as it is when it is plain text and escaped whole, backslashes too,
+otherwise: as shown, a URL that is not UTF-8 read the same as one spelled with its escapes,
+and pointed from one to the other the force went there. What else says how git reaches the
+remote, `remote.<name>.receivepack`, `core.sshCommand`, a remote helper, is not read again: it
+says how to get to the place the URLs name, and a setting changed in the seconds the question
+is open, to reach another repository through it, is the user's own doing in a way a fetch on
+the timer is not. A branch following two upstreams has none planned: git's own push refuses
+it, "multiple upstream branches", while `@{push}` still names the first. An empty
+`branch.<name>.merge` counts as one of the two, as git counts it: left out, the window forced
+where git's own push refused. Nor has a repository with a remote defined by a file of its own in
+`.git/remotes` or `.git/branches`, which git reads where the configuration names no URL and
+which no `config` lists: a fork there, filing into `origin/*`, went unseen beside origin. The
+CLI has no refusal line either, and a remote and branch named on its command line went
+unchecked, so `coral push origin feature --force-with-lease` replaced a teammate's `feature`
+where git's push of it went to `alice/feature`. It asks git itself, with `git push --dry-run`,
+where the push would send the branch, and forces only when that is its own name. The window does
+not: the dry run is another connection, and another credential prompt, for an answer its refusal
+line already gave.
+
+What the user names goes after `--end-of-options`: `coral push origin -- --force` reached git as
+`--force` and replaced a teammate's commit with no lease at all. So does every name the command
+line hands on: a branch or tag named `-f` moved the one named as where it goes, `coral checkout
+-- -f` and a soft reset to `--hard` threw an edit away, a fetch from `--prune-tags` deleted the
+tags only here, and asking a remote named `--upload-pack=…` for a tag ran the command. So does a
+revision handed to a rebase, cherry-pick, revert, merge, log, line history, comparison or code
+search: `coral rebase -- --skip` while a rebase was stopped dropped the commit and the
+resolution staged for it, `--output=<file>` wrote over the file, and the code search's
+`--open-files-in-pager=<command>` ran the command. So does a revision written to patches or
+listed for an interactive rebase, and a working tree's path and commit: `--output=<file>`
+emptied the file there too. A patch file named `-` is applied as `./-`, since `am` and `apply`
+read `-` as their input even after `--`. Two branch names are past the reach of any of this:
+`git checkout` reads `@` as HEAD and `-` as the branch checked out before, wherever they stand,
+so an undo or redo that would go back to a branch of either name is refused before anything
+moves, and so is the window's checkout of one: a branch named `@` "checked out" left HEAD where
+it was, and the reset to `origin/@` that follows moved the branch HEAD was on. The window
+otherwise names a ref by its full name wherever a branch need not be switched to, since git
+reads a short one as the first ref it finds: `v1` merged a tag where the branch `v1` was meant,
+the tag's Checkout switched to the branch, and `origin/foo` reset to a local branch of that
+name. So does a ref dragged onto a branch, which carries the ref itself rather than its name,
+and the branch a tag or another branch is fast-forwarded to; a branch is dropped only onto a
+branch. So does a branch's upstream, and a commit with no ref goes by its whole id: abbreviated,
+a branch named like it was merged instead. A merge hands git the shortest name that still means
+the ref, which git writes into the message as it would one typed: by the full name, history kept
+`Merge branch 'refs/heads/x'` for good. Where git reads that short name as something else it
+stays full: `@` merged HEAD into itself, a full commit id merged that commit, `-` the branch
+checked out before, and `FETCH_HEAD` the file a fetch leaves. A branch dropped onto a remote
+branch brings nothing in, and says why: only a push moves a remote branch, which is its own
+branch dropped onto it, offered only where a branch of that name is here. Checked out first, the remote branch detached HEAD and the merge into it
+was refused, and a local branch called like it, checked out, took the merge. A remote branch with no local one of its name is checked
+out by making that branch from it, as git's guess does and with the tracking the guess sets: by
+the name alone git guesses only where nothing else answers to it, and a tag `foo` was checked
+out detached instead. A name is a name and never a path: `coral checkout docs`, with no branch
+of that name, restored the folder from the index over its edits, `coral reset docs` unstaged it,
+and a file named for the commit an undo resets to made the reset read the name as both, so all
+three end in `--`. A detached HEAD is gone back to as `<oid>^{commit}`, and a full commit id
+given to checkout goes as one, since git checks out a branch named for the commit first, at that
+branch's commit; full for the repository's own hash, since a 64-digit name in a SHA-1 repository
+can only be a branch. A full name another ref also answers to is refused for checkout, and as
+the start of a branch made and checked out: git reads a name as a branch first even spelled as
+a full ref, and checked out a branch called `refs/tags/v1` in place of the tag, and a branch
+made from `refs/remotes/origin/x` beside a tag of that name had the tag's tree written into the
+index before git died over which was meant. `--` itself is refused as a name to check out, reset to or go back to: git
+reads it as the end of the revisions even past `--end-of-options`. Two cannot take it where the
+name goes, and a name starting with `-` is refused there: past `--end-of-options`, `blame` reads
+the `--` that keeps its path a path as one more revision, and `pull` hands the remote on to
+`fetch` without it, where `--upload-pack=…` still ran. git before 2.43.1 does not take the
+marker where a command keeps `--` for itself (RelNotes 2.43.1): `checkout`, `reset` and `grep`
+read it as one more revision and died, and Ubuntu 24.04 ships 2.43.0. There those three go
+without it, and a name starting with `-` is refused, since git would read it as an option; an
+undo back onto a branch named like one is refused whole, what it moved besides HEAD put back.
+`cherry-pick` and `revert` dropped the marker on its way to the revision walk there, which read
+the name after it as an option, so a branch `--all` picked every branch's commits: on that git
+they go without it too, under the same refusal.
+
+Whether Force leads the refusal is a separate question, asked so that a branch rebased after
+it was pushed is not answered with a pull, which brings the old commits back beside their
+replacements. It leads only when every commit it would replace (`X ^tip`, without
+`--cherry-pick`, whose patch ids ignore whitespace) is shown to be this clone's own. Four
+checks, each the only one that catches some case, and every test in `tests/lease.rs` that
+pins one fails without it:
+
+1. The history is not shallow and the count is between 1 and 1000. None at all is a plan of
+   its own, `Nothing`: the remote, as last fetched, has nothing this branch lacks, and a
+   refusal with that plan means the lease is already stale, so Force is not offered.
+2. The tracking ref's reflog last took `X`, every replaced commit is reachable from a value it
+   took by `update by push`, and none from a value it took any other way (a fetch, the clone).
+3. What the ref held before its oldest entry, `<ref>@{N}`, counts as taken some other way. A
+   clone writes its remote-tracking refs with no reflog, and an expired or deleted oldest
+   entry would otherwise hide the fetch that brought a commit in. Requiring the reflog to
+   reach the ref's creation instead never let Force lead on a branch that came with the clone.
+   Entries go from the middle too: `gc` expires those whose commits a forced update left
+   unreachable. git warns "has gap" when an entry does not start where the next newer one
+   ends, but only for the step into the entry it is asked for, so every entry is asked for
+   and must be the one `log -g` read; a gap anywhere, or a reflog over 2000 entries, is not
+   trusted. Logs are read with `--no-show-signature`: `log.showSignature` puts a line of its
+   own before each record, which no email matches.
+4. Every replaced commit's author and committer email is `user.email`. A remote-tracking ref
+   pruned and pushed again has a reflog that knows only the push.
+
+The limit is the email. Someone committing under the same address — the same person on a
+second machine — whose commit reached this clone some way the tracking ref's reflog does not
+record, a pull from a URL or another remote's name, and was pushed on from here, passes all
+four. That is the one case where Force leads over commits this clone did not write; it is
+still a lease on what was read, and still never the button Enter presses.
+
+Anything unproven falls back to the pull-first question, which is always safe. Its pull names
+the remote the push went to, even when the branch follows that very branch: a bare pull reads
+the upstream as it is when the pull runs, and one set in a terminal since the window read it,
+`git branch -u upstream/feature`, was pulled instead, with the refusal taken down while the push
+was still turned away. Enter answers
+nothing when Force leads, so a key pressed to dismiss the dialog replaces nothing.
+
+## A branch the window pushes by name is named at both ends
+
+The toolbar's push is git's own, and goes where the user's configuration sends it. Every other
+push names a branch and a remote: the branch's menu, the remote's, a branch dropped on its
+remote branch, and the request form's. Those send `refs/heads/<b>:refs/heads/<b>`, never the
+branch alone. Named at one end, git picks the other: a `remote.<name>.push` mapping sends it
+where the mapping says, forced with no lease where the mapping starts with `+`, and under
+`push.default=upstream` it goes to the branch's upstream, so `feature` following
+`origin/main`, dropped on `origin/feature`, fast-forwarded the remote's `main`. The request
+form then opened a request from a `feature` the push never reached, or from a teammate's of
+that name. The upstream is set as `--set-upstream` sets it, to the branch pushed to.
+
+The toolbar's push with a remote chosen, and a pull from a named remote, name the branch in
+full, `refs/heads/<b>`, still at one end so that git maps the push as it would the branch.
+Short, git reads a name as a tag before a branch (gitrevisions(7), `<refname>`): a pull of a
+branch with a tag's name took the tag, and its push was refused as matching more than one.
+
 ## Which key was offered is read from ssh, through a relay on PATH
 
 What decides which key reaches a host is ssh, and only ssh says what it did: git prints nothing
@@ -475,11 +836,43 @@ get checked. `just ssh-test` stands a server up and asserts all three: that the 
 command does not reach the submodule, that the wrong key reports a missing repository, and that
 the key in the environment arrives.
 
-The key is then written into each submodule's own clone. A fetch from inside one — which is
-what the window does once a submodule is open in a tab — is a git that reads only that
-configuration, so without it the key would reach the first clone and nothing after. It is
-cleared there as well as written, because a submodule left holding a key the superproject has
-moved off authenticates as the wrong account, which is the whole failure again.
+The key is then written into each submodule's own clone. A fetch from inside one — which is what
+the window does once a submodule is open in a tab — is a git that reads only that configuration,
+so without it the key would reach the first clone and nothing after. It is cleared there as well
+as written, because a submodule left holding a key the superproject has moved off authenticates
+as the wrong account, which is the whole failure again. Cleared is what was handed there and
+nothing else: a command written by hand in the submodule's own clone, and a key or the agent
+chosen in its own settings, which write Coral's own shapes, were unset on every update while the
+superproject handed nothing. So each clone notes what it was handed, in
+`coral.handedSshCommand`, and only a command equal to that note goes, read from the clone's own
+file: read through a file it includes after it, a handed key passed for the user's choice and
+stayed behind the include, its note gone, to sign in again once the include went. A clone handed
+one before the note existed keeps it until the superproject hands something again.
+
+What is handed is what git reads for this repository's working tree: its own
+`config.worktree`, once `extensions.worktreeConfig` is on, over the repository's file, which
+`--local` alone skips. Only into the submodule's own clone: a `.git` in its path that git does
+not take for a repository sent the lookup up to the superproject, and the submodule's key went
+over the superproject's own command. Nor through a link in its path, which git will not use as
+the submodule (CVE-2024-32002): the clone it led to was another, the user's own, and its command
+was replaced. Nor at a path `.gitmodules` names that the index holds no submodule at, which git
+does not take for one: the repository there is the user's own, and its command was replaced too.
+
+A submodule deleted takes its clone by its name, which a `git mv` or a `--name` given on adding
+makes other than its path: by the path, another submodule's clone went, its unpushed commits
+with it. One `.gitmodules` no longer declares has no name but the clone its folder's `.git`
+points into, and never one another submodule goes by: named by its path, an undeclared
+neighbour's clone went. Nor one whose `core.worktree` names another folder, as a copy of a
+submodule's folder points into the clone the first still works in, and took it. A name that is
+no folder of its own, `.` say, names no clone: `.git/modules/.` is every submodule's.
+
+The key pinned to a submodule stays when it is deleted. It is in the configuration every working
+tree shares, and another working tree, or the branch switched back to, can still have the
+submodule: deleted in a linked working tree, the main one's lost its pin and signed in as
+another account. A submodule added with no key chosen clears one left under its name instead,
+which was the deleted one's: handed it, another repository signed in as that one's account.
+Unless another working tree's `.gitmodules` still declares a submodule by the name: added again
+in a linked working tree, the main one's lost its key the way deleting it there did.
 
 A repository that chose the agent over a key every other one is pinned to hands its submodules
 that choice too: a local `core.sshCommand` of plain `ssh`, which names no key. Handed nothing,
@@ -527,11 +920,198 @@ So an entry says how the working copy comes back. History rewrites keep the hard
 gets a soft one, which is what `git reset --soft HEAD~1` does and what every client that offers
 this means by it: the branch steps back and the change lands in the index, where it was a
 moment earlier. The dirty-worktree guard is skipped for that case alone, because a soft reset
-overwrites nothing and refusing would refuse the one undo that is always safe. Redo puts the
-operation back and therefore always syncs, or the change would be counted twice.
+overwrites nothing and refusing would refuse the one undo that is always safe.
+
+Redo of a commit brings its files with it, as `git checkout` would: the two-way `read-tree`
+below, from the commit the index describes, or from the empty tree for a first commit. A soft
+step forward stood in for it, and a change discarded after the undo came back staged against
+the commit, in reverse, for the next commit to take out again. Where the files cannot be
+carried, because they hold changes of their own, the redo is refused rather than done soft.
+When the files already hold the commit, as after unstaging its change, the sync is hard: that
+writes no file and leaves the index matching. Every other operation's redo syncs, and a mixed
+reset is not redone over a staged version of a file whose working copy has moved on from it,
+which the index alone held.
+
+The sync refused over any change anywhere in the worktree: a merge undone while another file was
+being edited said "commit or stash them first", though it writes none of that file. When other
+files hold work, the sync is a two-way `read-tree -m -u` from the commit the index describes to
+the one coming back, which is what `git checkout` does with local changes: it writes only the
+files that differ between the two, keeps the index for the rest, and refuses, writing nothing,
+when a file it would write has changes of its own. Its dry run (`-n`) decides before any ref
+moves. Only on the branch HEAD stays on, and never while an operation's conflicts fill the
+index; everything else still refuses.
 
 The field defaults to the old behaviour, so a journal written before this loads and behaves
 exactly as it did.
+
+Nothing is stepped while a merge, rebase, cherry-pick, revert or bisect is under way: the
+operation holds HEAD and the index, and a step under it was half done, or put a branch back
+while git went on rebasing it, nor while the rest of a cherry-pick or revert of several commits
+waits in `sequencer/todo` after its stop was concluded with a plain commit. Such a run, or one
+stopped on a merge given no mainline, is ended from the stop's continue, skip and abort, and
+skip and abort are refused while anything is staged: git sets the index back to HEAD there,
+with no conflict being settled to explain what went. Nor once HEAD has
+moved since the step, in a terminal say, where the step would move HEAD or the branch it is on
+now. Nor when the branch a step puts HEAD back on has moved or gone since and the step does not
+move it itself: going back resets it to where HEAD was, and what it had gained since, from a
+fetch or a commit in another working tree, was left on no branch at all. The checkout is
+`--no-guess <name> --`, so a name is never taken for a folder or a remote's branch. A detached
+HEAD moves as a branch does, by a reset that keeps the files the step says to keep.
+
+A step is taken whole or not at all, so a failed one can be tried again: refs moved and then
+left there made every later undo say they had moved since. The refs move in two
+`update-ref --stdin` transactions, the deletions and then the rest; one would not do, since
+git will not make `foo` while `foo/bar` stands even in the transaction deleting it, and undoing
+a rename into its own directory has to. A `foo/x` made since, where a name coming back needs
+its folder, or the other way round, is refused before either: deleted and made again, the refs
+had lost their reflogs. When the second fails all the same, on a stale lock, the first is put
+back, and where that fails too the error names each ref gone with its commit, as nothing else
+then does. When HEAD and the files cannot follow, on
+a lock or a branch another tree has checked out, the refs go back while HEAD is still where it
+was; a branch HEAD would go back to that another tree has is refused before anything moves.
+A branch HEAD leaves for another commit is deleted once HEAD has left it: gone first, the
+checkout began from a HEAD naming nothing, where git reads every file the index holds as a
+change, and a branch made at another commit and checked out could never be undone. One that
+moves goes once HEAD has left it too: moved first, the checkout began from its other commit with
+this one's files staged, git refused over every file the two differ in, and a branch forced to a
+request's commit and checked out in one step could never be undone either. A rename
+still deletes first, since its new name may stand where the old one's directory goes, and its
+files are the same either way. Another tree part way through a rebase or a bisect is read from
+its own git directory under `worktrees/`, not opened at the path git lists for it: a tree moved
+with `mv` still works and is still listed where it was, and opened there it read as free and
+had the branch it was rebasing deleted under it.
+The guard against writing over an untracked file lists every one by name, whatever
+`status.showUntrackedFiles` says, and a file made executable since is not the commit's copy.
+An ignored file is as much the only copy, and `status` lists none: the paths the commit has and
+the index does not, the only ones a hard reset can write, are looked for on disk instead of
+listing every ignored file a built tree holds, by their names as bytes, which on unix need not
+be UTF-8. A tracked file standing where the commit puts a folder, or a tracked folder where it
+puts a file, is the step's own, which the hard reset swaps for the other; only something
+untracked or ignored in the way, or inside such a folder, stops it. Every merge or checkout
+turning `d/` into `d` was refused over a file git did not track, where there was none. A file
+is tracked only when the index has it by that very name: a folder there, its files
+skip-worktree and gone from the disk, made an ignored file of its name read as the step's own.
+`status` and `diff` take a file marked `--assume-unchanged` on trust and `reset
+--hard` writes over it all the same, so such files are compared on a copy of the index with
+the marks taken off, and an edited one is a change like any other. A commit redone by carrying
+its files is looked over for ignored ones too: `read-tree` turns away an untracked file where
+the commit puts one and writes over an ignored one, and a file taken out of the commit, kept
+out of commits since and edited, was written over.
+
+A post-checkout hook's exit is checkout's, given after the switch (githooks(5)), as git-lfs's
+is where git-lfs is not installed. Where HEAD stands afterwards says whether the step happened:
+a step whose checkout failed with HEAD already moved is done, and one that failed later, on a
+lock say, is recorded as taken and reported, so Redo puts it back rather than Undo stepping
+past it. The command line journals a step that failed as the window does: a checkout whose
+hook failed had switched branches, and `coral undo` said there was nothing to undo. A ref
+already where a step puts it is that much of the step done, not moved since: the branch an
+undo could not delete on a lock after its checkout made every redo refuse. A branch brought
+back is in place only with its settings; made again by hand without them, it is refused as
+moved. A `HEAD.lock` refuses the step before anything moves: `checkout` writes the other
+branch's files and only then fails on it, and the refs went back over those files. So does a
+reftable repository's `tables.list.lock`, which is every ref's, and a linked working tree's own,
+which holds its HEAD; each ref's own lock and, for a step that deletes one, `packed-refs.lock`,
+which a branch deleted after its checkout stayed behind on, with the step read as undone; the
+index's for a step that moves HEAD, where a rename taken back had made its branch again, reflog
+lost, before the checkout failed on it; and for a step that deletes or brings back a branch
+`config.lock`: the branch's settings follow the ref, and were lost while the undo said it was
+done. HEAD already where the step puts it is in place too: a rebase that stopped and was
+aborted in a terminal left HEAD where the step found it, and every undo after said HEAD had
+moved since. An operation that stops on its branch, as `git am` does, and is aborted there
+comes to nothing in the journal, as a rebase's abort does: undoing the abort brought the first
+patch's commit back with no `git am` under way. Carried on past a stop and stopped again, it
+is a chain of entries each left open, and an abort that leads back to where the first began
+folds the whole chain away. A hard reset made at a stop back to where the operation began is
+the abort by another name, and folds the same way; what it threw away is in HEAD's reflog, as
+an abort's is. The branch HEAD goes back to has its lock checked with the rest: a
+stale one there failed the reset after the checkout, the step done and read as failed. The
+command line journals a pull, a patch
+applied and a rewrite as the window does: `coral undo` after a pull took back the tag made
+before it.
+
+Undoing a step onto a branch with no commit yet keeps a first commit's change staged, as any
+commit undone does, but puts back what was staged before a pull into a new repository or a
+checkout from an orphan branch brought its files: they stayed staged for the next commit to
+take. The snapshot of a HEAD with no commit records the index as a tree, and the undo is a
+two-way `read-tree` from the step's commit onto it, which keeps what was staged beside them and
+refuses, writing nothing, over a file changed since. Onto the empty tree, as it first was, it
+took off the disk every file staged there that the commit holds too, all of them after
+`git checkout --orphan`, which keeps the files staged. A journal written before the record, or
+a tree `gc` has taken since, keeps every file as it is. It is guarded as any undo that puts
+files back is, against the staged tree: `read-tree` writes over an ignored file, and takes a
+checked-out submodule's folder with everything in it, without a word.
+
+A step that puts a file where a submodule is checked out, at its path, a folder above it or
+inside it, is refused until the submodule is deinitialised; git takes the folder and
+everything in it. Checked out is the test, not what the submodule's own `status` shows, which
+leaves out an edit marked `--assume-unchanged`, an ignored file in a submodule of its own and
+a repository cloned inside it, commits and stash with it. `git submodule deinit` refuses over
+local changes itself and keeps the commits in `.git/modules`. A submodule the step only takes
+out of the index keeps its folder. A file or link standing where the index has a submodule is
+no file git tracks, and `read-tree` writes a gitlink's path over without a look, so it refuses
+the step too. A file staged and in no commit is in neither tree a two-way `read-tree` reads,
+nor is an edit staged to a file the step had, which it drops the same way,
+and it is replaced without a word where the step puts a file at a folder it is in, deletes a
+file named as that folder, or adds one beneath it once it is gone from the disk; an undo or
+redo that carries what is staged across such a step is refused until it is committed or
+stashed. One that is just what the step puts at its path is kept by `read-tree` as it stands,
+and counted, the step's own file refused it: a soft reset across a commit that turned a file
+into a folder could not be undone. An untracked file already holding what the step puts at its path is left as it is,
+but a link to such a file is not that file: read through it, the link was written over with a
+copy. Every checkout, `read-tree` and reset an undo runs is
+given `submodule.recurse=false`: with it set, git forces each submodule's files to the
+recorded commit over its edits.
+
+## A push is not something undo offers
+
+A push was journalled like any other action, and the only ref it moves here is the
+remote-tracking one. Undo put that back and said "undid push" — or "undid force push main" —
+while the remote kept every commit, and the graph showed them unpushed until the next fetch
+said otherwise. Undo moves refs on this machine; what a push changed is on somebody else's.
+So neither a push nor a forced one is journalled, as the command line never journalled one,
+and Undo after one names the step before it, which it can take back. A fetch the user asked
+for stays journalled: undoing it puts back what this machine knew, which is all the fetch
+changed.
+
+## Undo never moves the stash
+
+The stash list is the reflog of `refs/stash`. Undo put that ref back where a stash had found
+it — nowhere — and `update-ref -d` deleted the reflog, so undoing a stash, or a pull whose
+autostash git had left behind on a conflict, lost every stashed change at once. Snapshots
+therefore leave `refs/stash` out, as they leave out symbolic refs, and a step read from an
+older journal is read without it. A stash on its own records nothing: it is taken back by
+popping it, and Undo after one names the step before it.
+
+A file is taken from a stash as the stash has it, the way one is from a commit: from the entry
+what was tracked, from the untracked part `git stash -u` keeps in a commit of its own what was
+new, and a folder from both. The untracked part is laid over what is there, since it holds only
+what was new: restored as a whole folder, every tracked file beside those went. A file the stash
+deleted is removed, as one a commit deleted is; one it never had is refused before anything is
+written, where restored from the entry, a file committed since went with its edits. A folder,
+the top included, is taken as git restores one, from a commit as from a stash: a file in it the
+source did not have goes, one committed since too, as asked of the folder; named on its own, it
+is the mistyped path refused above.
+
+A conflict left deleted is removed by `git rm` without `-f`. git checks no conflicted path for
+edits except a submodule checked out with work of its own in it (rm.c, `check_local_mod`), and
+that one it refuses, where `-f` took the folder and the work in it. git makes that check, and
+moves a repository kept in the folder into the superproject's, through our side's entry alone
+(`get_ours_cache_pos`): where our side dropped the submodule, as a rebase onto an upstream that
+dropped it does, the folder went with whatever was in it. Coral makes git's check there itself
+(submodule.c, `bad_to_remove_submodule`) and refuses work, or a repository at any depth that
+lives only in the folder. Where our side kept it, git checks with what the submodule ignores
+skipped, so a repository nested in an ignored folder went with it; and git takes `status` at its
+word, so did an edit marked `--assume-unchanged` or `--skip-worktree`. Coral refuses both,
+whichever side kept it, comparing marked files as undo does; a skipped file only when it is on
+disk, as a sparse checkout marks the files it leaves out the same way. A bare repository counts
+as one, its HEAD, objects and refs at its top. What the submodule ignores is not work, as git
+counts it, so a build's output goes with the folder, as it does when git removes one itself. A
+folder that is a link, or is reached through one, is refused outright: `git rm` opens it through
+the link and empties the folder it points at, a work tree elsewhere with its `.git`, before
+failing to remove the link, and taking a side there moved the HEAD of that repository and staged
+the link. A side of a conflicted submodule is checked out as `<oid>^{commit}`, as undo moves a
+ref: a branch there spelled as the id is what `checkout` takes first, and its commit was
+recorded for the side.
 
 ## A network operation is stopped by dropping it, not by asking it to stop
 
@@ -586,6 +1166,49 @@ the same key replaced the first's stop switch — which stopped it — and the f
 removed the second's. Two fetches of one repository cancelled each other; the window had only
 ever avoided that by running one thing at a time. A transfer under a key already held is now
 refused, naming the one that is running.
+
+## A question that arrives on its own waits a moment, and for the keyboard to rest
+
+A refused push or tag, a host key to trust, a pull stopped by the remote's commits or by work
+in the way, a switch by changes in the way, a remote tag to delete once the remote has been
+asked, a working tree that would not go, a fixup made past its hooks: each is asked when an
+operation ends, seconds after the click that started it, by which time the user is typing
+somewhere else: the terminal pane, the commit message, the palette. The question took the
+focus, on the answer Enter gives, so the next space pressed that button and the next Enter
+answered it, and a pull ran that nobody had read the question for. A question asked when an
+operation ends starts with the focus on itself rather than on a button, so a space presses
+nothing, and takes no Enter or Space until it has been up for half a second with no key
+pressed; each key pressed meanwhile starts the half second again, whatever takes it and
+wherever it was typed: a list behind the question keeps its arrows to itself, so they were
+never counted, and an Enter on the file row a staging had put the focus on as it landed
+answered Pull and rebase. Such an Enter is no answer, and a staging that lands under a dialog
+moves the focus nowhere; nor does a submodule's ssh key read landing under one, which put it
+on the key picker behind the question, where an arrow changed the submodule's key. A Tab the
+dialog's trap went round on was never counted, and Shift+Tab then a space a moment later
+forced the branch from the refusal's last button. Escape still puts it away,
+since cancelling loses nothing. Counted from the last key before it came instead, the hold
+ended a few milliseconds after a question that arrived late in a pause, and one that arrived
+after half a second's pause was not held at all: an Enter that ended a terminal command
+trusted an unknown host key. A question asked by the key or click just made takes Enter at
+once: held, the Enter typed straight after a branch's name was lost. One asked once a host has
+answered, the name of a branch for an issue, is held the same way, and Enter created and
+checked it out unseen. Held, a question that asks for text starts on itself too, not in its
+field, which took the keys still coming for the terminal as the name; and a space typed into
+the field and a newline into a box are text, so the hold keeps only the Enter that would
+answer. Shift+Tab from the question itself goes round to its last button: the trap went round
+only from its first, and from the question, ahead of it, the focus left for the sheet behind.
+On Linux it went round from nowhere at all: WebKitGTK 2.52 reports Shift+Tab, GTK's
+ISO_Left_Tab, with the key "Unidentified" on the Tab key's code, and every dialog let it out. The
+trap reads a key as the shortcuts do, which already took that for Tab.
+
+Whatever opened over the window hands the focus back, when it closes, to what had it when it
+opened. A question asked over another, or one that put a menu away, is built before the first
+is taken down, and noted the panel or the row on its way out: the focus fell to the page,
+where the shell's shortcuts had the keys and Ctrl+Z undid the last operation. One that closes
+under a newer one leaves the focus where it is and passes its place up, and the last to close
+puts it back. A sheet that opens once something it waited for is done, the clean-up sheet when
+the merged branches are read, the host's account when its kind is kept, stays shut when a
+dialog opened meanwhile is up: opened then, it sat beneath that one and took its keys.
 
 ## Deepening a shallow clone is noticed by the file that says where history stops
 
@@ -669,6 +1292,11 @@ because WebKitGTK puts a focused text field on a compositing layer of its own, w
 over anything positioned beside it. The summary's character count had been hidden that way
 whenever the summary had focus, which is the only time it was meant to show.
 
+A key typed in the terminal is the shell's. xterm turns no Ctrl+Shift with a letter into
+anything and lets it on to the window, where Ctrl+Shift+S or U, read as a field's key that
+the window's shortcuts still answer, staged or unstaged every file, and a staging built hunk
+by hunk was gone. None of the repository's actions answers a key typed there.
+
 A suggestion is put in with `execCommand('insertText')` so that a field that keeps an undo
 history keeps it. WebKitGTK keeps none for a text field here, so on Linux Ctrl+Z cannot take a
 correction back; it at least no longer undoes the last commit, which it did before.
@@ -704,3 +1332,53 @@ top rows would need 107 lines each, drawn whole, and git.git's 138, against 94 a
 where most of them are a branch's own run. GitKraken draws all of them, about a hundred lanes,
 and the graph scrolls sideways. Coral keeps the column to 31 lanes, fitted into a third of the
 pane, and gives up the lines furthest from their commits.
+
+## A path typed at the command line is read from the folder it was typed in
+
+`coral` runs git at the top of the work tree, so a path handed on as typed was the top level's:
+`coral discard README.md` run in `docs` threw away the top level's edits to its `README.md`,
+which nothing brings back, and `take`, `stage`, `blame` and the rest read or wrote the wrong
+file the same way. A path in the work tree is taken from the folder the command ran in, or the
+one `--repo` names, to a path from the top, `.` and `..` by their names as git takes them out of
+a pathspec; one that climbs above the top is refused. A file on disk, a patch or a new working
+tree's folder, is read from that folder too, and so is an ssh key, which ssh reads from the
+folder it runs in; one starting with `~` is left for ssh to expand. A `--repo` naming the `.git`
+folder is the repository holding it, as everywhere else, and a working tree added from one went
+inside `.git`; `.git` named where there is none is the folder it was typed in. An empty path is
+refused, as git refuses it: as `.`, or as a pathspec of nothing, it matched every file, and an
+unset shell variable threw every edit away. An absolute path is found as git finds it, at the
+first leading folder that is the top once links are followed, so one through a link to the
+repository is inside it. A search runs git in the folder itself, which reads what was typed
+there as `git grep` does: the folder's own names literally, where joined in as text a folder
+named `[id]` matched `d` and `i` too, and magic from there, where `:!foo` left as typed ran from
+the top; `:/` is the top, and no path at all is the folder. A trailing `/` is kept, as git
+matches it to a folder alone: dropped, `discard foo/` threw away the file `foo`'s edit. So is
+a `..` last, which climbs back out of a name: `foo/x/..` is `foo/`, and a `.` last: `.` typed in
+`foo` is `foo/`, where a file `foo` the index still held was written back over the folder that
+replaced it, and the new work in it went. `--file` takes `--hunk`:
+alone it staged the whole tree. A clone's local source is read from the folder it was typed in
+rather than the one cloned into, and so is a repository there whose name reads as `host:path`,
+which git takes first: `x:y` went to an ssh host `x`. The clone is named after the source as
+typed, so `.` is refused as git refuses it rather than cloned inside itself, and by git's own
+rule (dir.c, `git_url_basename`): `x/.git` is `x`, where it was named nothing and cloned into
+the folder it was typed in, a run of spaces or control characters is one space, and a bundle
+file loses `.bundle` rather than `.git`; a source it names nothing by, `.git` alone or a name
+ending in `:`, is refused as git refuses it. Only git's own spaces come off the end, ASCII
+without `\v` or `\f` (ctype.c): a no-break space after `.git` is part of the name to git, and a
+name of no-break spaces alone, or one given with `--name` as spaces, names a folder as git makes
+it, where it was refused or dropped for the source's. The
+folder cloned into, and one made by `init`, is read whole from the folder `--repo` names, a
+`.git` there being the repository holding it: git runs the clone in that folder, and handed it
+relative, cloned a second time further down, and a repository made from `--repo x/.git` went
+inside `.git`. The window's form shows the same name before it clones, a bundle file's
+aside, which only the engine can tell from the disk. A submodule URL
+relative to the remote, `../lib`, is refused outside the top, as git refuses it, read as the
+engine trims it before handing it on: ` ../lib` got past the check, and a
+submodule named with a trailing `/`, as a shell completes it, is that submodule. A conflict is
+resolved only on a path with one: by delete, a mistyped name took a file nobody asked about
+with its edits, and marked as edited, its working copy was staged over what was staged. Kept
+may name a folder, as `git add` does, and a conflicted submodule named with a trailing `/` is
+that submodule. `take` with several paths writes none when one is not there, as git does: one
+at a time, the first was written over its edit.
+`submodule-add` with no path, run in a subfolder, is refused rather than guessed at: git adds
+it under that folder by a name it takes from the URL.

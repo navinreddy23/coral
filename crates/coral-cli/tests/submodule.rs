@@ -155,6 +155,26 @@ fn a_key_of_its_own_is_kept_for_it_and_written_into_its_clone() {
     );
 }
 
+/// A key named relative to the folder it was typed in: ssh reads `-i` from the folder it runs in,
+/// which for a fetch inside the submodule is the submodule's clone.
+#[test]
+fn a_key_named_from_a_folder_is_kept_as_that_folders() {
+    let lib = Published::new();
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+
+    let out = coral(
+        repo.path(),
+        &["submodule-add", lib.url(), "--ssh-key", "keys/id_work"],
+    );
+    assert_eq!(out["ok"], true, "{out}");
+
+    let key = repo.path().join("keys/id_work");
+    assert_eq!(
+        repo.git(["config", "coral.submodule.lib.sshKey"]),
+        key.to_str().unwrap()
+    );
+}
+
 #[tokio::test]
 async fn a_url_that_cannot_be_reached_is_reported_as_gits_error() {
     let repo = TestRepo::new().write("a.txt", "a").commit("first");
@@ -211,6 +231,29 @@ async fn init_brings_back_a_working_copy_and_the_one_inside_it() {
         repo.path().join("lib/deep/.git").exists(),
         "nested submodules are initialised too"
     );
+}
+
+/// A submodule is a folder, and `one/` is how a shell completes its name: refused as no
+/// submodule, where git initialises it.
+#[test]
+fn a_submodule_named_with_a_trailing_slash_in_its_folder_is_initialised() {
+    let inner = TestRepo::new().write("lib.txt", "v1").commit("lib");
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+    repo.git([
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        inner.path().to_str().unwrap(),
+        "libs/one",
+    ]);
+    let repo = repo.commit("add one");
+    repo.git(["submodule", "deinit", "--force", "--all"]);
+
+    let out = coral(&repo.path().join("libs"), &["submodule-init", "one/"]);
+
+    assert_eq!(out["ok"], true, "{out}");
+    assert!(repo.path().join("libs/one/.git").exists());
 }
 
 #[test]

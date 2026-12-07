@@ -11,7 +11,7 @@ use std::io::{Read as _, Write};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
-use coral_app_lib::terminal::{output_event, spawn_shell};
+use coral_app_lib::terminal::{output_event, pump, spawn_shell};
 
 /// A shell, with its output arriving on a channel.
 ///
@@ -226,6 +226,56 @@ fn a_shell_does_not_outlive_the_session_that_started_it() {
     panic!("the shell was still running after it was killed");
 }
 
+/// Runs `pump` over `bytes` on a thread, sending what it emits back.
+fn pumping(
+    bytes: &'static [u8],
+) -> (
+    std::sync::mpsc::Sender<()>,
+    std::sync::mpsc::Receiver<String>,
+    std::thread::JoinHandle<()>,
+) {
+    let (listening, heard) = std::sync::mpsc::channel();
+    let (emitted, out) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        pump(&mut std::io::Cursor::new(bytes), &heard, |text| {
+            emitted.send(text).is_ok()
+        });
+    });
+    (listening, out, thread)
+}
+
+#[test]
+fn nothing_is_sent_before_the_window_listens() {
+    // The window listens once it has the id, after the shell has started: the first prompt,
+    // sent before that, went nowhere and the pane sat blank until a key was pressed.
+    let (listening, out, thread) = pumping(b"$ ");
+    assert!(
+        out.recv_timeout(std::time::Duration::from_millis(150))
+            .is_err(),
+        "sent before anyone listened"
+    );
+
+    listening.send(()).unwrap();
+
+    assert_eq!(
+        out.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+        "$ "
+    );
+    thread.join().unwrap();
+}
+
+#[test]
+fn a_terminal_closed_before_anyone_listened_is_still_read_to_its_end() {
+    // Its reader would otherwise wait for ever, holding the pseudo-terminal open.
+    let (listening, out, thread) = pumping(b"bye");
+    drop(listening);
+    assert_eq!(
+        out.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+        "bye"
+    );
+    thread.join().unwrap();
+}
+
 #[test]
 fn each_terminal_gets_its_own_event_name() {
     // Two open at once must not have to filter each other's bytes out of one stream.
@@ -261,4 +311,35 @@ fn a_login_shell_is_the_default_only_where_it_has_to_be() {
         coral_app_lib::terminal::login_by_default(),
         cfg!(target_os = "macos")
     );
+}
+
+/// Hands out its chunks one read at a time, as a pseudo-terminal does when a character
+/// straddles the end of what it had.
+struct Chunks(std::collections::VecDeque<Vec<u8>>);
+
+impl std::io::Read for Chunks {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let Some(chunk) = self.0.pop_front() else {
+            return Ok(0);
+        };
+        buffer[..chunk.len()].copy_from_slice(&chunk);
+        Ok(chunk.len())
+    }
+}
+
+#[test]
+fn a_character_split_between_two_reads_is_sent_whole() {
+    // Each read was decoded alone, and both halves of the é became U+FFFD.
+    let (listening, heard) = std::sync::mpsc::channel();
+    listening.send(()).unwrap();
+    let mut reader =
+        Chunks(vec![b"caf\xc3".to_vec(), b"\xa9!".to_vec(), b"\xe2\x82".to_vec()].into());
+    let mut sent = Vec::new();
+
+    pump(&mut reader, &heard, |text| {
+        sent.push(text);
+        true
+    });
+
+    assert_eq!(sent.concat(), "café!\u{fffd}", "{sent:?}");
 }

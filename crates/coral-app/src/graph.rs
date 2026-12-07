@@ -198,8 +198,11 @@ impl GraphCache {
         scope: &RepoScope,
     ) -> Result<Arc<RowStore>, CoralError> {
         let slot = self.slot(path);
-        let order = Order::from(self.order());
-        let wanted = shape_hash(scope, self.order());
+        // Read once: a change of order landing between two reads cached a walk in the old
+        // order under the new one's shape, and every later request took it as fresh.
+        let chosen = self.order();
+        let order = Order::from(chosen);
+        let wanted = shape_hash(scope, chosen);
         // Answered without the lock, which the full walk holds for as long as it runs. Only
         // when it is a walk of the same shape: a quick store built before a branch was soloed
         // holds a different set of commits under the same row numbers.

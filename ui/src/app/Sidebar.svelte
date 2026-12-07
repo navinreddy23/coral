@@ -97,7 +97,7 @@
     /** Shows a submodule inside this tab. */
     onOpenSubmodule: (path: string) => void;
     /** `source` was dragged onto `target`; the shell decides what that means. */
-    onDropRef: (source: string, target: string) => void;
+    onDropRef: (source: PlacedRef, target: PlacedRef) => void;
     onOpenPullRequest: (pr: PullRequest) => void;
     /** A double-click on a branch: check it out, as a double-click on its label in the graph does. */
     onCheckoutRef?: (ref: PlacedRef) => void;
@@ -164,31 +164,45 @@
   }
 
   /** Ref being dragged, and the one under the pointer, so both can be marked. */
-  let dragging = $state<string | null>(null);
+  // A branch only: a tag called like the branch checked out was ticked as checked out too.
+  function checkedOut(r: PlacedRef): boolean {
+    return r.kind.kind === 'local_branch' && r.short === head;
+  }
+
+  // The ref itself, not its short name: a local branch called `origin/foo` and the remote's
+  // `origin/foo` share one, and a branch and a tag can.
+  let dragging = $state<PlacedRef | null>(null);
   let over = $state<string | null>(null);
 
-  function startDrag(event: DragEvent, short: string) {
-    dragging = short;
+  function startDrag(event: DragEvent, ref: PlacedRef) {
+    dragging = ref;
     // A plain-text payload as well as the local state, so a drop onto another application
     // gets the branch name rather than nothing.
-    event.dataTransfer?.setData('text/plain', short);
+    event.dataTransfer?.setData('text/plain', ref.short);
     if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
   }
 
-  function dragOver(event: DragEvent, short: string) {
-    if (dragging === null || dragging === short) return;
+  // What a branch can be dropped on: another branch, never a tag.
+  function landsOn(ref: PlacedRef): boolean {
+    const branch = ref.kind.kind === 'local_branch' || ref.kind.kind === 'remote_branch';
+    return dragging !== null && dragging.name !== ref.name && branch;
+  }
+
+  function dragOver(event: DragEvent, ref: PlacedRef) {
+    if (!landsOn(ref)) return;
     // Preventing the default is what marks this a valid drop target.
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-    over = short;
+    over = ref.name;
   }
 
-  function drop(event: DragEvent, short: string) {
+  function drop(event: DragEvent, ref: PlacedRef) {
     event.preventDefault();
     const source = dragging;
+    const lands = landsOn(ref);
     dragging = null;
     over = null;
-    if (source !== null && source !== short) onDropRef(source, short);
+    if (source !== null && lands) onDropRef(source, ref);
   }
 
   let filter = $state('');
@@ -378,26 +392,26 @@
     >
     <button
       class="ref"
-      class:current={r.short === head}
+      class:current={checkedOut(r)}
       data-row="show"
       data-depth={depth}
-      class:dragging={dragging === r.short}
-      class:over={over === r.short}
+      class:dragging={dragging?.name === r.name}
+      class:over={over === r.name}
       {draggable}
-      ondragstart={(e) => startDrag(e, r.short)}
+      ondragstart={(e) => startDrag(e, r)}
       ondragend={() => {
         dragging = null;
         over = null;
       }}
-      ondragover={(e) => dragOver(e, r.short)}
-      ondragleave={() => (over = over === r.short ? null : over)}
-      ondrop={(e) => drop(e, r.short)}
+      ondragover={(e) => dragOver(e, r)}
+      ondragleave={() => (over = over === r.name ? null : over)}
+      ondrop={(e) => drop(e, r)}
       onclick={() => onSelectRef(r)}
       ondblclick={() => onCheckoutRef(r)}
       title={refTitle(r, outside, hidden)}
     >
-      <span class="tick" class:kind={r.short !== head}>
-        {#if r.short === head}
+      <span class="tick" class:kind={!checkedOut(r)}>
+        {#if checkedOut(r)}
           <Icon name="check" size={12} />
         {:else}
           <RefMark kind={r.kind.kind} size={12} />

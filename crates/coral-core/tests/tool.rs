@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use coral_core::error::CoralError;
 use coral_core::process::GitRunner;
 use coral_core::repo::RepoLocation;
 use coral_core::testutil::TestRepo;
@@ -84,4 +85,72 @@ async fn the_merge_tool_resolves_and_git_stages_what_it_wrote() {
         repo.git(["ls-files", "-u"]).is_empty()
     });
     assert_eq!(repo.git(["show", ":f.txt"]), "side");
+}
+
+/// `git mergetool` lists the files it was given and expands that list in the shell: asked for
+/// `f[1].txt` it ran the tool on `f1.txt`, and staged what the tool wrote there as resolved.
+#[tokio::test]
+async fn a_file_named_like_a_pattern_is_not_handed_to_the_merge_tool() {
+    let repo = TestRepo::new()
+        .write("f[1].txt", "base\n")
+        .write("f1.txt", "base\n")
+        .commit("base");
+    repo.git(["checkout", "--quiet", "-b", "side"]);
+    let repo = repo
+        .write("f[1].txt", "side\n")
+        .write("f1.txt", "side\n")
+        .commit("side");
+    repo.git(["checkout", "--quiet", "main"]);
+    let repo = repo
+        .write("f[1].txt", "main\n")
+        .write("f1.txt", "main\n")
+        .commit("main");
+    let _ = repo.command(["merge", "side"]).output().unwrap();
+    repo.git(["config", "merge.tool", "fake"]);
+    repo.git(["config", "mergetool.fake.cmd", "cp \"$REMOTE\" \"$MERGED\""]);
+    repo.git(["config", "mergetool.fake.trustExitCode", "true"]);
+    repo.git(["config", "mergetool.keepBackup", "false"]);
+    let (runner, loc) = open(&repo).await;
+
+    let refused = loc.open_mergetool(&runner, "f[1].txt").await;
+
+    assert!(
+        matches!(refused, Err(CoralError::Refused { .. })),
+        "{refused:?}"
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        repo.git(["diff", "--name-only", "--diff-filter=U"]),
+        "f1.txt\nf[1].txt"
+    );
+}
+
+/// git reads a path as a pattern, so the diff tool opened on `f[1].txt` was handed `f1.txt`
+/// as well.
+#[tokio::test]
+async fn the_diff_tool_is_opened_on_the_file_named_and_no_other() {
+    let repo = TestRepo::new()
+        .write("f[1].txt", "old\n")
+        .write("f1.txt", "old\n")
+        .commit("base")
+        .write("f[1].txt", "new\n")
+        .write("f1.txt", "new\n");
+    let seen = repo.path().join("seen.txt");
+    repo.git(["config", "diff.tool", "fake"]);
+    repo.git([
+        "config",
+        "difftool.fake.cmd",
+        &format!(
+            "echo \"$MERGED\" >> '{}'",
+            seen.display().to_string().replace('\\', "/")
+        ),
+    ]);
+    let (runner, loc) = open(&repo).await;
+
+    loc.open_difftool(&runner, "f[1].txt", &Compared::Unstaged)
+        .await
+        .unwrap();
+    eventually("the diff tool being handed a file", || seen.exists());
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), "f[1].txt\n");
 }

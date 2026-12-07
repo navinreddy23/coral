@@ -181,9 +181,41 @@ rather than doing nothing.
 
 The push button's caret offers an ordinary push, a force push, and a push that carries the
 tags. A push git refuses is not the end of the road: the rejection is shown with git's own
-reason and the two ways out of it, pulling and rebasing or forcing. Forcing always asks first
-and is always `--force-with-lease`, so it refuses when the remote has moved since Coral last
-fetched and cannot overwrite a change it has not seen.
+reason and the ways out of it, pulling (rebasing or merging) or forcing. Forcing always asks
+first, says how much of the remote it replaces, and stands on what was read when it asked: it
+refuses if the remote has moved since, even by a fetch while the question was open. Force is
+offered only for a branch refused for being behind. It leads, for the toolbar's push, when
+every commit it would replace was pushed from this clone by this identity and replaced since,
+the branch rebased, amended or reset after pushing; even then Enter answers nothing. Otherwise
+pulling leads. A branch that is not checked out is offered no pull, which would go into the one
+that is, and a tag turned away beside a branch that went through asks nothing. Nor does another
+branch git's push sent and had turned away, or one a hook declined. A pull answers only the
+branch it brings in: one following another name than it was pushed to pulls from where it was
+pushed, and none is offered where the window cannot tell where the push went, or from a remote
+that pushes to any URL it does not pull from, as read when the push is refused. A pull chosen
+after another branch was checked out pulls nothing, even one the window has yet to see: the pull
+names its branch, and is refused with another checked out when it runs. The rejection stays up
+until what it names has landed, through a pull that stops on conflicts and a force or a tag's
+Replace git turns away, with this tab in front or another, and a burst of later toasts drops
+those that go by themselves first, the newest included. Past five that wait to be dismissed, the
+oldest of them goes; the stack is a corner of the window, not a log. A question asked while a
+menu or another question is up closes every menu open, the tab bar's and a diff's too, and the
+tab search and icon picker, and starts with a dialog of its own, drawn above any sheet that was
+open when it came. A key a menu still open over it takes, Escape or Enter on its row, is the
+menu's, as is the Enter of the palette that ran the command asking it, and while a dialog stands
+over the question its keys are that dialog's. A question that comes when an operation ends
+starts on none of its buttons and takes no Enter or Space until it has been up for half a second
+with no key pressed, a Tab that moves the focus inside it counted too; asking for text, it
+starts on itself, not in its field, and keeps a space or a newline typed there. Escape puts it
+away at once, and Shift+Tab goes round inside it. A sheet whose contents are read first, Clean
+up branches or the host account after its server is placed, does not open under a question or
+another dialog that came meanwhile; it is opened again from where it was. A request opened from
+a branch the remote does not hold as it is here pushes it first, and opens once that push lands,
+whether or not the clone files a remote branch for it; a push turned away and answered opens it
+only once the remote holds the branch as it is here. A remote that pushes to several URLs, not
+all of them where it fetches, is taken to hold nothing: git files the branch as pushed once any
+of them takes it, and the request opened from the host's own branch, which had turned it away.
+One push URL, an ssh one beside an https fetch, files it only once that URL has taken it.
 
 Context menus — local branch: checkout, rename, delete, push, pull, set upstream, stop tracking
 it, merge into current, rebase current onto, compare with another ref, create PR/MR, hide, solo,
@@ -259,8 +291,11 @@ same three numbers reach the stylesheet and the canvas metrics, which cannot rea
   with no spaces, then a colon and a space, is the test; `ui/src/app/subject.ts` holds it.
 - The WIP row appears at the top when the worktree is dirty, showing `+added ~modified
   -deleted` and a diff-stat sparkline. Selecting it opens the staging panel.
-- Drag and drop: local pill onto local pill opens merge / rebase / create PR; local onto remote
-  pushes; remote onto local pulls. Drop targets highlight.
+- Drag and drop: local pill onto local pill opens merge / rebase / create PR; local onto its
+  own tracking branch pushes that branch to that remote; remote onto local pulls; another
+  branch onto a remote one brings nothing in and says only a push moves it. Drop targets
+  highlight. The merge, rebase or pull goes into the branch dropped on and no other: one
+  checked out in a terminal while the question was open is refused, not merged into.
 - Right-click a commit: checkout, create branch here, create tag here, cherry-pick, revert,
   reset current branch to here (soft/mixed/hard), rebase current onto, merge into current,
   compare with working tree, copy SHA, copy its link or open it on the host, view details,
@@ -416,15 +451,70 @@ The shell is whatever `$SHELL` names, started interactively so the prompt, alias
 completions are the ones already configured. Preferences names the shell it would use and
 takes another, and says whether the login files are read. That is on by default only on macOS,
 where `/etc/zprofile` runs `path_helper` and a shell that skips it has half a `PATH`; a Linux
-desktop has already read them for the session Coral was started in.
+desktop has already read them for the session Coral was started in. Restarted, the pane shows
+the new shell on a screen cleared after everything the old one wrote; once a shell exits, keys
+typed into the pane go nowhere until it is started again. A shell lives as long as its tab,
+whatever path the tab was opened by, a link included, and no longer: one whose tab closes while
+it starts or restarts is ended, and a tab back meanwhile starts one of its own. None starts for
+the repository whose tab closed last while no tab is open. The pane takes
+the focus when its tab comes up only with no dialog or menu open over the window.
 
 ## Command palette and shortcuts
 
 `Ctrl/Cmd+P` opens the palette with every action, fuzzy search and recent items. The shortcuts
 follow the GitKraken cheat sheet and live in one table, `ui/src/state/shortcuts.ts`, which the
 help sheet (`Ctrl+/`) and the toolbar's tooltips both read; the help sheet is the list.
-Escape closes whatever is on top: a menu or sheet first, then a file open over the graph, then
-a new tab's start page. Whatever closes hands the focus back to where it was.
+Escape closes whatever is on top, and only that, wherever the focus is in it: a menu, a picker
+or a name being edited before the sheet it is in, a sheet first, then a file open over the
+graph, then a new tab's start page. The palette opens over a sheet such as Preferences; the
+help sheet and Preferences open over no other dialog, and `Ctrl+/` closes the help sheet again.
+Over a sheet the palette offers no command that opens a view of its own (Preferences, the code
+search, Recover, the activity logs, a new submodule's form), and under any dialog, as
+`Ctrl+,` opens nothing there, the gear's Settings and the profile chip's Manage profiles are
+not offered, and the status bar's logs and update and the new tab's `+` open nothing: drawn
+beneath it, such a view took the keys out of sight, and Escape closed it rather than the
+dialog in front, and the start page took the place of a request form with what was typed.
+Whatever closes hands the focus back to where it was. A key typed in the terminal runs none of
+the repository's actions: Ctrl+Shift+S there is the shell's, not Stage all. Ctrl and a digit
+go to the tab of that number there too, as everywhere else, not to the shell as a control
+character. Committing and staging or unstaging everything answer a field only in the commit
+box: Ctrl+Enter in the code search committed the half-written message. With the start page up,
+no action on the repository beneath it runs from a key, Undo and Redo included. Closing the last
+tab puts its repository away, as taking up another profile does: a sheet about it closes with
+it, and nothing still being read or run there opens a sheet, asks a question or opens a request,
+over the page or over the same repository open again by then. Nor does anything begun in a
+repository whose last tab closed while others stayed open, once it is opened again; stepping
+into a submodule and back in the same tab, or removing a profile not in use, puts nothing away.
+A repository is put away when the last tab to have shown it closes, so a submodule a tab still
+open once stepped into stays, as a tab switched away from does. A server's kind told to the
+window, and a sign-in or sign-out, land only in their own tab and profile; under another
+profile on the same repository the server is read again with that profile's token. A key
+test's host question, and a merge step's refusal, are not asked in another tab, or over the
+repository put away and opened again. A commit refused once another tab is in front says so in
+a toast and keeps its message. Stage all and commit, with another tab brought to the front while
+it staged, stops there, staged, and says so in the tab it was asked in, and a fixup refused by
+its hook says so there too. A request opened in one repository closes only its own form, and
+not a new one opened since in the same repository; so does a submodule added, and an
+interactive rebase stopping in a repository left closes no other's picker and says it stopped
+under its own name; refused there, it says so in a toast naming it, not in the picker up. A
+sign-in closes only the account sheet it was typed in, a submodule deleted only its own panel,
+and only once it went, its refusal in a toast where another panel or the add form is up, and a
+submodule added only its own form, likewise; and while a rebase list runs its picker stays up,
+Cancel, the backdrop, Escape and the fold box all doing nothing. Another repository's picker is
+not held by it, and one opened again in the same repository, after a tab switch closed it,
+closes when the run ends, its list read from commits the run rewrote. A remote renamed and
+given a new URL in one Save is edited in the repository it was saved in, both steps. Asked who the user is after a refused commit or merge step, the answer is
+written into, and the step tried again in, only the repository it was asked for, while it is
+still in front. A repository opened through a link, or by its `.git`, is put away by the same
+rule as by its own path, and one still open in a tab not yet shown, through a link, by its
+`.git` or a subfolder, is not put away until that tab turns out to show another repository,
+none, or closes; opened again in a tab of its own first, it was. What such a tab holds is asked
+of the engine as soon as a repository waits on it, and a host question for that repository
+waits for the answer: asked at once, it went over another tab for a repository put away. The palette
+offers only what acts on the window there, and Recover is not among it. That page has no
+toolbar or status bar of the closed repository, and Preferences there leaves out the panes about
+one repository. An item chosen from a menu once a dialog has come up beneath it runs nothing;
+the menu closes.
 
 ## Profiles
 

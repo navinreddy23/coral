@@ -212,7 +212,7 @@ impl RepoLocation {
 }
 
 /// Forty hex digits, or sixty-four in a SHA-256 repository.
-fn is_whole_id(name: &str) -> bool {
+pub(crate) fn is_whole_id(name: &str) -> bool {
     matches!(name.len(), 40 | 64) && name.bytes().all(|b| b.is_ascii_hexdigit())
 }
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { modal } from './modal';
+  import { closesOnEscape, modal } from './modal';
   import { handBackFocus } from './handback.svelte';
   import { untrack } from 'svelte';
   import Close from './Close.svelte';
@@ -20,7 +20,6 @@
 
   let name = $state('');
   let url = $state('');
-  let pushUrl = $state('');
 
   /**
    * Opens on the remote the panel was reached from, and on the add form otherwise: every other
@@ -45,7 +44,6 @@
     editing = remote;
     name = found?.name ?? '';
     url = found?.fetchUrl ?? '';
-    pushUrl = found?.pushUrl ?? '';
   }
 
   /**
@@ -57,7 +55,6 @@
     editing = null;
     name = remotes.list.length === 0 ? 'origin' : '';
     url = '';
-    pushUrl = '';
   }
 
   const chosen = $derived(remotes.list.find((r) => r.name === editing) ?? null);
@@ -92,14 +89,15 @@
     }
     if (!chosen) return;
 
+    const at = remotes.path;
     let current = chosen.name;
     if (name.trim() !== '' && name.trim() !== current) {
-      if (!(await remotes.edit({ kind: 'rename', name: current, to: name.trim() }))) return;
+      if (!(await remotes.edit({ kind: 'rename', name: current, to: name.trim() }, at))) return;
       current = name.trim();
       editing = current;
     }
     if (url.trim() !== '' && url.trim() !== chosen.fetchUrl) {
-      if (!(await remotes.edit({ kind: 'setUrl', name: current, url: url.trim() }))) return;
+      if (!(await remotes.edit({ kind: 'setUrl', name: current, url: url.trim() }, at))) return;
     }
     onChanged();
   }
@@ -118,16 +116,10 @@
     if (await remotes.edit({ kind: 'prune', name: remote })) onChanged();
   }
 
-  function onKey(event: KeyboardEvent) {
-    if (event.key === 'Escape') onClose();
-  }
-
   handBackFocus();
 </script>
 
-<svelte:window onkeydown={onKey} />
-
-<div class="sheet" role="dialog" {@attach modal} aria-modal="true" aria-label="Remotes">
+<div class="sheet" role="dialog" {@attach modal} {@attach closesOnEscape(() => onClose())} aria-modal="true" aria-label="Remotes">
   <header>
     <h2>Remotes</h2>
     <Close label="Close (Esc)" onclick={onClose} />
@@ -193,13 +185,16 @@
           Fetch URL
           <input bind:value={url} spellcheck="false" />
         </label>
-        {#if chosen.pushUrl !== chosen.fetchUrl}
-          <label>
-            Push URL
-            <input value={pushUrl} readonly spellcheck="false" />
-          </label>
+        {#if chosen.pushUrls.some((push) => push !== chosen.fetchUrl)}
+          {#each chosen.pushUrls as push, i (i)}
+            <label>
+              Push URL
+              <input value={push} readonly spellcheck="false" />
+            </label>
+          {/each}
           <p class="hint">
-            This remote pushes somewhere else. Coral does not change a separate push URL.
+            This remote pushes {chosen.pushUrls.length > 1 ? 'to each of these' : 'somewhere else'}.
+            Coral does not change a separate push URL.
           </p>
         {/if}
       {:else if remotes.list.length === 0}

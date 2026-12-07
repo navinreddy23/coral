@@ -8,9 +8,6 @@
 // Tauri requires `State` by value in a command signature; it is a handle, not the data.
 #![allow(clippy::needless_pass_by_value)]
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use coral_core::process::GitRunner;
 use coral_core::repo::RepoLocation;
 use coral_core::watch::RepoWatcher;
@@ -27,9 +24,61 @@ pub const EVENT: &str = "repo://changed";
 /// stopping one means telling that task it is no longer the current one. Storing the watcher
 /// here instead would need the receiver taken out of it, and dropping the watcher while its
 /// task still held the receiver is what leaves a thread blocked forever.
-#[derive(Default)]
+///
+/// The task is woken by the change, not left to notice it at its repository's next event: a
+/// watch holds an inotify instance and a watch per directory from a budget the whole user
+/// shares, and one left until a quiet repository changed kept them after every tab switch.
 pub struct Watchers {
-    generation: Arc<AtomicU64>,
+    generation: tokio::sync::watch::Sender<u64>,
+}
+
+impl Default for Watchers {
+    fn default() -> Self {
+        Self {
+            generation: tokio::sync::watch::Sender::new(0),
+        }
+    }
+}
+
+impl Watchers {
+    /// Makes a new watch the current one, which ends every other.
+    #[must_use]
+    pub fn take_over(&self) -> Turn {
+        let mut me = 0;
+        self.generation.send_modify(|g| {
+            *g += 1;
+            me = *g;
+        });
+        Turn {
+            me,
+            current: self.generation.subscribe(),
+        }
+    }
+
+    /// Ends the current watch and starts none.
+    pub fn stop(&self) {
+        self.generation.send_modify(|g| *g += 1);
+    }
+}
+
+/// One watch's time as the current one.
+pub struct Turn {
+    me: u64,
+    current: tokio::sync::watch::Receiver<u64>,
+}
+
+impl Turn {
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        *self.current.borrow() == self.me
+    }
+
+    /// Returns once another watch has taken over or watching has stopped.
+    pub async fn ended(&mut self) {
+        let me = self.me;
+        // An error is the sender gone with the app, which ends the watch as surely.
+        let _ = self.current.wait_for(|g| *g != me).await;
+    }
 }
 
 /// What starting a watch reports back.
@@ -53,11 +102,17 @@ pub async fn watch_repo(
     watchers: tauri::State<'_, Watchers>,
     path: String,
 ) -> Result<Watching, IpcError> {
+    // The turn is taken before anything is awaited: a stop, or a newer watch, that comes
+    // while this one is still finding its repository has to end it, not be overtaken by it.
+    let mut turn = watchers.take_over();
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, std::path::Path::new(&path)).await?;
-
-    let generation = Arc::clone(&watchers.generation);
-    let me = generation.fetch_add(1, Ordering::SeqCst) + 1;
+    if !turn.is_current() {
+        return Ok(Watching {
+            complete: true,
+            detail: None,
+        });
+    }
 
     let mut watcher = RepoWatcher::start(&loc)?;
     let degraded = watcher.degraded();
@@ -68,10 +123,16 @@ pub async fn watch_repo(
     tauri::async_runtime::spawn(async move {
         // Owning the watcher here is what keeps it alive; the loop ends when a newer watch has
         // taken over, when the sender is dropped, or when the window has gone.
-        while let Some(change) = watcher.recv().await {
-            if generation.load(Ordering::SeqCst) != me {
-                return;
-            }
+        loop {
+            let change = tokio::select! {
+                // First, so a change already queued is not reported once the turn is over.
+                biased;
+                () = turn.ended() => return,
+                change = watcher.recv() => match change {
+                    Some(change) => change,
+                    None => return,
+                },
+            };
             // A file was written, which is not the same as the repository being different. A
             // build under an ignored directory and git refreshing its own index both look like
             // change, and reloading the window for either is what made it flicker.
@@ -89,7 +150,9 @@ pub async fn watch_repo(
             // Debug, not info: this is one line per real change and the activity log the
             // window shows keeps only the last few hundred entries.
             tracing::debug!(?change, "the repository changed");
-            if app.emit(EVENT, change).is_err() {
+            // The event names no repository, so one from a watch overtaken while it narrowed
+            // would reload whichever is on screen.
+            if !turn.is_current() || app.emit(EVENT, change).is_err() {
                 return;
             }
         }
@@ -108,6 +171,6 @@ pub async fn watch_repo(
 #[tauri::command]
 #[allow(clippy::unused_async)]
 pub async fn unwatch_repo(watchers: tauri::State<'_, Watchers>) -> Result<(), IpcError> {
-    watchers.generation.fetch_add(1, Ordering::SeqCst);
+    watchers.stop();
     Ok(())
 }

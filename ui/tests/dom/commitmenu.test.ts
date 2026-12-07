@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
-import { render, waitFor } from '@testing-library/svelte';
+import { cleanup, render, waitFor } from '@testing-library/svelte';
 import { fireEvent } from '@testing-library/dom';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
  * The commit menu, driven through the shell.
@@ -194,7 +194,12 @@ function on(
   over: Partial<PlacedRef> = {},
 ): PlacedRef {
   return {
-    name: kind.kind === 'tag' ? `refs/tags/${short}` : `refs/heads/${short}`,
+    name:
+      kind.kind === 'tag'
+        ? `refs/tags/${short}`
+        : kind.kind === 'remote_branch'
+          ? `refs/remotes/${short}`
+          : `refs/heads/${short}`,
     short,
     kind,
     // The commit actually on its row: a label is drawn only where its commit is.
@@ -209,6 +214,9 @@ function on(
   };
 }
 
+
+// A window left mounted keeps its listeners: it took the next test's keys before its own did.
+afterEach(cleanup);
 describe('the commit menu', () => {
   beforeEach(() => {
     invoke.mockReset();
@@ -471,6 +479,20 @@ describe('the commit menu', () => {
     });
   });
 
+  it('drops nothing on Enter, which is pressed to dismiss things', async () => {
+    const { container } = await shell({ rev_ancestry: 'same' });
+    await openMenu(container);
+    await fireEvent.click(itemNamed(container, 'Drop commit'));
+    await waitFor(() => {
+      if (!container.querySelector('[role="dialog"]')) throw new Error('no question yet');
+    });
+
+    await fireEvent.keyDown(window, { key: 'Enter' });
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect(lastAction()).toBeUndefined();
+  });
+
   it('offers no rewrite of a commit the checked-out branch does not hold', async () => {
     // Rewording one replays the branch from that commit up, and the engine refuses a commit
     // that is not on it, but only once a new message had been typed for it.
@@ -695,7 +717,13 @@ describe('checking out from the graph', () => {
     await openMenu(container);
     await fireEvent.click(itemNamed(container, 'Checkout topic'));
 
-    expect(lastAction()).toEqual({ kind: 'checkout', rev: 'topic' });
+    // Made from the remote branch itself: by the name alone, a tag `topic` was checked out.
+    expect(lastAction()).toEqual({
+      kind: 'branchCreate',
+      name: 'topic',
+      at: 'refs/remotes/origin/topic',
+      checkout: true,
+    });
   });
 
   it('offers a tracking branch once, when the local branch is there too', async () => {
@@ -742,7 +770,12 @@ describe('the branch and tag menu', () => {
 
   function on(short: string, kind: PlacedRef['kind']): PlacedRef {
     return {
-      name: kind.kind === 'tag' ? `refs/tags/${short}` : `refs/heads/${short}`,
+      name:
+      kind.kind === 'tag'
+        ? `refs/tags/${short}`
+        : kind.kind === 'remote_branch'
+          ? `refs/remotes/${short}`
+          : `refs/heads/${short}`,
       short,
       kind,
       target: frameOids[0] ?? 'a'.repeat(40),
@@ -793,7 +826,7 @@ describe('the branch and tag menu', () => {
     expect(labels).toContain('Checkout v1.2.0');
 
     await fireEvent.click(itemNamed(container, 'Checkout v1.2.0'));
-    expect(lastAction()).toEqual({ kind: 'checkout', rev: 'v1.2.0' });
+    expect(lastAction()).toEqual({ kind: 'checkout', rev: 'refs/tags/v1.2.0' });
   });
 
   it('stops a branch tracking its upstream, and says when that upstream is gone', async () => {
@@ -889,6 +922,24 @@ describe('the branch and tag menu', () => {
     });
   });
 
+  it('closes the chooser on the palette key, rather than opening the palette under it', async () => {
+    const { container } = await shell({ repo_refs: [on('topic', { kind: 'local_branch' })] }, true);
+    expect(await refMenu(container, 'topic')).toContain('Compare topic with…');
+    await fireEvent.click(itemNamed(container, 'Compare topic with…'));
+    const box = await waitFor(() => {
+      const found = container.querySelector('input[aria-label="Command palette"]');
+      if (!found) throw new Error('no palette');
+      return found as HTMLInputElement;
+    });
+
+    await fireEvent.keyDown(box, { key: 'p', ctrlKey: true });
+
+    await waitFor(() => {
+      const open = container.querySelectorAll('input[aria-label="Command palette"]');
+      if (open.length !== 0) throw new Error(`${open.length} open`);
+    });
+  });
+
   it('compares a branch with another chosen in the palette, from where they parted', async () => {
     const base = 'b'.repeat(40);
     const { container } = await shell(
@@ -952,7 +1003,7 @@ describe('the branch and tag menu', () => {
       {
         repo_refs: [on('v1.2.0', { kind: 'tag', annotated: false })],
         remote_list: [
-          { name: 'origin', fetchUrl: 'git@example.com:x.git', pushUrl: 'git@example.com:x.git' },
+          { name: 'origin', fetchUrl: 'git@example.com:x.git', pushUrls: ['git@example.com:x.git'], pushesWhereItFetches: true },
         ],
       },
       true,
@@ -995,7 +1046,7 @@ describe('the branch and tag menu', () => {
         ],
         repo_head: { name: 'main', detached: false },
         remote_list: [
-          { name: 'origin', fetchUrl: 'git@example.com:x.git', pushUrl: 'git@example.com:x.git' },
+          { name: 'origin', fetchUrl: 'git@example.com:x.git', pushUrls: ['git@example.com:x.git'], pushesWhereItFetches: true },
         ],
       },
       true,
@@ -1014,10 +1065,43 @@ describe('the branch and tag menu', () => {
         kind: 'push',
         remote: 'origin',
         setUpstream: true,
-        refspec: 'refs/heads/topic',
+        refspec: 'refs/heads/topic:refs/heads/topic',
         tags: false,
         forceWithLease: false,
         delete: false,
+      });
+    });
+  });
+
+  it('makes a branch track a remote branch by its full name', async () => {
+    const remote: PlacedRef = {
+      ...on('upstream/main', { kind: 'remote_branch', remote: 'upstream' }),
+      name: 'refs/remotes/upstream/main',
+    };
+    const { container } = await shell(
+      {
+        repo_refs: [{ ...on('main', { kind: 'local_branch' }), upstream: 'origin/main' }, remote],
+        branch_set_upstream: null,
+        remote_list: [
+          { name: 'upstream', fetchUrl: 'git@example.com:x.git', pushUrls: ['git@example.com:x.git'], pushesWhereItFetches: true },
+        ],
+      },
+      true,
+    );
+    await waitFor(() => {
+      if (!invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')) throw new Error('not yet');
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    await expand(container, 'Remote');
+    const labels = await refMenu(container, 'upstream/main');
+    expect(labels).toContain('Make main track upstream/main');
+    await fireEvent.click(itemNamed(container, 'Make main track upstream/main'));
+
+    await waitFor(() => {
+      expect(invoke.mock.calls.find(([cmd]) => cmd === 'branch_set_upstream')?.[1]).toMatchObject({
+        branch: 'main',
+        upstream: 'refs/remotes/upstream/main',
       });
     });
   });
@@ -1039,7 +1123,8 @@ describe('the branch and tag menu', () => {
     expect(labels).toContain('Fast-forward main to origin/main');
     await fireEvent.click(itemNamed(container, 'Fast-forward main to origin/main'));
     await waitFor(() => {
-      expect(lastAction()).toEqual({ kind: 'branchFastForward', name: 'main', at: 'origin/main' });
+      // By its full name: a tag or a local branch called `origin/main` was where git took it.
+      expect(lastAction()).toEqual({ kind: 'branchFastForward', name: 'main', at: 'refs/remotes/origin/main' });
     });
 
     // One with work of its own on it cannot be fast-forwarded, and is not offered it.
@@ -1124,8 +1209,35 @@ describe('the branch and tag menu', () => {
 
     await confirm(container, true);
     await waitFor(() => {
-      expect(lastAction()).toEqual({ kind: 'tagMove', name: 'v1.0.0', at: 'master' });
+      expect(lastAction()).toEqual({ kind: 'tagMove', name: 'v1.0.0', at: 'refs/heads/master' });
     });
+  });
+
+  it('moves no tag on Enter, which answers no question that loses something', async () => {
+    // "Yes" was the default answer, so Enter moved a tag anyone else may already have.
+    const { container } = await shell(
+      {
+        repo_refs: [on('v1.0.0', { kind: 'tag', annotated: false })],
+        rev_ancestry: 'behind',
+      },
+      true,
+    );
+    await expand(container, 'Tags');
+    await refMenu(container, 'v1.0.0');
+    await fireEvent.click(itemNamed(container, 'Fast-forward v1.0.0 to master…'));
+    const dialog = await waitFor(() => {
+      const found = container.querySelector('[role="dialog"]');
+      if (!found) throw new Error('no question yet');
+      return found as HTMLElement;
+    });
+    const yes = [...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Yes');
+    expect(yes?.classList.contains('danger')).toBe(true);
+    expect(yes?.classList.contains('primary')).toBe(false);
+
+    await fireEvent.keyDown(document.activeElement ?? dialog, { key: 'Enter' });
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(invoke.mock.calls.some(([cmd]) => cmd === 'repo_action')).toBe(false);
   });
 
   it('moves no tag when the question is dismissed', async () => {
@@ -1194,7 +1306,7 @@ describe('the branch and tag menu', () => {
 
     await fireEvent.click(itemNamed(container, 'Fast-forward behind to master'));
     await waitFor(() => {
-      expect(lastAction()).toEqual({ kind: 'branchFastForward', name: 'behind', at: 'master' });
+      expect(lastAction()).toEqual({ kind: 'branchFastForward', name: 'behind', at: 'refs/heads/master' });
     });
   });
 
@@ -1232,7 +1344,37 @@ describe('the branch and tag menu', () => {
 
     await refMenu(container, 'topic');
     await fireEvent.click(itemNamed(container, 'Merge topic into master'));
-    expect(lastAction()).toEqual({ kind: 'merge', rev: 'topic', mode: 'auto' });
+    expect(lastAction()).toEqual({ kind: 'merge', rev: 'refs/heads/topic', mode: 'auto' });
+  });
+
+  it('merges and checks out from the palette by the full name, which git cannot read as another', async () => {
+    // A tag and a branch of one name: merged by `v1`, git took the tag; checked out by `v1`, the
+    // branch where the tag was asked for.
+    const { container } = await shell(
+      {
+        repo_refs: [on('v1', { kind: 'local_branch' }), on('v1', { kind: 'tag', annotated: false })],
+      },
+      true,
+    );
+    const run = async (command: string) => {
+      await fireEvent.keyDown(window, { key: 'p', ctrlKey: true });
+      const box = await waitFor(() => {
+        const found = container.querySelector('input[aria-label="Command palette"]');
+        if (!found) throw new Error('no palette');
+        return found as HTMLInputElement;
+      });
+      await fireEvent.input(box, { target: { value: command } });
+      await fireEvent.keyDown(box, { key: 'Enter' });
+    };
+
+    await run('Merge v1 into master');
+    await waitFor(() => {
+      expect(lastAction()).toEqual({ kind: 'merge', rev: 'refs/heads/v1', mode: 'auto' });
+    });
+    await run('Checkout tag v1');
+    await waitFor(() => {
+      expect(lastAction()).toEqual({ kind: 'checkout', rev: 'refs/tags/v1' });
+    });
   });
 
   it('rebases onto the ref that was asked about', async () => {
@@ -1243,7 +1385,7 @@ describe('the branch and tag menu', () => {
 
     await refMenu(container, 'topic');
     await fireEvent.click(itemNamed(container, 'Rebase master onto topic'));
-    expect(lastAction()).toEqual({ kind: 'rebase', onto: 'topic' });
+    expect(lastAction()).toEqual({ kind: 'rebase', onto: 'refs/heads/topic' });
   });
 });
 
@@ -1336,7 +1478,7 @@ describe('merging and rebasing from the graph', () => {
     await fireEvent.click(itemNamed(container, 'Fast-forward master to topic'));
 
     await waitFor(() => {
-      expect(lastAction()).toEqual({ kind: 'merge', rev: 'topic', mode: 'ffOnly' });
+      expect(lastAction()).toEqual({ kind: 'merge', rev: 'refs/heads/topic', mode: 'ffOnly' });
     });
   });
 
@@ -1349,7 +1491,7 @@ describe('merging and rebasing from the graph', () => {
     await fireEvent.click(itemNamed(container, 'Merge topic into master'));
 
     await waitFor(() => {
-      expect(lastAction()).toEqual({ kind: 'merge', rev: 'topic', mode: 'auto' });
+      expect(lastAction()).toEqual({ kind: 'merge', rev: 'refs/heads/topic', mode: 'auto' });
     });
   });
 
@@ -1362,7 +1504,7 @@ describe('merging and rebasing from the graph', () => {
     await fireEvent.click(itemNamed(container, 'Rebase master onto topic'));
 
     await waitFor(() => {
-      expect(lastAction()).toEqual({ kind: 'rebase', onto: 'topic' });
+      expect(lastAction()).toEqual({ kind: 'rebase', onto: 'refs/heads/topic' });
     });
   });
 
@@ -1500,7 +1642,7 @@ describe('a remote branch with a local of its own name', () => {
     });
     expect(actions()).toEqual([
       { kind: 'checkout', rev: 'topic' },
-      { kind: 'reset', rev: 'origin/topic', mode: 'hard' },
+      { kind: 'reset', rev: 'refs/remotes/origin/topic', mode: 'hard' },
     ]);
   });
 
@@ -1560,7 +1702,12 @@ describe('double-clicking a pill', () => {
 
   function on(short: string, kind: PlacedRef['kind']): PlacedRef {
     return {
-      name: kind.kind === 'tag' ? `refs/tags/${short}` : `refs/heads/${short}`,
+      name:
+      kind.kind === 'tag'
+        ? `refs/tags/${short}`
+        : kind.kind === 'remote_branch'
+          ? `refs/remotes/${short}`
+          : `refs/heads/${short}`,
       short,
       kind,
       target: frameOids[0] ?? 'a'.repeat(40),
@@ -1606,7 +1753,9 @@ describe('double-clicking a pill', () => {
     await waitFor(() => {
       if (actions().length === 0) throw new Error('nothing sent');
     });
-    expect(actions()).toEqual([{ kind: 'checkout', rev: 'topic' }]);
+    expect(actions()).toEqual([
+      { kind: 'branchCreate', name: 'topic', at: 'refs/remotes/origin/topic', checkout: true },
+    ]);
   });
 
   it('leaves a tag alone, because checking one out detaches HEAD', async () => {
@@ -1739,7 +1888,12 @@ describe('what undo and redo say they will do', () => {
 
   function on(short: string, kind: PlacedRef['kind']): PlacedRef {
     return {
-      name: kind.kind === 'tag' ? `refs/tags/${short}` : `refs/heads/${short}`,
+      name:
+      kind.kind === 'tag'
+        ? `refs/tags/${short}`
+        : kind.kind === 'remote_branch'
+          ? `refs/remotes/${short}`
+          : `refs/heads/${short}`,
       short,
       kind,
       target: frameOids[0] ?? 'a'.repeat(40),

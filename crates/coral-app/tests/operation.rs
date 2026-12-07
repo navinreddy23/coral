@@ -140,6 +140,7 @@ async fn a_merge_that_stopped_is_not_logged_as_finished() {
         app::actions::Action::Merge {
             rev: "side".to_owned(),
             mode: coral_core::ops::MergeMode::NoFf,
+            into: None,
         },
     )
     .await
@@ -237,4 +238,130 @@ async fn a_cleanup_that_stops_partway_can_still_be_undone() {
     for b in ["first", "second", "busy", "last"] {
         assert!(back.lines().any(|l| l == b), "{b} is back: {back}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn undoing_a_working_tree_leaves_its_branch_while_the_tree_has_it_checked_out() {
+    let repo = TestRepo::new().write("a.txt", "1\n").commit("base");
+    let elsewhere = tempfile::tempdir().unwrap();
+    let tree = elsewhere.path().join("spike").display().to_string();
+    let path = repo.path().display().to_string();
+    let branch = [
+        "for-each-ref",
+        "--format=%(refname:short)",
+        "refs/heads/spike",
+    ];
+
+    app::actions::run_action(
+        &path,
+        app::actions::Action::WorktreeAdd {
+            path: tree.clone(),
+            rev: "HEAD".to_owned(),
+            branch: Some("spike".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+
+    let refused = app::actions::run_action(&path, app::actions::Action::Undo)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message.contains("checked out"),
+        "says why: {}",
+        refused.message
+    );
+    assert_eq!(repo.git(branch), "spike", "the branch stays");
+
+    app::actions::run_action(
+        &path,
+        app::actions::Action::WorktreeRemove {
+            path: tree,
+            force: false,
+        },
+    )
+    .await
+    .unwrap();
+    app::actions::run_action(&path, app::actions::Action::Undo)
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.git(branch),
+        "",
+        "with the tree gone, undo takes the branch"
+    );
+}
+
+/// The stash list is the reflog of `refs/stash`, and Undo put that ref back where it was
+/// before the stash: nowhere. `update-ref -d` took the whole list with it, and the work stashed
+/// a moment ago was left to `git fsck`.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_after_a_stash_keeps_the_stash() {
+    let repo = TestRepo::new().write("f.txt", "one\n").commit("base");
+    std::fs::write(repo.path().join("f.txt"), "being written\n").unwrap();
+    std::fs::write(repo.path().join("new.txt"), "not yet added\n").unwrap();
+    let path = repo.path().display().to_string();
+
+    app::actions::run_action(
+        &path,
+        app::actions::Action::StashPush {
+            message: None,
+            paths: None,
+            staged: false,
+        },
+    )
+    .await
+    .expect("the stash applies");
+    let runner = GitRunner::discover().await.unwrap();
+    let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+    assert!(
+        Journal::load(&loc).entries.is_empty(),
+        "a stash is popped to take it back, not offered to Undo"
+    );
+    let _ = app::actions::run_action(&path, app::actions::Action::Undo).await;
+
+    let list = repo.git(["stash", "list"]);
+    assert_eq!(list.lines().count(), 1, "{list}");
+}
+
+/// A continue can commit and then fail: a cherry-pick's commits the resolved pick, then stops on
+/// a merge picked with no mainline. The branch had moved, and the window journaled nothing, so
+/// Undo stepped past the commit to an older entry and was refused as moved since.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_continue_that_commits_and_then_fails_is_recorded() {
+    let r = TestRepo::new().write("f.txt", "base\n").commit("base");
+    r.git(["checkout", "-q", "-b", "side"]);
+    let r = r.write("f.txt", "side\n").commit("B");
+    r.git(["checkout", "-q", "-b", "m", "main"]);
+    let r = r.write("m.txt", "m\n").commit("m");
+    r.git(["checkout", "-q", "side"]);
+    r.git(["merge", "-q", "--no-ff", "m", "-m", "M"]);
+    r.git(["checkout", "-q", "main"]);
+    let r = r.write("f.txt", "main\n").commit("mainf");
+    r.command(["cherry-pick", "side~1", "side"])
+        .output()
+        .expect("spawn git");
+    let r = r.write("f.txt", "resolved\n");
+    r.git(["add", "f.txt"]);
+    let before = r.git(["rev-parse", "main"]);
+    let path = r.path().display().to_string();
+
+    let stepped = app::conflicts::operation_step(path, "continue".to_owned(), None).await;
+
+    assert!(stepped.is_err(), "it stops on the merge");
+    assert_ne!(
+        r.git(["rev-parse", "main"]),
+        before,
+        "the pick was committed"
+    );
+    let runner = GitRunner::discover().await.unwrap();
+    let loc = RepoLocation::discover(&runner, r.path()).await.unwrap();
+    let journal = Journal::load(&loc);
+    let last = journal.entries.last().expect("an entry for the step");
+    assert_eq!(
+        last.before.refs.get("refs/heads/main"),
+        Some(&before),
+        "{}",
+        last.label
+    );
 }

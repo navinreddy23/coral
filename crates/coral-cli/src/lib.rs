@@ -1,8 +1,9 @@
 pub mod commands;
 pub mod output;
+mod typed_path;
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -246,8 +247,11 @@ pub enum Command {
         refspec: Option<String>,
         #[arg(long)]
         set_upstream: bool,
-        /// Overwrite the remote branch, but only if it is where we last saw it. There is no
-        /// bare --force: it silently destroys work pushed by someone else.
+        /// Overwrite the remote branch, but only while it holds what was last fetched from it,
+        /// and only where git's push of the branch goes to its own name. There is no bare
+        /// --force, and a `+` refspec given here is refused: they silently destroy work pushed
+        /// by someone else. A `+` in remote.<name>.push is the repository's own standing
+        /// instruction, which git follows on every push, this one's or not.
         #[arg(long)]
         force_with_lease: bool,
         #[arg(long)]
@@ -295,7 +299,8 @@ pub enum Command {
         #[arg(long, requires = "file")]
         hunk: Option<usize>,
         /// The file a --hunk or --lines selection applies to.
-        #[arg(long)]
+        // Alone it selected nothing, and the whole tree was staged in place of one hunk.
+        #[arg(long, requires = "hunk")]
         file: Option<String>,
         /// Stage only these line indices within --hunk.
         #[arg(long, requires = "hunk", value_delimiter = ',')]
@@ -311,7 +316,7 @@ pub enum Command {
         paths: Vec<String>,
         #[arg(long, requires = "file")]
         hunk: Option<usize>,
-        #[arg(long)]
+        #[arg(long, requires = "hunk")]
         file: Option<String>,
         #[arg(long, requires = "hunk", value_delimiter = ',')]
         lines: Option<Vec<usize>>,
@@ -335,7 +340,7 @@ pub enum Command {
         #[arg(long, requires = "file")]
         hunk: Option<usize>,
         /// The file a --hunk or --lines selection applies to.
-        #[arg(long)]
+        #[arg(long, requires = "hunk")]
         file: Option<String>,
         /// Throw away only these line indices within --hunk.
         #[arg(long, requires = "hunk", value_delimiter = ',')]
@@ -514,7 +519,7 @@ pub enum Command {
         #[arg(long)]
         key: Option<String>,
         /// One of: openpgp, x509, ssh.
-        #[arg(long)]
+        #[arg(long, value_parser = ["openpgp", "x509", "ssh"])]
         format: Option<String>,
         /// Whether commits are signed here.
         #[arg(long)]
@@ -793,9 +798,13 @@ async fn dispatch(command: Command, repo: &std::path::Path) -> output::Rendered 
     match command {
         Command::Open => output::render(&commands::open::run(repo).await),
         // Neither of these operates on an existing repository, so `--repo` is only where a
-        // relative destination is resolved from.
+        // relative destination is resolved from: a `.git` named there is the repository holding
+        // it, and the new one went inside `.git`. Whole, as git runs a clone in the folder it
+        // clones into: handed the folder relative to the one before, it cloned a second time
+        // further down.
         Command::Init { path, branch, lfs } => {
-            output::render(&commands::create::init(&repo.join(path), branch, lfs).await)
+            let at = typed_path::on_disk(repo, &path);
+            output::render(&commands::create::init(&at, branch, lfs).await)
         }
         Command::Clone {
             url,
@@ -808,10 +817,17 @@ async fn dispatch(command: Command, repo: &std::path::Path) -> output::Rendered 
             quiet,
         } => {
             let what = coral_core::create::Cloned {
-                url,
-                parent: into.map_or_else(|| repo.to_path_buf(), |dir| repo.join(dir)),
-                name: name.filter(|n| !n.trim().is_empty()),
-                ssh_key: ssh_key.filter(|k| !k.trim().is_empty()),
+                url: typed_path::clone_source(repo, &url),
+                parent: typed_path::on_disk(repo, into.as_deref().unwrap_or(Path::new("."))),
+                // Named after the source as typed, as git names it: after the folder `.` is, it
+                // was cloned inside itself where git refuses.
+                // Only an empty one is none: git makes a folder named by spaces as asked.
+                name: name
+                    .filter(|n| !n.is_empty())
+                    .or_else(|| Some(typed_path::clone_name(repo, &url))),
+                ssh_key: ssh_key
+                    .filter(|k| !k.trim().is_empty())
+                    .map(|k| typed_path::key_file(repo, &k)),
                 depth,
                 blobless,
                 sparse,
@@ -879,7 +895,7 @@ async fn dispatch(command: Command, repo: &std::path::Path) -> output::Rendered 
         }
         command @ Command::Graph { .. } => dispatch_graph(command, repo).await,
         Command::Version => output::render(&commands::version::run().await),
-        command @ Command::Spell { .. } => dispatch_spell(command),
+        command @ Command::Spell { .. } => dispatch_spell(command, repo),
         other => dispatch_write(other, repo).await,
     }
 }
@@ -906,7 +922,7 @@ async fn dispatch_graph(command: Command, repo: &std::path::Path) -> output::Ren
 }
 
 /// The spelling check, which needs no repository.
-fn dispatch_spell(command: Command) -> output::Rendered {
+fn dispatch_spell(command: Command, repo: &std::path::Path) -> output::Rendered {
     use commands::spell::{self, Source};
     let Command::Spell {
         message,
@@ -918,13 +934,17 @@ fn dispatch_spell(command: Command) -> output::Rendered {
     else {
         unreachable!("routed by `dispatch`")
     };
+    // Files named are read from the folder named, as every other path is; `-` stays standard
+    // input.
+    let words = words.map(|w| typed_path::on_disk(repo, &w));
     let list = words.or_else(coral_core::wordlist::file);
     if !add.is_empty() {
         return output::render(&spell::add(&add, list.as_deref()));
     }
     let source = match (message, file) {
         (Some(text), _) => Source::Text(text),
-        (None, Some(path)) => Source::File(path),
+        (None, Some(path)) if path.as_os_str() == "-" => Source::File(path),
+        (None, Some(path)) => Source::File(typed_path::on_disk(repo, &path)),
         (None, None) => Source::Stdin,
     };
     output::render(&spell::check(source, dialect, list.as_deref()))
@@ -1126,7 +1146,9 @@ async fn dispatch_remote(command: Command, repo: &std::path::Path) -> output::Re
         Command::SshTest { remote, key, agent } => {
             use coral_core::ssh::KeyToTry;
             let key = match (key, agent) {
-                (Some(path), _) => KeyToTry::Key { path },
+                (Some(path), _) => KeyToTry::Key {
+                    path: typed_path::key_file(repo, &path),
+                },
                 (None, true) => KeyToTry::Agent,
                 (None, false) => KeyToTry::AsConfigured,
             };
@@ -1236,9 +1258,11 @@ async fn dispatch_write(command: Command, repo: &std::path::Path) -> output::Ren
 async fn dispatch_tree(command: Command, repo: &std::path::Path) -> output::Rendered {
     match command {
         Command::WorktreeAdd { path, rev, branch } => {
+            let path = typed_path::on_disk(repo, &path);
             output::render(&commands::worktree::add(repo, &path, &rev, branch).await)
         }
         Command::WorktreeRemove { path, force } => {
+            let path = typed_path::on_disk(repo, &path);
             output::render(&commands::worktree::remove(repo, &path, force).await)
         }
         Command::SubmoduleAdd {
@@ -1251,7 +1275,7 @@ async fn dispatch_tree(command: Command, repo: &std::path::Path) -> output::Rend
                 url,
                 path,
                 branch,
-                ssh_key,
+                ssh_key: ssh_key.map(|k| typed_path::key_file(repo, &k)),
             };
             output::render(&commands::submodule::add(repo, &new).await)
         }
@@ -1259,9 +1283,11 @@ async fn dispatch_tree(command: Command, repo: &std::path::Path) -> output::Rend
             output::render(&commands::submodule::init(repo, &paths, remote).await)
         }
         Command::Patch { rev, from, out } => {
+            let out = typed_path::on_disk(repo, &out);
             output::render(&commands::patch::write(repo, &rev, from.as_deref(), &out).await)
         }
         Command::ApplyPatch { files, no_commit } => {
+            let files: Vec<PathBuf> = files.iter().map(|f| typed_path::on_disk(repo, f)).collect();
             output::render_op(&commands::patch::apply(repo, &files, !no_commit).await)
         }
         Command::Rewrite { rev, kind, message } => {

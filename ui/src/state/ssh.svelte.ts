@@ -67,7 +67,23 @@ export class SshState {
   testing = $state(false);
 
   #path = '';
+  /**
+   * How many times the repository has been left. A test begun before the latest asks nothing:
+   * taken up again under another profile, the old test's host question was asked there and
+   * trusting it ran the old profile's key test again.
+   */
+  #left = 0;
+  /**
+   * How many times each repository has been put away by the last tab showing it closing while
+   * others stayed open: reopened, the old test's host question was asked over it.
+   */
+  #closed = new Map<string, number>();
   #askTrust: AskTrust;
+
+  /** The repository read, which a save writes to. */
+  get path(): string {
+    return this.#path;
+  }
 
   /** `askTrust` is put to the user when a test meets a host ssh has not seen. */
   constructor(askTrust: AskTrust = neverTrust) {
@@ -82,10 +98,7 @@ export class SshState {
     const local = this.scopes?.local;
     if (!local) return true;
     return (
-      local.privateKey === null &&
-      !local.useAgent &&
-      local.publicKey === null &&
-      local.credentialHelper === null
+      local.signsIn.kind === 'inherit' && local.publicKey === null && local.credentialHelper === null
     );
   });
 
@@ -94,6 +107,9 @@ export class SshState {
     // A result says what a key did against one repository's remotes, and no other's; a
     // confirmation is of something done to one repository.
     if (path !== this.#path) {
+      // The form is seeded from these, and Save writes it to the path: kept until the new
+      // repository's arrived, the last one's choice was saved into it.
+      this.scopes = null;
       this.tested = null;
       this.testedWith = null;
       this.done = null;
@@ -118,6 +134,7 @@ export class SshState {
 
   /** Forgets the settings read, for a repository being left: saving writes to the open one. */
   clear(): void {
+    this.#left += 1;
     this.#path = '';
     this.scopes = null;
     this.error = null;
@@ -125,6 +142,11 @@ export class SshState {
     this.tested = null;
     this.testedWith = null;
     this.testing = false;
+  }
+
+  /** A repository put away by the last tab to show it closing while others stay open. */
+  closedAway(path: string): void {
+    this.#closed.set(path, (this.#closed.get(path) ?? 0) + 1);
   }
 
   /**
@@ -136,7 +158,13 @@ export class SshState {
   async test(key: KeyToTry): Promise<void> {
     const path = this.#path;
     if (path === '' || !front.admits(path)) return;
-    const current = () => this.#path === path && front.admits(path);
+    const left = this.#left;
+    const closed = this.#closed.get(path) ?? 0;
+    const current = () =>
+      this.#left === left &&
+      (this.#closed.get(path) ?? 0) === closed &&
+      this.#path === path &&
+      front.admits(path);
     this.testing = true;
     this.error = null;
     this.tested = null;
@@ -145,7 +173,8 @@ export class SshState {
       try {
         got = await sshTest(path, null, key);
       } catch (e) {
-        got = await retryAfterTrust(e, () => sshTest(path, null, key), this.#askTrust);
+        const ask: AskTrust = async (asked) => current() && (await this.#askTrust(asked));
+        got = await retryAfterTrust(e, () => sshTest(path, null, key), ask);
       }
       if (current()) {
         this.tested = got;
@@ -175,10 +204,26 @@ export class SshState {
    */
   async loadKeys(): Promise<void> {
     try {
-      this.keys = await this.#withChosen(await sshKeys());
+      await this.#relist();
     } catch (e) {
       this.error = messageOf(e);
     }
+  }
+
+  #listingsAsked = 0;
+  #listingShown = 0;
+
+  // A listing reads the keys remembered as it starts: one browsed to while it ran is kept from
+  // the list before it, where it was dropped, and an older listing answering last is not shown.
+  async #relist(): Promise<void> {
+    const asked = ++this.#listingsAsked;
+    const found = await this.#withChosen(await sshKeys());
+    if (asked < this.#listingShown) return;
+    this.#listingShown = asked;
+    const listed = new Set(found.map((k) => k.path));
+    const chosen = new Set(remembered());
+    const browsed = this.keys.filter((k) => chosen.has(k.path) && !listed.has(k.path));
+    this.keys = [...found, ...browsed];
   }
 
   /**
@@ -189,19 +234,19 @@ export class SshState {
    */
   async #withChosen(found: SshKey[]): Promise<SshKey[]> {
     const listed = new Set(found.map((k) => k.path));
-    const kept: string[] = [];
+    const gone: string[] = [];
     const extra: SshKey[] = [];
     for (const path of remembered()) {
       if (listed.has(path)) continue;
       try {
         extra.push(await sshKeyAt(path));
-        kept.push(path);
         listed.add(path);
       } catch {
-        // Gone or no longer a key; dropped from the list below.
+        gone.push(path);
       }
     }
-    remember(kept);
+    // Only what was found gone: one browsed to while this ran was remembered meanwhile.
+    if (gone.length > 0) remember(remembered().filter((p) => !gone.includes(p)));
     return [...found, ...extra];
   }
 
@@ -236,25 +281,28 @@ export class SshState {
     return { key };
   }
 
+  /**
+   * Saves the form, which was filled from what was read: a setting changed in a terminal since
+   * and left alone in the form stays as it now is.
+   */
   async saveApp(config: SshConfig): Promise<void> {
-    await this.#run(() => sshSetApp(this.#path, config), 'App-level ssh settings saved');
+    const read = this.scopes?.global ?? null;
+    await this.#run(() => sshSetApp(this.#path, config, read), 'App-level ssh settings saved');
   }
 
-  async saveRepo(overrides: SshOverrides): Promise<void> {
+  async saveRepo(overrides: SshOverrides, read = this.scopes?.local ?? null): Promise<void> {
     await this.#run(
-      () => sshSetRepo(this.#path, overrides),
+      () => sshSetRepo(this.#path, overrides, read),
       'This repository’s ssh settings saved',
     );
   }
 
   /** Clears every override, so the repository follows the app level again. */
   async inherit(): Promise<void> {
-    await this.saveRepo({
-      privateKey: null,
-      useAgent: false,
-      publicKey: null,
-      credentialHelper: null,
-    });
+    await this.saveRepo(
+      { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
+      null,
+    );
   }
 
   /** Creates a key pair and lists it. Does not select it: that is a separate decision. */
@@ -264,7 +312,7 @@ export class SshState {
     this.done = null;
     try {
       const key = await sshGenerate(name, comment, passphrase);
-      this.keys = await this.#withChosen(await sshKeys());
+      await this.#relist();
       this.done = `Created ${key.path}`;
       return key;
     } catch (e) {
@@ -290,6 +338,7 @@ export class SshState {
    * one open: another's settings shown here would be saved into this one with the next Save.
    */
   async #run(action: () => Promise<SshScopes>, said: string): Promise<void> {
+    if (this.scopes === null) return;
     const path = this.#path;
     const current = () => this.#path === path && front.admits(path);
     this.busy = true;

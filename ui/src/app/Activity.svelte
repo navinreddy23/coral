@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { modal } from './modal';
+  import { closesOnEscape, modal } from './modal';
   import { handBackFocus } from './handback.svelte';
   import Close from './Close.svelte';
   import type { ActivityState, Channel } from '../state/activity.svelte';
@@ -38,11 +38,7 @@
   handBackFocus();
 </script>
 
-<!-- Escape closes it, as it closes every other panel that covers the window: a reader who has
-     finished with a log should not have to find the cross. -->
-<svelte:window onkeydown={(e) => e.key === 'Escape' && onClose()} />
-
-<div class="sheet" role="dialog" {@attach modal} aria-modal="true" aria-label="Activity logs">
+<div class="sheet" role="dialog" {@attach modal} {@attach closesOnEscape(() => onClose())} aria-modal="true" aria-label="Activity logs">
   <header>
     <h2>Activity logs</h2>
     <Close label="Close (Esc)" onclick={onClose} />

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { modal } from './modal';
+  import { closesOnEscape, modal, topModal } from './modal';
   import { handBackFocus } from './handback.svelte';
   import Icon from './Icon.svelte';
   import Close from './Close.svelte';
@@ -80,11 +80,12 @@
   });
 
   // Once, after the answer arrives: the picker is disabled until then, and reasserting the
-  // opening choice later would drag the user back to it.
+  // opening choice later would drag the user back to it. Not from under a dialog opened over
+  // the sheet meanwhile, a question a push asked: an arrow there changed the submodule's key.
   $effect(() => {
     if (landed || !focusKey || picker === null || ssh === null) return;
     landed = true;
-    picker.focus();
+    if (topModal()?.contains(picker) === true) picker.focus();
   });
 
   const changed = $derived(url.trim() !== '' && url.trim() !== submodule.url);
@@ -94,16 +95,10 @@
     return new Date(Number(seconds) * 1000).toLocaleString();
   }
 
-  function onKey(event: KeyboardEvent) {
-    if (event.key === 'Escape') onClose();
-  }
-
   handBackFocus();
 </script>
 
-<svelte:window onkeydown={onKey} />
-
-<div class="sheet" role="dialog" {@attach modal} aria-modal="true" aria-label="Edit submodule">
+<div class="sheet" role="dialog" {@attach modal} {@attach closesOnEscape(() => onClose())} aria-modal="true" aria-label="Edit submodule">
   <header>
     <span class="glyph" aria-hidden="true">◱</span>
     <h2>Edit submodule</h2>

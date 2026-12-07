@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { modal } from './modal';
+  import { closesOnEscape, modal } from './modal';
   import { handBackFocus } from './handback.svelte';
   import Icon from './Icon.svelte';
   import { coneOf, coveredBy, holds } from './cone';
@@ -69,17 +69,8 @@
     return folder.split('/').at(-1) ?? folder;
   }
 
-  function key(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
-      onClose();
-      event.preventDefault();
-    }
-  }
-
   handBackFocus();
 </script>
-
-<svelte:window onkeydown={key} />
 
 {#snippet level(under: string, depth: number)}
   {#each children[under] ?? [] as folder (folder)}
@@ -119,7 +110,7 @@
 <div class="scrim" role="presentation" onclick={onClose}>
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_interactive_supports_focus -->
-  <div class="panel" role="dialog" {@attach modal} aria-modal="true" aria-label="Choose folders" onclick={(e) => e.stopPropagation()}>
+  <div class="panel" role="dialog" {@attach modal} {@attach closesOnEscape(() => onClose())} aria-modal="true" aria-label="Choose folders" onclick={(e) => e.stopPropagation()}>
     <header>
       <h2>Folders to check out</h2>
       <p>

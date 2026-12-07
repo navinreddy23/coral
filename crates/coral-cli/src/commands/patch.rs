@@ -58,12 +58,17 @@ pub async fn apply(
     files: &[std::path::PathBuf],
     commit: bool,
 ) -> Result<coral_core::ops::OpOutcome, CoralError> {
-    let runner = GitRunner::discover().await?;
-    let loc = RepoLocation::discover(&runner, repo).await?;
     let landing = if commit {
         coral_core::patch::PatchLanding::Commit
     } else {
         coral_core::patch::PatchLanding::WorkingTree
     };
-    loc.apply_patches(&runner, files, landing).await
+    let label = match files.len() {
+        1 => "apply a patch".to_owned(),
+        n => format!("apply {n} patches"),
+    };
+    super::write::journaled(repo, &label, |runner, loc| async move {
+        loc.apply_patches(&runner, files, landing).await
+    })
+    .await
 }

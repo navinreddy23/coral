@@ -9,7 +9,7 @@ const { ProfilesState } = await import('../src/state/profiles.svelte');
 
 const BLANK = {
   user: { name: null, email: null },
-  ssh: { privateKey: null, publicKey: null, credentialHelper: null },
+  ssh: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
   signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
 };
 

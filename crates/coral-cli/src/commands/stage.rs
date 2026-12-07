@@ -31,6 +31,7 @@ pub async fn whole(
 ) -> Result<Staged, CoralError> {
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
+    let paths = crate::typed_path::from_top(&loc, path, paths)?;
     let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
 
     match direction {
@@ -41,7 +42,7 @@ pub async fn whole(
         Direction::Discard => loc.discard(&runner, &refs).await?,
     }
     Ok(Staged {
-        paths: paths.to_vec(),
+        paths,
         direction: label(direction),
     })
 }
@@ -59,6 +60,8 @@ pub async fn partial(
 ) -> Result<Staged, CoralError> {
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
+    let file = crate::typed_path::file_from_top(&loc, path, file)?;
+    let file = file.as_str();
 
     // Staging reads the worktree diff; unstaging reads what is already in the index.
     let staged_side = direction == Direction::Unstage;
@@ -99,10 +102,12 @@ pub async fn edited(
         std::io::Read::read_to_end(&mut std::io::stdin(), &mut buf)?;
         buf
     } else {
-        std::fs::read(edited)?
+        std::fs::read(crate::typed_path::on_disk(path, edited))?
     };
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
+    let file = crate::typed_path::file_from_top(&loc, path, file)?;
+    let file = file.as_str();
     let files = loc
         .diff(&runner, false, &[file], DiffOptions::default())
         .await?;
@@ -134,21 +139,22 @@ pub async fn take(
 ) -> Result<Staged, CoralError> {
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
-    for file in paths {
-        let source = match (stash, rev) {
-            (Some(index), _) => loc.stash_source(&runner, index, file).await?,
-            (None, Some(rev)) => rev.to_owned(),
-            (None, None) => {
-                return Err(CoralError::Refused {
-                    label: "take files",
-                    detail: "name a commit or a stash to take them from".to_owned(),
-                });
-            }
-        };
-        loc.restore_from(&runner, &source, &[file.as_str()]).await?;
+    let paths = crate::typed_path::from_top(&loc, path, paths)?;
+    let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+    // Every path in one restore, for git to check them all before it writes one: one at a time,
+    // a path was written over the edit kept in it before the next was refused.
+    match (stash, rev) {
+        (Some(index), _) => loc.restore_from_stash(&runner, index, &refs).await?,
+        (None, Some(rev)) => loc.restore_from(&runner, rev, &refs).await?,
+        (None, None) => {
+            return Err(CoralError::Refused {
+                label: "take files",
+                detail: "name a commit or a stash to take them from".to_owned(),
+            });
+        }
     }
     Ok(Staged {
-        paths: paths.to_vec(),
+        paths,
         direction: "taken",
     })
 }
@@ -160,10 +166,11 @@ pub async fn take(
 pub async fn discard(path: &Path, paths: &[String]) -> Result<Staged, CoralError> {
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
+    let paths = crate::typed_path::from_top(&loc, path, paths)?;
     let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
     loc.discard(&runner, &refs).await?;
     Ok(Staged {
-        paths: paths.to_vec(),
+        paths,
         direction: "discarded",
     })
 }

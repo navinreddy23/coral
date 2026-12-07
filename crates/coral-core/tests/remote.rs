@@ -3,109 +3,16 @@
 
 use std::sync::{Arc, Mutex};
 
+use coral_core::error::CoralError;
 use coral_core::process::GitRunner;
 use coral_core::remote::{PullMode, PushFlag, PushOpts, parse_progress, parse_push};
 use coral_core::repo::RepoLocation;
-use coral_core::testutil::TestRepo;
-
-/// A second working copy of a bare repository, standing in for another person.
-///
-/// `TestRepo` cannot be used: it initialises its directory, and git refuses to clone into one
-/// that is not empty.
-struct Clone {
-    dir: tempfile::TempDir,
-}
-
-impl Clone {
-    fn of(origin: &std::path::Path) -> Self {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let c = Self { dir };
-        c.run(&["clone", "--quiet", origin.to_str().unwrap(), "work"]);
-        c.git(&["config", "user.name", "Other"]);
-        c.git(&["config", "user.email", "other@coral.test"]);
-        c
-    }
-
-    fn path(&self) -> std::path::PathBuf {
-        self.dir.path().join("work")
-    }
-
-    fn write(&self, rel: &str, contents: &str) {
-        std::fs::write(self.path().join(rel), contents).expect("write");
-    }
-
-    fn git(&self, args: &[&str]) {
-        let out = std::process::Command::new("git")
-            .current_dir(self.path())
-            .args(args)
-            .envs(hermetic())
-            .output()
-            .expect("spawn git");
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-
-    fn run(&self, args: &[&str]) {
-        let out = std::process::Command::new("git")
-            .current_dir(self.dir.path())
-            .args(args)
-            .envs(hermetic())
-            .output()
-            .expect("spawn git");
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-}
-
-fn hermetic() -> Vec<(&'static str, &'static str)> {
-    vec![
-        ("GIT_CONFIG_GLOBAL", "/dev/null"),
-        ("GIT_CONFIG_SYSTEM", "/dev/null"),
-        ("GIT_CONFIG_NOSYSTEM", "1"),
-        ("GIT_AUTHOR_NAME", "Other"),
-        ("GIT_AUTHOR_EMAIL", "other@coral.test"),
-        ("GIT_COMMITTER_NAME", "Other"),
-        ("GIT_COMMITTER_EMAIL", "other@coral.test"),
-        ("LC_ALL", "C"),
-    ]
-}
+use coral_core::testutil::{Teammate, TestRepo, with_origin};
 
 async fn open(repo: &TestRepo) -> (GitRunner, RepoLocation) {
     let runner = GitRunner::discover().await.unwrap();
     let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
     (runner, loc)
-}
-
-/// A working repository with a bare "origin" that already has `main`.
-///
-/// The bare repository lives in its own directory, never inside the worktree: `git add --all`
-/// would otherwise sweep it into the index, and every later push would dirty the worktree.
-/// The returned `TempDir` owns it and must be kept alive.
-fn with_origin() -> (TestRepo, tempfile::TempDir, std::path::PathBuf) {
-    let repo = TestRepo::new().write("f.txt", "one\n").commit("first");
-    let home = tempfile::tempdir().expect("temp dir");
-    let origin = home.path().join("origin.git");
-
-    repo.git(["init", "--quiet", "--bare", origin.to_str().unwrap()]);
-    // `init --bare` leaves HEAD on master, so cloning a repo that only has main would produce
-    // an unborn branch. Hosting providers set this; the fixture must too.
-    repo.git([
-        "--git-dir",
-        origin.to_str().unwrap(),
-        "symbolic-ref",
-        "HEAD",
-        "refs/heads/main",
-    ]);
-    repo.git(["remote", "add", "origin", origin.to_str().unwrap()]);
-    repo.git(["push", "--quiet", "--set-upstream", "origin", "main"]);
-    (repo, home, origin)
 }
 
 fn collector() -> (
@@ -139,7 +46,8 @@ async fn lists_adds_renames_and_removes_remotes() {
     assert_eq!(remotes.len(), 1, "one remote, not one per fetch/push line");
     assert_eq!(remotes[0].name, "origin");
     assert_eq!(remotes[0].fetch_url, "https://example.com/a.git");
-    assert_eq!(remotes[0].push_url, remotes[0].fetch_url);
+    assert_eq!(remotes[0].push_urls, [remotes[0].fetch_url.clone()]);
+    assert!(remotes[0].pushes_where_it_fetches);
 
     loc.remote_set_url(&runner, "origin", "https://example.com/b.git")
         .await
@@ -178,7 +86,191 @@ async fn a_separate_push_url_is_reported_on_the_same_remote() {
     let remotes = loc.remotes(&runner).await.unwrap();
     assert_eq!(remotes.len(), 1);
     assert_eq!(remotes[0].fetch_url, "https://example.com/read.git");
-    assert_eq!(remotes[0].push_url, "ssh://example.com/write.git");
+    assert_eq!(remotes[0].push_urls, ["ssh://example.com/write.git"]);
+    assert!(!remotes[0].pushes_where_it_fetches);
+}
+
+/// git pushes to every push URL a remote has, in order; only the last was kept.
+#[tokio::test]
+async fn every_push_url_is_listed_in_the_order_git_pushes_to_them() {
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    let runner = GitRunner::discover().await.unwrap();
+    let loc = RepoLocation::discover(&runner, repo.path()).await.unwrap();
+    repo.git(["remote", "add", "origin", "/srv/a.git"]);
+    repo.git([
+        "remote",
+        "set-url",
+        "--add",
+        "--push",
+        "origin",
+        "/srv/b.git",
+    ]);
+    repo.git([
+        "remote",
+        "set-url",
+        "--add",
+        "--push",
+        "origin",
+        "/srv/a.git",
+    ]);
+
+    let remotes = loc.remotes(&runner).await.unwrap();
+
+    assert_eq!(remotes[0].fetch_url, "/srv/a.git");
+    assert_eq!(remotes[0].push_urls, ["/srv/b.git", "/srv/a.git"]);
+    assert!(!remotes[0].pushes_where_it_fetches);
+}
+
+/// A partial clone's fetch line ends with its filter, `<url> (fetch) [blob:none]`, and the
+/// filter was read as the line's kind: the remote fetched from `<url> (fetch)` and so read as
+/// pushing somewhere it did not fetch from.
+#[tokio::test]
+async fn a_partial_clone_s_filter_is_not_part_of_its_url() {
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    let (runner, loc) = open(&repo).await;
+    repo.git(["remote", "add", "origin", "/srv/a.git"]);
+    repo.git(["config", "remote.origin.partialclonefilter", "blob:none"]);
+
+    let remotes = loc.remotes(&runner).await.unwrap();
+
+    assert_eq!(remotes.len(), 1);
+    assert_eq!(remotes[0].fetch_url, "/srv/a.git");
+    assert_eq!(remotes[0].push_urls, ["/srv/a.git"]);
+    assert!(remotes[0].pushes_where_it_fetches);
+}
+
+/// git lists a remote with a push URL and no URL by its name alone, and the push URL was read
+/// as where it fetched from: a push to a fork read as one to where the branch came from.
+#[tokio::test]
+async fn a_remote_with_only_a_push_url_fetches_from_nowhere() {
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    let (runner, loc) = open(&repo).await;
+    repo.git(["config", "remote.origin.pushurl", "/srv/fork.git"]);
+    repo.git([
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+
+    let remotes = loc.remotes(&runner).await.unwrap();
+
+    assert_eq!(remotes.len(), 1);
+    assert_eq!(remotes[0].fetch_url, "");
+    assert_eq!(remotes[0].push_urls, ["/srv/fork.git"]);
+    assert!(!remotes[0].pushes_where_it_fetches);
+}
+
+/// `url.<base>.pushInsteadOf` rewrites the one URL for pushing, as https to fetch and ssh to
+/// push the same repository: the user's own word that it is one place, where comparing the
+/// two spellings read it as a fork and nothing was asked after a refused push.
+#[tokio::test]
+async fn a_remote_pushing_its_one_url_rewritten_pushes_where_it_fetches() {
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    let (runner, loc) = open(&repo).await;
+    repo.git(["remote", "add", "origin", "https://example.com/a.git"]);
+    repo.git([
+        "config",
+        "url.ssh://git@example.com/.pushInsteadOf",
+        "https://example.com/",
+    ]);
+
+    let remotes = loc.remotes(&runner).await.unwrap();
+
+    assert_eq!(remotes[0].push_urls, ["ssh://git@example.com/a.git"]);
+    assert!(remotes[0].pushes_where_it_fetches);
+}
+
+/// Two URLs and no push URL: git fetches from the first and pushes to both.
+#[tokio::test]
+async fn a_remote_with_two_urls_pushes_beyond_where_it_fetches() {
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    let (runner, loc) = open(&repo).await;
+    repo.git(["remote", "add", "origin", "/srv/a.git"]);
+    repo.git(["config", "--add", "remote.origin.url", "/srv/b.git"]);
+
+    let remotes = loc.remotes(&runner).await.unwrap();
+
+    assert!(!remotes[0].pushes_where_it_fetches);
+}
+
+/// `git remote -v` prints a URL holding a newline across two lines, and the push URL dropped
+/// out of the list: a remote pushing to its own URL and a fork read as pushing nowhere else.
+/// git 2.46 reads an empty `remote.<name>.url` as clearing the list, and earlier gits as a URL
+/// of nothing; with a `.git/remotes` file beside it git fetches from that file's first URL and
+/// pushes to every one. Neither is one URL pushed to as it is fetched from.
+#[tokio::test]
+async fn a_remote_whose_url_is_emptied_does_not_push_where_it_fetches() {
+    let (repo, _home, _origin) = with_origin();
+    repo.git(["config", "remote.origin.url", ""]);
+    let (runner, loc) = open(&repo).await;
+
+    let remotes = loc.remotes(&runner).await.unwrap();
+
+    let origin = remotes.iter().find(|r| r.name == "origin").expect("listed");
+    assert!(!origin.pushes_where_it_fetches, "{origin:?}");
+}
+
+#[tokio::test]
+async fn a_push_url_holding_a_newline_is_never_taken_for_the_fetch_url() {
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    let (runner, loc) = open(&repo).await;
+    repo.git(["remote", "add", "origin", "/srv/a.git"]);
+    repo.git(["config", "--add", "remote.origin.pushurl", "/srv/a.git"]);
+    repo.git(["config", "--add", "remote.origin.pushurl", "/srv/fork\n"]);
+
+    let remotes = loc.remotes(&runner).await.unwrap();
+
+    assert!(!remotes[0].pushes_where_it_fetches);
+}
+
+/// URLs that differ only in bytes that are not UTF-8 read as one URL once decoded lossily.
+#[cfg(unix)]
+#[tokio::test]
+async fn urls_that_differ_only_in_bytes_that_are_not_text_stay_apart() {
+    use std::os::unix::ffi::OsStrExt;
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    let (runner, loc) = open(&repo).await;
+    let named = |bytes: &[u8]| std::ffi::OsStr::from_bytes(bytes).to_owned();
+    repo.git([
+        named(b"config"),
+        named(b"remote.origin.url"),
+        named(b"/srv/r\xfe.git"),
+    ]);
+    repo.git([
+        named(b"config"),
+        named(b"remote.origin.pushurl"),
+        named(b"/srv/r\xff.git"),
+    ]);
+
+    let remotes = loc.remotes(&runner).await.unwrap();
+
+    assert_ne!(remotes[0].push_urls, [remotes[0].fetch_url.clone()]);
+    assert!(!remotes[0].pushes_where_it_fetches);
+}
+
+/// A URL that is not UTF-8 is shown escaped, `\xff`, which is also how a URL holding a
+/// backslash, an x and two f's is written: the two are compared as the bytes they are.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_url_shown_escaped_is_not_the_url_spelled_that_way() {
+    use std::os::unix::ffi::OsStrExt;
+    let repo = TestRepo::new().write("a.txt", "a\n").commit("first");
+    let (runner, loc) = open(&repo).await;
+    let named = |bytes: &[u8]| std::ffi::OsStr::from_bytes(bytes).to_owned();
+    repo.git([
+        named(b"config"),
+        named(b"remote.origin.url"),
+        named(b"/srv/r\xff.git"),
+    ]);
+    repo.git([
+        named(b"config"),
+        named(b"remote.origin.pushurl"),
+        named(br"/srv/r\xff.git"),
+    ]);
+
+    let remotes = loc.remotes(&runner).await.unwrap();
+
+    assert!(!remotes[0].pushes_where_it_fetches);
 }
 
 #[tokio::test]
@@ -221,6 +313,54 @@ async fn pushes_a_new_branch_and_reports_it() {
     assert!(listed.contains("feature"));
     // Progress may be empty for a tiny push, but must never contain a malformed entry.
     assert!(seen.lock().unwrap().iter().all(|p| p.total > 0));
+}
+
+/// The window names a branch at both ends. Named at one, git picks the other: under
+/// `push.default=upstream` a branch following `origin/main` fast-forwarded main, and a
+/// `remote.origin.push` with a `+` forced the branch onto a name of its own, with no lease.
+#[tokio::test]
+async fn a_branch_named_at_both_ends_goes_there_whatever_the_mappings_say() {
+    for (key, value) in [
+        ("push.default", "upstream"),
+        ("remote.origin.push", "+refs/heads/*:refs/heads/alice/*"),
+    ] {
+        let (repo, _home, origin) = with_origin();
+        let (runner, loc) = open(&repo).await;
+        repo.git(["checkout", "--quiet", "-b", "feature", "origin/main"]);
+        let repo = repo.write("f.txt", "feature work\n").commit("feature");
+        repo.git(["config", key, value]);
+        let remote = |rev: &str| {
+            repo.git([
+                "--git-dir",
+                origin.to_str().unwrap(),
+                "for-each-ref",
+                "--format=%(objectname)",
+                rev,
+            ])
+        };
+        let main = remote("refs/heads/main");
+
+        loc.push(
+            &runner,
+            &PushOpts {
+                remote: Some("origin".into()),
+                refspec: Some("refs/heads/feature:refs/heads/feature".into()),
+                set_upstream: true,
+                ..PushOpts::default()
+            },
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            remote("refs/heads/feature"),
+            repo.git(["rev-parse", "feature"]),
+            "{key}"
+        );
+        assert_eq!(remote("refs/heads/main"), main, "{key}: main moved");
+        assert_eq!(remote("refs/heads/alice"), "", "{key}: pushed under alice/");
+    }
 }
 
 #[tokio::test]
@@ -342,7 +482,7 @@ async fn a_non_fast_forward_push_reports_the_rejection() {
     let (runner, loc) = open(&repo).await;
 
     // Someone else moves the remote branch on.
-    let other = Clone::of(&origin);
+    let other = Teammate::of(&origin);
     other.write("f.txt", "theirs\n");
     other.git(&["commit", "--quiet", "-am", "their work"]);
     other.git(&["push", "--quiet", "origin", "main"]);
@@ -380,7 +520,7 @@ async fn a_rejected_push_is_settled_by_rebasing_and_pushing_again() {
     let (repo, _home, origin) = with_origin();
     let (runner, loc) = open(&repo).await;
 
-    let other = Clone::of(&origin);
+    let other = Teammate::of(&origin);
     other.write("f.txt", "theirs\n");
     other.git(&["commit", "--quiet", "-am", "their work"]);
     other.git(&["push", "--quiet", "origin", "main"]);
@@ -502,7 +642,7 @@ async fn fetch_brings_down_new_commits_and_reports_progress() {
     let (runner, loc) = open(&repo).await;
 
     // Enough objects that git bothers to report progress.
-    let other = Clone::of(&origin);
+    let other = Teammate::of(&origin);
     for i in 0..40 {
         other.write(&format!("n{i}.txt"), &format!("{i}\n"));
         other.git(&["add", "--all"]);
@@ -570,6 +710,27 @@ async fn fetch_all_and_prune_drop_a_deleted_branch() {
     );
 }
 
+/// git's pull hands the remote it is given on to fetch with no `--end-of-options` of its own,
+/// so one spelled like an option reached fetch as one even behind ours, and
+/// `--upload-pack=<command>` ran the command.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_remote_to_pull_spelled_like_an_option_is_refused() {
+    let (repo, _home, _origin) = with_origin();
+    let mark = repo.path().join("mark");
+    let (runner, loc) = open(&repo).await;
+
+    let remote = format!("--upload-pack=touch {};", mark.display());
+    let pulled = loc
+        .pull(&runner, Some(&remote), PullMode::FfOnly, false, |_| {})
+        .await;
+    assert!(
+        matches!(pulled, Err(CoralError::Refused { .. })),
+        "{pulled:?}"
+    );
+    assert!(!mark.exists());
+}
+
 /// A teammate's change to a file with uncommitted work in it stops a pull dead; stashing
 /// around it is what lets the pull through with the work kept.
 #[tokio::test]
@@ -579,7 +740,7 @@ async fn a_pull_stashes_around_uncommitted_work_when_asked() {
     repo.git(["push", "--quiet", "origin", "main"]);
     let (runner, loc) = open(&repo).await;
 
-    let other = Clone::of(&origin);
+    let other = Teammate::of(&origin);
     other.write("f.txt", "ONE\n2\n3\n4\n5\n");
     other.git(&["commit", "--quiet", "-am", "their line"]);
     other.git(&["push", "--quiet", "origin", "main"]);
@@ -607,12 +768,91 @@ async fn a_pull_stashes_around_uncommitted_work_when_asked() {
     );
 }
 
+/// The toolbar's push of a new branch names it for `--set-upstream`, and named short, a branch
+/// with a tag's name was refused as matching more than one.
+#[tokio::test]
+async fn a_new_branch_with_a_tag_s_name_is_pushed_and_followed() {
+    let (repo, _home, _origin) = with_origin();
+    repo.git(["tag", "v1.0"]);
+    repo.git(["checkout", "-q", "-b", "v1.0"]);
+    let repo = repo
+        .write("f.txt", "on the branch\n")
+        .commit("on the branch");
+    let (runner, loc) = open(&repo).await;
+
+    loc.push(
+        &runner,
+        &PushOpts {
+            set_upstream: true,
+            ..PushOpts::default()
+        },
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        repo.git(["rev-parse", "--abbrev-ref", "v1.0@{upstream}"]),
+        "origin/v1.0"
+    );
+    assert_eq!(
+        repo.git(["ls-remote", "origin", "refs/heads/v1.0"])
+            .split('\t')
+            .next(),
+        Some(repo.git(["rev-parse", "refs/heads/v1.0"]).as_str())
+    );
+}
+
+/// A pull from a named remote takes the remote's branch, not a tag of the same name: git
+/// reads a short name as a tag first, and `v1.0` came down at the release tag's commit while
+/// the teammate's commit on the branch that refused the push stayed up there.
+#[tokio::test]
+async fn a_pull_from_a_named_remote_takes_the_branch_not_a_tag_of_its_name() {
+    let (repo, _home, origin) = with_origin();
+    repo.git(["checkout", "-q", "-b", "v1.0"]);
+    repo.git([
+        "push",
+        "-q",
+        "-u",
+        "origin",
+        "refs/heads/v1.0:refs/heads/v1.0",
+    ]);
+    let other = Teammate::of(&origin);
+    other.write("release.txt", "release\n");
+    other.git(&["add", "--all"]);
+    other.git(&["commit", "--quiet", "-m", "release work"]);
+    other.git(&["tag", "v1.0"]);
+    other.git(&["push", "--quiet", "origin", "main", "refs/tags/v1.0"]);
+    other.git(&[
+        "checkout",
+        "--quiet",
+        "-b",
+        "on-branch",
+        "refs/remotes/origin/v1.0",
+    ]);
+    other.write("bob.txt", "bob\n");
+    other.git(&["add", "--all"]);
+    other.git(&["commit", "--quiet", "-m", "bob on v1.0"]);
+    other.git(&["push", "--quiet", "origin", "on-branch:refs/heads/v1.0"]);
+    let (runner, loc) = open(&repo).await;
+
+    loc.pull(&runner, Some("origin"), PullMode::FfOnly, false, |_| {})
+        .await
+        .unwrap();
+
+    assert_eq!(repo.git(["log", "-1", "--format=%s"]), "bob on v1.0");
+    assert!(
+        !repo.path().join("release.txt").exists(),
+        "nothing of the tag's"
+    );
+}
+
 #[tokio::test]
 async fn pull_fast_forwards_and_refuses_to_diverge() {
     let (repo, _home, origin) = with_origin();
     let (runner, loc) = open(&repo).await;
 
-    let other = Clone::of(&origin);
+    let other = Teammate::of(&origin);
     other.write("new.txt", "theirs\n");
     other.git(&["add", "--all"]);
     other.git(&["commit", "--quiet", "-m", "their work"]);
@@ -782,7 +1022,7 @@ async fn a_pull_from_a_remote_that_is_not_the_upstream_still_integrates() {
     repo.git(["remote", "add", "mirror", mirror.to_str().unwrap()]);
     repo.git(["push", "--quiet", "mirror", "main"]);
 
-    let other = Clone::of(&mirror);
+    let other = Teammate::of(&mirror);
     other.write("f.txt", "from the mirror\n");
     other.git(&["commit", "--quiet", "-am", "the mirror's own commit"]);
     other.git(&["push", "--quiet", "origin", "main"]);
@@ -960,4 +1200,89 @@ async fn a_shallow_clone_with_two_remotes_gets_deeper_when_none_is_named() {
         .unwrap();
     assert_eq!(count(), "5");
     assert!(!loc.info(&runner).await.unwrap().shallow);
+}
+
+/// A remote or refspec named on the command line after `--` reached git as an option:
+/// `coral push origin -- --force` replaced a teammate's commit with no lease, past the refusal
+/// of a `+`, and `-- --mirror` deleted their branches.
+#[tokio::test]
+async fn a_refspec_spelled_like_an_option_is_not_read_as_one() {
+    let (repo, _home, origin) = with_origin();
+    let (runner, loc) = open(&repo).await;
+    repo.git(["commit", "--amend", "--quiet", "-m", "rewritten here"]);
+    let there = repo.git(["--git-dir", origin.to_str().unwrap(), "rev-parse", "main"]);
+
+    for refspec in ["--force", "--mirror"] {
+        let (_, sink) = collector();
+        let _ = loc
+            .push(
+                &runner,
+                &PushOpts {
+                    remote: Some("origin".into()),
+                    refspec: Some(refspec.to_owned()),
+                    ..PushOpts::default()
+                },
+                sink,
+            )
+            .await;
+        let after = repo.git(["--git-dir", origin.to_str().unwrap(), "rev-parse", "main"]);
+        assert_eq!(after, there, "{refspec}");
+    }
+}
+
+/// A remote named like an option reached git as one: a fetch from `--prune-tags` deleted the
+/// tags only here, and asking a remote spelled `--upload-pack=…` for a tag ran the command.
+#[tokio::test]
+async fn a_remote_spelled_like_an_option_is_not_read_as_one() {
+    let (repo, home, _origin) = with_origin();
+    let (runner, loc) = open(&repo).await;
+    repo.git(["tag", "only-here"]);
+    let marker = home.path().join("ran");
+
+    let _ = loc.fetch(&runner, Some("--prune-tags"), true, |_| {}).await;
+    let _ = loc
+        .remote_tag(
+            &runner,
+            &format!("--upload-pack=touch {}", marker.display()),
+            "v1",
+        )
+        .await;
+
+    assert_eq!(repo.git(["tag", "--list", "only-here"]), "only-here");
+    assert!(!marker.exists(), "the command ran");
+}
+
+/// A bare lease stands on wherever the remote-tracking ref is when the push runs, and a `+` in
+/// `remote.<name>.push` lifts it: a teammate's commit nobody here had fetched was forced away.
+#[tokio::test]
+async fn a_branch_is_not_forced_on_a_lease_git_would_read_as_it_runs() {
+    let (repo, _home, origin) = with_origin();
+    let (runner, loc) = open(&repo).await;
+    repo.git(["config", "remote.origin.push", "+refs/heads/*:refs/heads/*"]);
+    let there = repo.git(["--git-dir", origin.to_str().unwrap(), "rev-parse", "main"]);
+    let repo = repo.write("f.txt", "mine\n").commit("mine");
+
+    for refspec in [
+        None,
+        Some("refs/heads/main".to_owned()),
+        Some("main".to_owned()),
+    ] {
+        let (_, sink) = collector();
+        let refused = loc
+            .push(
+                &runner,
+                &PushOpts {
+                    remote: Some("origin".into()),
+                    refspec,
+                    force_with_lease: true,
+                    ..PushOpts::default()
+                },
+                sink,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(refused, CoralError::Refused { .. }), "{refused:?}");
+    }
+    let after = repo.git(["--git-dir", origin.to_str().unwrap(), "rev-parse", "main"]);
+    assert_eq!(after, there);
 }

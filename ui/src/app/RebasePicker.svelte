@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { modal } from './modal';
+  import { closesOnEscape, modal } from './modal';
   import { handBackFocus } from './handback.svelte';
+  import { messageOf } from '../ipc/error';
   /**
    * A revision as a heading should read it: an object id cut to eight characters, a name left
    * whole. `d38081e90dcfd1183977998a03aed3fe8e324949~1` is not a heading.
@@ -21,11 +22,17 @@
     rebase,
     onDone,
     onStopped,
+    onRefused,
   }: {
     rebase: RebaseState;
     onDone: () => void;
-    /** It stopped, at a conflict or where the list asked it to; git's words, and which. */
-    onStopped: (message: string, conflicted: boolean) => void;
+    /** Refused once the picker was another's: git's words, and the repository refused in. */
+    onRefused: (message: string, path: string) => void;
+    /**
+     * It stopped, at a conflict or where the list asked it to; git's words, which, and the
+     * repository it stopped in.
+     */
+    onStopped: (message: string, conflicted: boolean, path: string) => void;
   } = $props();
 
   const steps: { step: Step; hint: string }[] = [
@@ -40,19 +47,27 @@
   let dragging = $state<number | null>(null);
 
   async function run() {
-    const outcome = await rebase.start();
+    // The repository it runs in, read before: the picker may be another's by the answer.
+    const at = rebase.path;
+    let outcome;
+    try {
+      outcome = await rebase.start();
+    } catch (e) {
+      onRefused(messageOf(e), at);
+      return;
+    }
     if (outcome === null) return;
-    if (outcome.stopped) onStopped(outcome.message, outcome.conflicted);
+    if (outcome.stopped) onStopped(outcome.message, outcome.conflicted, at);
     else onDone();
   }
 
   handBackFocus();
 </script>
 
-<div class="scrim" role="presentation" onclick={() => rebase.close()}>
+<div class="scrim" role="presentation" onclick={() => rebase.dismiss()}>
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_interactive_supports_focus -->
-  <div class="panel" role="dialog" {@attach modal} aria-modal="true" aria-label="Rebase" onclick={(e) => e.stopPropagation()}>
+  <div class="panel" role="dialog" {@attach modal} {@attach closesOnEscape(() => rebase.dismiss())} aria-modal="true" aria-label="Rebase" onclick={(e) => e.stopPropagation()}>
     <header>
       <span>Rebase onto <strong>{shorten(rebase.onto)}</strong></span>
       <span class="muted">
@@ -69,6 +84,7 @@
         <input
           type="checkbox"
           checked={rebase.folded}
+          disabled={rebase.busy}
           onchange={(e) => void rebase.setFolded(e.currentTarget.checked)}
         />
         Fold <span class="mono">fixup!</span> and <span class="mono">squash!</span> commits into the
@@ -127,7 +143,7 @@
         <span class="warn">{rebase.whyNotReady}</span>
       {/if}
       <span class="spacer"></span>
-      <button onclick={() => rebase.close()}>Cancel</button>
+      <button disabled={rebase.busy} onclick={() => rebase.dismiss()}>Cancel</button>
       <button
         class="primary"
         disabled={rebase.busy || rebase.invalid || rebase.items.length === 0}

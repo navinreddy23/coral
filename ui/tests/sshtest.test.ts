@@ -7,6 +7,7 @@ const key = (name: string, fingerprint: string, agent = false): OfferedKey => ({
   kind: 'ED25519',
   fingerprint,
   agent,
+  token: false,
 });
 
 function tested(over: Partial<SshTest>): SshTest {
@@ -86,6 +87,8 @@ describe('a test’s result', () => {
 
   it('names the wrong account for what it is', () => {
     expect(verdictText({ kind: 'cannotRead' })).toContain('cannot read this repository');
+    // Let in and then left waiting says nothing against the key.
+    expect(verdictText({ kind: 'stalled' })).toBe('Signs in, then the server stopped answering');
     expect(verdictText({ kind: 'reads', head: null })).toBe('Signs in and can read it');
   });
 });

@@ -41,8 +41,10 @@ impl crate::output::Human for RemoteList {
         let mut s = format!("{} remotes", self.remotes.len());
         for r in &self.remotes {
             let _ = write!(s, "\n  {:<12} {}", r.name, r.fetch_url);
-            if r.push_url != r.fetch_url {
-                let _ = write!(s, "\n  {:<12} {} (push)", "", r.push_url);
+            if r.push_urls != [r.fetch_url.clone()] {
+                for url in &r.push_urls {
+                    let _ = write!(s, "\n  {:<12} {url} (push)", "");
+                }
             }
         }
         s
@@ -277,7 +279,11 @@ pub async fn auto_fetch(
 pub async fn push(path: &Path, opts: PushOpts) -> Result<Transfer, CoralError> {
     let (runner, loc, trail) = trailed(path).await?;
     let mut phases = Phases::default();
-    let pushed = loc.push(&runner, &opts, |p| phases.record(&p)).await;
+    let pushed = if opts.forces_a_branch() {
+        force(&runner, &loc, &opts, &mut phases).await
+    } else {
+        loc.push(&runner, &opts, |p| phases.record(&p)).await
+    };
     let results = said_if_failed(pushed, trail.as_ref())?;
     Ok(Transfer {
         what: "pushed".to_owned(),
@@ -285,6 +291,61 @@ pub async fn push(path: &Path, opts: PushOpts) -> Result<Transfer, CoralError> {
         results,
         ssh: connections(trail.as_ref()),
     })
+}
+
+// A branch is forced on what is read here and now, as the window's force is on what it showed:
+// the remote must still hold the remote-tracking ref's value, and the branch is sent to its own
+// name there.
+async fn force(
+    runner: &GitRunner,
+    loc: &RepoLocation,
+    opts: &PushOpts,
+    phases: &mut Phases,
+) -> Result<Vec<PushResult>, CoralError> {
+    let refused = |detail: &str| CoralError::Refused {
+        label: "force push",
+        detail: detail.to_owned(),
+    };
+    if opts.tags || opts.delete || opts.set_upstream {
+        return Err(refused(
+            "a forced push sends one branch and nothing else: not with --tags, --delete or \
+             --set-upstream",
+        ));
+    }
+    let plan = loc
+        .force_plan(runner, opts.remote.as_deref(), opts.refspec.as_deref())
+        .await?
+        .ok_or_else(|| {
+            refused(
+                "nothing to force: name a remote and a branch, or check out a branch that git \
+                 pushes to the same name on its remote",
+            )
+        })?;
+    let lease = &plan.lease;
+    // The window forces only a branch git's push was turned away from at its own name, as the
+    // refusal reads. Here no push has run, so git is asked where it would send the branch: a
+    // `remote.<name>.push` mapping or `push.default=upstream` sends it to another name, and
+    // forcing its own name there replaced a teammate's branch the push never went near.
+    let own = format!("refs/heads/{}", lease.branch);
+    let goes = loc
+        .push_goes(runner, opts.remote.as_deref(), opts.refspec.as_deref())
+        .await?;
+    match goes.iter().find(|r| r.local == own) {
+        Some(sent) if sent.remote == own => {}
+        Some(sent) => {
+            return Err(refused(&format!(
+                "git pushes {} to {} on {}, not to its own name; a force goes only there",
+                lease.branch, sent.remote, lease.remote
+            )));
+        }
+        None => {
+            return Err(refused(&format!(
+                "git's push here does not send {}",
+                lease.branch
+            )));
+        }
+    }
+    loc.force_push(runner, lease, |p| phases.record(&p)).await
 }
 
 /// Fetches and integrates.
@@ -299,14 +360,15 @@ pub async fn pull(
     let (runner, loc, trail) = trailed(path).await?;
     // On stderr with carriage returns, as the clone does it: stdout carries the envelope, and
     // a pull of anything large is a wait worth showing.
-    let pulled = loc
-        .pull(&runner, remote.as_deref(), mode.into(), false, |p| {
+    let pulled = super::write::journaled(path, "pull", |_, _| {
+        loc.pull(&runner, remote.as_deref(), mode.into(), false, |p| {
             eprint!(
                 "\r{} {}% ({}/{})\x1b[K",
                 p.phase, p.percent, p.current, p.total
             );
         })
-        .await;
+    })
+    .await;
     // On stderr as well, after the progress, since the outcome has no room for them.
     for c in connections(trail.as_ref()) {
         eprintln!("\r{}\x1b[K", c.summary());
@@ -348,6 +410,11 @@ fn verdict_said(verdict: &SshVerdict) -> String {
         SshVerdict::CouldNotSign => "the server would take the key; ssh could not sign".to_owned(),
         SshVerdict::NoConnection => "could not connect".to_owned(),
         SshVerdict::Failed => "failed".to_owned(),
+        SshVerdict::Stalled => "signed in, then no answer".to_owned(),
+        SshVerdict::Unanswered => "offered a key, and had no answer when stopped".to_owned(),
+        SshVerdict::StillSigning => {
+            "the server would take the key; still signing when stopped".to_owned()
+        }
         SshVerdict::NotSsh => "not reached over ssh".to_owned(),
     }
 }

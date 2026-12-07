@@ -79,10 +79,14 @@ impl Cloned {
     /// Where the repository will be, which is what the caller opens afterwards.
     #[must_use]
     pub fn destination(&self) -> PathBuf {
-        self.parent.join(match &self.name {
+        self.parent.join(self.folder_name())
+    }
+
+    fn folder_name(&self) -> String {
+        match &self.name {
             Some(name) => name.clone(),
-            None => name_from_url(&self.url),
-        })
+            None => name_from_url(&self.url, is_bundle_file(Path::new(&self.url))),
+        }
     }
 }
 
@@ -155,6 +159,14 @@ pub async fn clone<F>(
 where
     F: FnMut(crate::remote::Progress),
 {
+    // git refuses a source it can take no name from, `.git` alone; named nothing, the clone
+    // went into the folder chosen for it.
+    if what.folder_name().is_empty() {
+        return Err(CoralError::Refused {
+            label: "clone",
+            detail: format!("no folder name can be taken from {}; name one", what.url),
+        });
+    }
     let into = what.destination();
     if into.join(".git").exists() {
         return Err(CoralError::AlreadyARepository(into));
@@ -230,7 +242,9 @@ fn chosen_key(what: &Cloned) -> Option<&str> {
 async fn pin_key(runner: &GitRunner, into: &Path, key: &str) -> Result<(), CoralError> {
     let loc = crate::repo::RepoLocation::discover(runner, into).await?;
     let overrides = crate::ssh::SshOverrides {
-        private_key: Some(key.to_owned()),
+        signs_in: crate::ssh::SignsIn::Key {
+            path: key.to_owned(),
+        },
         ..crate::ssh::SshOverrides::default()
     };
     if let Err(e) = loc.set_ssh_local(runner, &overrides).await {
@@ -270,18 +284,72 @@ fn branch_name(asked: Option<&str>) -> Option<&str> {
     asked.map(str::trim).filter(|name| !name.is_empty())
 }
 
-/// The directory name git would choose for a URL.
+/// The directory name git would choose for a clone of `url`, a bundle file's when `bundle`.
 ///
-/// git's own rule: the last path segment, without a trailing `.git` and without a trailing
-/// slash. `https://host/team/thing.git/` and `git@host:team/thing.git` both give `thing`.
+/// git's own rule (dir.c, `git_url_basename`): the last part of the path, after any scheme
+/// and `user@`, without trailing slashes or a `/.git`, a port after a bare host, or a `.git`;
+/// a bundle loses `.bundle` instead. `https://host/team/thing.git/`, `git@host:team/thing.git`
+/// and `../thing/.git` all give `thing`.
 #[must_use]
-pub fn name_from_url(url: &str) -> String {
-    let trimmed = url.trim().trim_end_matches('/');
-    let last = trimmed
-        .rsplit(['/', ':'])
-        .find(|part| !part.is_empty())
-        .unwrap_or(trimmed);
-    last.strip_suffix(".git").unwrap_or(last).to_owned()
+pub fn name_from_url(url: &str, bundle: bool) -> String {
+    let path = path_part(url);
+    let last = path
+        .rsplit(|c: char| std::path::is_separator(c) || c == ':')
+        .next()
+        .unwrap_or(path);
+    let suffix = if bundle { ".bundle" } else { ".git" };
+    folded(last.strip_suffix(suffix).unwrap_or(last))
+}
+
+// git_url_basename's last step: a control character is a space, a run of spaces one, and none
+// at either end.
+fn folded(name: &str) -> String {
+    name.split(|c: char| c <= ' ')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// The url without its scheme, `user@`, trailing slashes, a trailing `/.git`, or the port after a
+// host with no path, as git_url_basename takes them off.
+fn path_part(url: &str) -> &str {
+    let sep = |c: char| std::path::is_separator(c);
+    // git's own isspace (ctype.c): ASCII, and neither \v nor \f.
+    let space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
+    let rest = url.find("://").map_or(url, |at| &url[at + 3..]);
+    let host = rest.find(sep).unwrap_or(rest.len());
+    let rest = rest[..host].rfind('@').map_or(rest, |at| &rest[at + 1..]);
+    let mut rest = rest.trim_end_matches(|c: char| sep(c) || space(c));
+    if let Some(before) = rest.strip_suffix(".git").and_then(|r| r.strip_suffix(sep)) {
+        rest = before.trim_end_matches(sep);
+    }
+    if !rest.contains(sep)
+        && let Some((host, port)) = rest.rsplit_once(':')
+        && port.bytes().all(|b| b.is_ascii_digit())
+    {
+        return host;
+    }
+    rest
+}
+
+/// Whether git would clone `source` as a bundle file (clone.c, `get_repo_path_1`): no
+/// repository there, or a file naming one, with any of its suffixes, and a file at it or at it
+/// with `.bundle`.
+#[must_use]
+pub fn is_bundle_file(source: &Path) -> bool {
+    let with = |suffix: &str| {
+        let mut path = source.as_os_str().to_owned();
+        path.push(suffix);
+        PathBuf::from(path)
+    };
+    let repository = ["/.git", "", ".git/.git", ".git"]
+        .into_iter()
+        .map(with)
+        .any(|at| {
+            at.join("HEAD").is_file()
+                || std::fs::read(&at).is_ok_and(|text| text.starts_with(b"gitdir: "))
+        });
+    !repository && [".bundle", ""].into_iter().map(with).any(|at| at.is_file())
 }
 
 #[cfg(test)]
@@ -298,17 +366,44 @@ mod tests {
             ("ssh://git@host:2222/team/thing.git", "thing"),
             ("/srv/git/bare.git", "bare"),
             ("  https://host/x/y.git  ", "y"),
+            ("../src/.git", "src"),
+            ("/srv/work/.git/", "work"),
+            ("ssh://someone@host", "host"),
+            ("host:2222", "host"),
+            ("/foo/bar:2222.git", "2222"),
+            ("/x/my  repo.git", "my repo"),
+            ("/x/\ttab.git", "tab"),
+            ("/x/a\u{1}b.git", "a b"),
+            (".git", ""),
+            // git's own isspace, ASCII alone and without \v or \f, is all that comes off the end.
+            ("/x/nb.git\u{a0}", "nb.git\u{a0}"),
+            ("/x/nel\u{85}", "nel\u{85}"),
+            ("/x/sub/.git\u{a0}", ".git\u{a0}"),
+            ("/x/x3.git\u{b}", "x3.git"),
+            ("/x/y.git\r\n", "y"),
+            // An empty last part, after a colon, is no name: git refuses it.
+            ("/path/a:", ""),
         ] {
-            assert_eq!(name_from_url(url), want, "{url}");
+            assert_eq!(name_from_url(url, false), want, "{url}");
         }
+    }
+
+    #[test]
+    fn a_bundle_loses_its_bundle_rather_than_a_git() {
+        assert_eq!(name_from_url("/x/b.bundle", true), "b");
+        assert_eq!(name_from_url("/x/b.bundle", false), "b.bundle");
+        assert_eq!(name_from_url("/x/y.git", true), "y.git");
     }
 
     #[test]
     fn a_url_that_is_only_a_host_still_gives_something_to_call_it() {
         // Nothing usable, but a name that is empty would make the destination the parent
         // directory itself, and cloning into it would be a surprise nobody could undo.
-        assert_eq!(name_from_url("https://example.invalid"), "example.invalid");
-        let name = name_from_url("https://example.invalid/");
+        assert_eq!(
+            name_from_url("https://example.invalid", false),
+            "example.invalid"
+        );
+        let name = name_from_url("https://example.invalid/", false);
         assert!(!name.is_empty(), "{name:?}");
     }
 

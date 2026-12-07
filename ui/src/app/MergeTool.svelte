@@ -13,6 +13,7 @@
     onRefused = async () => false,
     message = () => null,
     onMessageUsed = () => undefined,
+    standing = () => () => true,
     mergeTool = null,
     onMergeTool = () => undefined,
   }: {
@@ -28,29 +29,44 @@
      * Told when a continue has taken that message, so the box can let it go: left there, the
      * next commit a rebase stopped on would be continued with the previous one's words.
      */
-    onMessageUsed?: () => void;
+    onMessageUsed?: (words: string) => void;
     /**
      * A step git refused, with its words. Answers true when the window put right what stopped
      * it, such as asking who the user is, and the step is worth trying again.
      */
     onRefused?: (message: string) => Promise<boolean>;
+    /**
+     * Taken as a step begins, and asked as it answers: whether the repository it began in is
+     * still in front and was never put away since, as the window counts it.
+     */
+    standing?: () => () => boolean;
   } = $props();
 
   /** Runs a step, and runs it once more if what stopped it has been put right. */
   async function run(step: 'continue' | 'skip'): Promise<boolean> {
-    if (await send(step)) return true;
+    const at = merge.path;
+    const stands = standing();
+    if (await send(step, at)) return true;
+    // Refused once another repository is shown, or this one put away and opened again, under
+    // this profile or another: put right there, the identity was written into that one and the
+    // step run again.
+    if (merge.path !== at || !stands()) return false;
     // git's refusal comes back as what the step stopped on, not as an error: it exited, and
     // said why.
     const refused = merge.error ?? (merge.stopped === '' ? null : merge.stopped);
     if (refused === null || !(await onRefused(refused))) return false;
-    return send(step);
+    return send(step, at);
   }
 
-  /** One step, with the edited message when continuing, letting the message go once used. */
-  async function send(step: 'continue' | 'skip'): Promise<boolean> {
+  /**
+   * One step, with the edited message when continuing, letting the message go once used: by a
+   * step that went through, or one that stopped here with git's own in its place.
+   */
+  async function send(step: 'continue' | 'skip', at: string): Promise<boolean> {
     const words = step === 'continue' ? message() : null;
     const done = await merge.step(step, words);
-    if (words !== null && (done || merge.operation?.prepared !== words)) onMessageUsed();
+    const here = merge.path === at;
+    if (words !== null && (done || (here && merge.operation?.prepared !== words))) onMessageUsed(words);
     return done;
   }
 
@@ -217,6 +233,13 @@
       return `${file.path} is kept outside the repository by Git LFS. What is stored here is a short pointer to it, not the file, so take one side whole.`;
     }
     if (file.whole === 'submodule') {
+      const gone = sidesOf(file);
+      if (!gone.ours) {
+        return `${file.path} is a submodule. ${labels.ours} deleted it, and ${labels.theirs} moved it to another commit.`;
+      }
+      if (!gone.theirs) {
+        return `${file.path} is a submodule. ${labels.theirs} deleted it, and ${labels.ours} moved it to another commit.`;
+      }
       return `${file.path} is a submodule. ${labels.ours} and ${labels.theirs} moved it to different commits, and one of the two is the answer.`;
     }
     if (file.whole === 'symlink') {

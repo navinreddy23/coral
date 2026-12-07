@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { modal } from './modal';
+  import { closesOnEscape, modal } from './modal';
   import { handBackFocus } from './handback.svelte';
   import { shortAge } from './age';
   import type { PullRequest, Reply } from '../ipc/commands';
@@ -30,19 +30,10 @@
     if (await review.reply({ kind, body: body.trim() })) body = '';
   }
 
-  function key(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
-      onClose();
-      event.preventDefault();
-    }
-  }
-
   handBackFocus();
 </script>
 
-<svelte:window onkeydown={key} />
-
-<div class="panel" role="dialog" {@attach modal} aria-modal="true" aria-label="Review {quoted}">
+<div class="panel" role="dialog" {@attach modal} {@attach closesOnEscape(() => onClose())} aria-modal="true" data-layer="sheet" aria-label="Review {quoted}">
   <header>
     <button class="back" onclick={onClose}>← Close</button>
     <p class="heading">{quoted} {pr.title}</p>

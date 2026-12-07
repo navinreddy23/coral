@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { modal } from './modal';
+  import { closesOnEscape, modal } from './modal';
   import { handBackFocus } from './handback.svelte';
   import { hostingCreate, type PullRequest } from '../ipc/commands';
   import { messageOf } from '../ipc/error';
 
-  const { repo, source, targets, label, pushTo, onPush, onClose, onOpened }: {
+  const { repo, source, targets, label, pushTo, onPush, onClose, onOpened, standing = () => () => true }: {
     repo: string;
     /** The branch being proposed, which is the one the menu was opened on. */
     source: string;
@@ -17,11 +17,16 @@
      * host makes a request only from a branch it has.
      */
     pushTo: string | null;
-    /** Pushes the branch to `pushTo`; whether it went. */
+    /** Pushes the branch where the host does not have it yet; whether it is there now. */
     onPush: () => Promise<boolean>;
     onClose: () => void;
-    /** Handed the request the host created, so the window can offer to open it. */
-    onOpened: (request: PullRequest) => void;
+    /** Handed the request the host created, and the repository it was sent from. */
+    onOpened: (request: PullRequest, repo: string) => void;
+    /**
+     * Taken as the request is sent, and asked once the host answers: whether the repository it
+     * was sent from is still in front and was never put away since.
+     */
+    standing?: () => () => boolean;
   } = $props();
 
   // svelte-ignore state_referenced_locally
@@ -46,17 +51,33 @@
 
   const ready = $derived(title.trim().length > 0 && target !== '' && target !== source && !busy);
 
+  /** Whether this form is still up: closed, its answer has no form of its own to close. */
+  let up = true;
+  $effect(() => () => {
+    up = false;
+  });
+
   async function create() {
     busy = true;
     error = null;
+    // Read before the push: a refused one can leave the remote with the name at another
+    // commit, and the remote it was meant for read as none; and the form's props follow the
+    // tab in front, which by the time the push answers may be another repository's.
+    const [to, path, from, onto] = [pushTo, repo, source, target];
+    const stands = standing();
     try {
-      if (pushTo !== null && !(await onPush())) {
-        error = `${source} was not pushed to ${pushTo}, so there is nothing for the host to open a ${label.toLowerCase()} from.`;
+      // Asked whatever `pushTo` said when the form opened: where the remote pushes is read
+      // again there, and a push URL added since can make a branch filed as pushed one the host
+      // turned away.
+      if (!(await onPush())) {
+        error = `${from} was not pushed${to === null ? '' : ` to ${to}`}, so there is nothing for the host to open a ${label.toLowerCase()} from.`;
         return;
       }
-      const made = await hostingCreate(repo, title.trim(), body.trim(), source, target, draft);
-      onOpened(made);
-      onClose();
+      const made = await hostingCreate(path, title.trim(), body.trim(), from, onto, draft);
+      onOpened(made, path);
+      // Answered with another repository in front, or this form closed and another opened
+      // since, the form up is not this one: closed, what was typed in it went with it.
+      if (up && stands()) onClose();
     } catch (e) {
       error = messageOf(e);
     } finally {
@@ -64,19 +85,10 @@
     }
   }
 
-  function key(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
-      onClose();
-      event.preventDefault();
-    }
-  }
-
   handBackFocus();
 </script>
 
-<svelte:window onkeydown={key} />
-
-<div class="panel" role="dialog" {@attach modal} aria-modal="true" aria-label="New {label.toLowerCase()}">
+<div class="panel" role="dialog" {@attach modal} {@attach closesOnEscape(() => onClose())} aria-modal="true" data-layer="sheet" aria-label="New {label.toLowerCase()}">
   <header>
     <button class="back" onclick={onClose}>← Close</button>
     <p class="heading">New {label.toLowerCase()}</p>

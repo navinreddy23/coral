@@ -59,6 +59,7 @@ async function page(
   directory = '/home/someone/Work',
   chooseKey: () => Promise<KeyChoice | null> = async () => null,
   defaultSshKey = '',
+  profile = 'work',
 ) {
   wire(over);
   const start = new StartState();
@@ -71,6 +72,7 @@ async function page(
       onClose: null,
       sshKeys: KEYS,
       defaultSshKey,
+      profile,
       unsetSshKey: 'What every repository uses: id_app',
       onChooseSshKey: chooseKey,
       onConfirm: async () => true,
@@ -266,6 +268,21 @@ describe('the start page', () => {
         blobless: false,
         sparse: false,
       },
+    });
+  });
+
+  it('names the clone of a repository typed with its .git after the repository', async () => {
+    const { view } = await page();
+    await fireEvent.click(view.getByText('Clone'));
+    await fireEvent.input(view.getByPlaceholderText('https://host/team/thing.git'), {
+      target: { value: '/home/someone/src/.git' },
+    });
+    await fireEvent.click(view.getByText('Choose…'));
+
+    await waitFor(() => {
+      if (!view.container.textContent?.includes('/home/someone/Work/src')) {
+        throw new Error('not yet');
+      }
     });
   });
 
@@ -689,6 +706,7 @@ describe('the open requests across the tabs', () => {
         onClose: null,
         sshKeys: KEYS,
         defaultSshKey: '',
+        profile: 'work',
         unsetSshKey: 'What every repository uses',
         onChooseSshKey: async () => null,
         onConfirm: async () => true,
@@ -708,3 +726,75 @@ describe('the open requests across the tabs', () => {
     expect(opened).toEqual(['/work/elsewhere']);
   });
 });
+
+describe('a key file chosen in the clone form', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+  });
+
+  it('goes into the form only under the profile it was chosen for', async () => {
+    let answer: (c: KeyChoice | null) => void = () => undefined;
+    const chooser = () =>
+      new Promise<KeyChoice | null>((r) => {
+        answer = r;
+      });
+    const picked: SshKey = {
+      path: '/media/usb/id_personal',
+      publicPath: null,
+      comment: '',
+      kind: 'ssh-ed25519',
+      tooOpen: false,
+    };
+    const { view } = await page({}, '/home/someone/Work', chooser, KEYS[0]?.path ?? '');
+    await fireEvent.click(view.getByText('Clone'));
+    await fireEvent.input(view.getByPlaceholderText('https://host/team/thing.git'), {
+      target: { value: 'git@host:team/thing.git' },
+    });
+    await fireEvent.click(view.getByText('Choose…'));
+    const picker = () => view.container.querySelector('.sshkey select') as HTMLSelectElement;
+    await waitFor(() => {
+      if (!view.container.querySelector('.sshkey')) throw new Error('no key row yet');
+    });
+    await fireEvent.click(view.getByText('Choose a key file…'));
+    // Another profile taken up before the picker answered.
+    await view.rerender({ profile: 'personal', defaultSshKey: KEYS[1]?.path ?? '' });
+    await waitFor(() => {
+      if (picker().value !== KEYS[1]?.path) throw new Error(`on ${picker().value}`);
+    });
+    answer({ key: picked });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(picker().value).toBe(KEYS[1]?.path);
+  });
+
+  it('stays out of another profile with the same key, neither having one', async () => {
+    let answer: (c: KeyChoice | null) => void = () => undefined;
+    const chooser = () =>
+      new Promise<KeyChoice | null>((r) => {
+        answer = r;
+      });
+    const picked: SshKey = {
+      path: '/media/usb/id_work',
+      publicPath: null,
+      comment: '',
+      kind: 'ssh-ed25519',
+      tooOpen: false,
+    };
+    const { view } = await page({}, '/home/someone/Work', chooser, '');
+    await fireEvent.click(view.getByText('Clone'));
+    await fireEvent.input(view.getByPlaceholderText('https://host/team/thing.git'), {
+      target: { value: 'git@host:team/thing.git' },
+    });
+    await fireEvent.click(view.getByText('Choose…'));
+    const picker = () => view.container.querySelector('.sshkey select') as HTMLSelectElement;
+    await waitFor(() => {
+      if (!view.container.querySelector('.sshkey')) throw new Error('no key row yet');
+    });
+    const before = picker().value;
+    await fireEvent.click(view.getByText('Choose a key file…'));
+    await view.rerender({ profile: 'personal' });
+    answer({ key: picked });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(picker().value).toBe(before);
+  });
+});
+

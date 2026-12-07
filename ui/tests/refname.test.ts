@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { checkoutOf, divergence, remoteOf, withoutRemote } from '../src/app/refname';
+import { checkoutOf, divergence, remoteOf, upstreamRef, withoutRemote } from '../src/app/refname';
 import type { PlacedRef } from '../src/ipc/commands';
 
 function ref(short: string, over: Partial<PlacedRef> = {}): PlacedRef {
@@ -77,5 +77,15 @@ describe('what to say about a local branch and the remote of its name', () => {
     // The remote branch is not its upstream, so nothing is known about how far apart they are.
     const said = divergence(ref('topic'), tracking('origin/topic'));
     expect(said).toContain('different commits');
+  });
+});
+
+describe('upstreamRef', () => {
+  it('names an upstream on a remote by its full name, which no tag or branch can shadow', () => {
+    expect(upstreamRef('origin/foo')).toBe('refs/remotes/origin/foo');
+  });
+
+  it('keeps the full name of an upstream that is a branch here', () => {
+    expect(upstreamRef('refs/heads/main')).toBe('refs/heads/main');
   });
 });

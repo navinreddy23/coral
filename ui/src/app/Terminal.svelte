@@ -1,13 +1,15 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import Close from './Close.svelte';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { FitAddon } from '@xterm/addon-fit';
   import { WebLinksAddon } from '@xterm/addon-web-links';
   import { Terminal } from '@xterm/xterm';
   import '@xterm/xterm/css/xterm.css';
 
   import { openInBrowser } from '../ipc/commands';
+  import { topModal } from './modal';
+  import { keyEventOf, tabJump } from '../state/shortcuts';
   import {
     terminalListen,
     terminalResize,
@@ -16,10 +18,13 @@
   } from '../state/terminal.svelte';
   import type { Theme } from '../state/theme.svelte';
 
-  const { session, path, theme, fontSize = 12, onClose }: {
+  const { session, path, theme, open, active, fontSize = 12, onClose }: {
     session: TerminalState;
     path: string;
     theme: Theme;
+    open: boolean;
+    /** Whether this pane's repository is the tab on screen. */
+    active: boolean;
     onClose: () => void;
     /** The text size in pixels. Changed in place, keeping the scrollback. */
     fontSize?: number;
@@ -38,6 +43,15 @@
   let term: Terminal | null = null;
   let fit: FitAddon | null = null;
   let stop: (() => void) | null = null;
+  /** What sends the keys typed here to the shell, taken away when that shell is. */
+  let typing: { dispose(): void } | null = null;
+  let restarting = false;
+  let ended = false;
+  /**
+   * Which start is the latest. A restart while the first start was still waiting got the same
+   * shell back, and both wired the pane to it: every line it printed came out twice.
+   */
+  let starts = 0;
 
   /**
    * The palette, read from the page's own tokens.
@@ -113,8 +127,12 @@
     term.loadAddon(new WebLinksAddon((_, uri) => void openInBrowser(uri)));
     term.open(host);
     // F6 leaves the pane for the next one, the only way out that is not closing it: the shell
-    // has Tab. Declined here, xterm lets the key reach the window instead of the shell.
-    term.attachCustomKeyEventHandler((event) => event.key !== 'F6');
+    // has Tab. Declined here, xterm lets the key reach the window instead of the shell. So
+    // does Ctrl with a digit, the tab of that number: xterm made Ctrl+3 an Escape and Ctrl+8 a
+    // Delete in the shell, and no tab changed.
+    term.attachCustomKeyEventHandler(
+      (event) => event.key !== 'F6' && tabJump(keyEventOf(event)) === null,
+    );
     fit.fit();
 
     void begin();
@@ -129,6 +147,7 @@
     return () => {
       observer.disconnect();
       stop?.();
+      typing?.dispose();
       term?.dispose();
       term = null;
     };
@@ -147,6 +166,29 @@
     if (term) term.options.theme = palette();
   });
 
+  // The pane outlives the terminal being put away, so what mounting it did, the next showing
+  // has to: take the keys, and start a shell again if the last one exited. Putting it away
+  // gives the keys back, or they would go on into a shell nobody can see.
+  let wasOpen = untrack(() => open);
+  $effect(() => {
+    const now = open;
+    if (now && !wasOpen && untrack(() => active)) void showAgain();
+    if (!now && wasOpen && host?.contains(document.activeElement)) term?.blur();
+    wasOpen = now;
+  });
+
+  async function showAgain() {
+    if (ended) await restart();
+    else takeKeys();
+  }
+
+  // A dialog open over the window keeps them: the pane shown again by a tab switch under
+  // Preferences took the focus behind it, and what was typed next went to a shell nobody saw.
+  // So does a menu, which is no dialog: the Enter meant for its row went to the shell.
+  function takeKeys() {
+    if (topModal() === undefined && document.querySelector('[role="menu"]') === null) term?.focus();
+  }
+
   /** A new size refits the grid and tells the shell how many columns it now has. */
   $effect(() => {
     const size = fontSize;
@@ -163,29 +205,49 @@
    * pane stays mounted for as long as its tab does.
    */
   async function begin() {
+    const mine = ++starts;
     const opened = await session.start(path, term?.cols ?? 80, term?.rows ?? 24);
+    if (mine !== starts) return;
+    // A start that failed is tried again at the next showing, as an exit is.
+    if (opened === null) ended = true;
     if (opened === null || !term) return;
     id = opened.id;
     shell = opened.shell;
+    ended = false;
+    // A shell a restart has replaced says nothing over the one that took its place, neither
+    // what it wrote before it was let go nor that it ended.
     const listening = await terminalListen(
       opened.id,
-      (text) => term?.write(text),
+      (text) => {
+        if (mine === starts) term?.write(text);
+      },
       () => {
+        if (mine !== starts) return;
         term?.writeln('\r\n\x1b[2m[the shell exited]\x1b[0m');
-        void session.stop(path);
+        ended = true;
+        // Keys typed under it went to the shell that had gone.
+        typing?.dispose();
+        typing = null;
+        id = null;
+        void session.stop(path, opened.id);
       },
     );
     // The pane can go while the listener is being registered — a tab switch, a repository that
     // closes underneath it. Checked again here rather than only above: without it the next
     // line reads `onData` off a disposed terminal and throws, and the listener stays
     // subscribed, writing into a pane nobody can see.
-    if (!term) {
+    if (!term || mine !== starts) {
       listening();
       return;
     }
+    stop?.();
     stop = listening;
-    term.onData((data) => void terminalWrite(opened.id, data));
-    term.focus();
+    // A shell that exits at once sends its end as soon as it is listened to, which can be
+    // before the listening is answered: it has said so already, and takes no keys.
+    if (ended) return;
+    typing?.dispose();
+    typing = term.onData((data) => void terminalWrite(opened.id, data));
+    takeKeys();
   }
 
   /**
@@ -197,13 +259,28 @@
    * the pane picks up a new setting.
    */
   async function restart() {
-    stop?.();
-    stop = null;
-    id = null;
-    await session.stop(path);
-    term?.clear();
-    term?.reset();
-    await begin();
+    // A second press while the first is still ending the old shell started the new one at
+    // once, and the first then wrote its reset over the new shell's prompt.
+    if (restarting) return;
+    restarting = true;
+    try {
+      stop?.();
+      stop = null;
+      typing?.dispose();
+      typing = null;
+      id = null;
+      await session.stop(path);
+      // The pane went while the old shell ended, its tab closed: a shell started now would run
+      // with no tab to end it.
+      if (!term) return;
+      // A full reset written in turn, after whatever of the old shell is still queued, rather
+      // than reset(), which leaves the writes it was handed and the parser as they were: a
+      // flood was drawn over the new shell, and a string left open took its prompt.
+      term?.write('\x1bc');
+      await begin();
+    } finally {
+      restarting = false;
+    }
   }
 
   function copy() {

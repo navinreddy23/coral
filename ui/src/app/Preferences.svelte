@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { modal } from './modal';
+  import { closesOnEscape, modal } from './modal';
   import { handBackFocus } from './handback.svelte';
   import { t } from '../state/locale.svelte';
   import Icon from './Icon.svelte';
@@ -133,19 +133,10 @@
   /** The last segment, which is what people call a repository. */
   const repoName = $derived(repository?.split('/').filter(Boolean).pop() ?? '');
 
-  function key(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
-      onClose();
-      event.preventDefault();
-    }
-  }
-
   handBackFocus();
 </script>
 
-<svelte:window onkeydown={key} />
-
-<div class="prefs" role="dialog" {@attach modal} aria-modal="true" aria-label="Preferences">
+<div class="prefs" role="dialog" {@attach modal} {@attach closesOnEscape(() => onClose())} aria-modal="true" data-layer="sheet" aria-label="Preferences">
   <!--
     A header with the way out at its trailing end, which is where every other panel that covers
     this window puts one and where the hand goes looking. It was a text link at the top of the

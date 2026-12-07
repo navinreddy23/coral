@@ -153,3 +153,149 @@ impl Default for TestRepo {
         Self::new()
     }
 }
+
+/// A bare repository holding `main`, and a working repository that pushes to it as `origin`.
+///
+/// The bare repository lives in its own directory, never inside the worktree: `git add --all`
+/// would otherwise sweep it into the index, and every later push would dirty the worktree.
+/// The returned `TempDir` owns it and must be kept alive.
+///
+/// # Panics
+/// If git fails.
+#[must_use]
+pub fn with_origin() -> (TestRepo, tempfile::TempDir, PathBuf) {
+    let repo = TestRepo::new().write("f.txt", "one\n").commit("first");
+    let home = tempfile::tempdir().expect("temp dir");
+    let origin = home.path().join("origin.git");
+
+    repo.git([
+        "init",
+        "--quiet",
+        "--bare",
+        origin.to_str().expect("utf-8 path"),
+    ]);
+    // `init --bare` leaves HEAD on master, so cloning a repo that only has main would produce
+    // an unborn branch. Hosting providers set this; the fixture must too.
+    repo.git([
+        "--git-dir",
+        origin.to_str().expect("utf-8 path"),
+        "symbolic-ref",
+        "HEAD",
+        "refs/heads/main",
+    ]);
+    repo.git([
+        "remote",
+        "add",
+        "origin",
+        origin.to_str().expect("utf-8 path"),
+    ]);
+    repo.git(["push", "--quiet", "--set-upstream", "origin", "main"]);
+    (repo, home, origin)
+}
+
+/// A second working copy of a bare repository, standing in for another person.
+///
+/// Not a [`TestRepo`]: that initialises its directory, and git will not clone into one that is
+/// not empty.
+pub struct Teammate {
+    dir: tempfile::TempDir,
+    email: &'static str,
+}
+
+impl Teammate {
+    /// Someone else, who commits as `other@coral.test`.
+    ///
+    /// # Panics
+    /// If the clone fails.
+    #[must_use]
+    pub fn of(origin: &Path) -> Self {
+        Self::committing_as(origin, "other@coral.test")
+    }
+
+    /// A clone that commits as `email`: the same person as a [`TestRepo`] on another machine,
+    /// given that one's `fixture@coral.test`.
+    ///
+    /// # Panics
+    /// If the clone fails.
+    #[must_use]
+    pub fn committing_as(origin: &Path, email: &'static str) -> Self {
+        let teammate = Self {
+            dir: tempfile::tempdir().expect("temp dir"),
+            email,
+        };
+        let origin = origin.to_str().expect("utf-8 path");
+        teammate.run(teammate.dir.path(), &["clone", "--quiet", origin, "work"]);
+        teammate.git(&["config", "user.name", "Other"]);
+        teammate.git(&["config", "user.email", email]);
+        teammate
+    }
+
+    #[must_use]
+    pub fn path(&self) -> PathBuf {
+        self.dir.path().join("work")
+    }
+
+    /// # Panics
+    /// If the write fails.
+    pub fn write(&self, rel: &str, contents: &str) {
+        std::fs::write(self.path().join(rel), contents).expect("write");
+    }
+
+    /// # Panics
+    /// If git fails.
+    pub fn git(&self, args: &[&str]) {
+        self.run(&self.path(), args);
+    }
+
+    fn run(&self, at: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .current_dir(at)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Other")
+            .env("GIT_AUTHOR_EMAIL", self.email)
+            .env("GIT_COMMITTER_NAME", "Other")
+            .env("GIT_COMMITTER_EMAIL", self.email)
+            .env("LC_ALL", "C")
+            .output()
+            .expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// Writes a program a test runs, from another process.
+///
+/// A file this process holds open to write is held by every child any thread forks meanwhile,
+/// until that child execs, and running it then fails with "Text file busy" (ETXTBSY; see
+/// <https://github.com/golang/go/issues/22315>). These tests spawn from many threads at once.
+/// Written by `sh`, the handle is that process's alone.
+///
+/// # Panics
+/// If `sh` cannot write it.
+#[cfg(unix)]
+pub fn executable(path: &Path, body: impl AsRef<[u8]>) {
+    use std::io::Write as _;
+    let mut sh = Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn sh");
+    sh.stdin
+        .take()
+        .expect("piped")
+        .write_all(body.as_ref())
+        .expect("write the program");
+    assert!(
+        sh.wait().expect("wait for sh").success(),
+        "write {}",
+        path.display()
+    );
+}

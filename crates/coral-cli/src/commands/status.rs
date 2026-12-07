@@ -109,6 +109,7 @@ pub async fn sparse(
     if off {
         loc.disable_sparse(&runner).await?;
     } else if let Some(folders) = set {
+        let folders = crate::typed_path::from_top(&loc, path, &folders)?;
         loc.set_sparse(&runner, &folders).await?;
     }
     Ok(SparseView {
@@ -147,8 +148,13 @@ pub struct Folders {
 pub async fn folders(path: &Path, rev: &str, under: Option<&str>) -> Result<Folders, CoralError> {
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
+    // Nothing typed is the folder it was typed in, as for a search there. `.` is the top, which
+    // ls-tree is given as no folder at all, and the trailing `/` is the core's to add.
+    let typed = crate::typed_path::file_from_top(&loc, path, under.unwrap_or("."))?;
+    let under =
+        Some(typed.trim_end_matches('/').to_owned()).filter(|dir| dir != "." && !dir.is_empty());
     Ok(Folders {
-        folders: loc.folders(&runner, rev, under).await?,
+        folders: loc.folders(&runner, rev, under.as_deref()).await?,
     })
 }
 

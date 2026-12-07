@@ -75,11 +75,35 @@ pub struct NewSubmodule {
 pub async fn add(path: &Path, new: &NewSubmodule) -> Result<Added, CoralError> {
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
+    let here = crate::typed_path::file_from_top(&loc, path, ".")?;
+    // git reads a URL starting `./` or `../` against the superproject's own remote, and refuses
+    // one in a subfolder: read at the top here, `../lib` added another repository than the one
+    // beside the folder. As the engine hands it to git, trimmed.
+    let url = new.url.trim();
+    if here != "." && (url.starts_with("./") || url.starts_with("../")) {
+        return Err(CoralError::Refused {
+            label: "add the submodule",
+            detail: "a URL relative to the superproject's remote can only be given at its top"
+                .to_owned(),
+        });
+    }
+    let at = match new.path.as_deref() {
+        Some(typed) => Some(crate::typed_path::file_from_top(&loc, path, typed)?),
+        // git adds it under the folder it was run in, by a name it takes from the URL; added at
+        // the top here, it landed beside the folder instead.
+        None if here != "." => {
+            return Err(CoralError::Refused {
+                label: "add the submodule",
+                detail: "name the path to add it at when running in a subfolder".to_owned(),
+            });
+        }
+        None => None,
+    };
     let submodule = loc
         .submodule_add(
             &runner,
             &new.url,
-            new.path.as_deref(),
+            at.as_deref(),
             new.branch.as_deref(),
             new.ssh_key.as_deref(),
         )
@@ -102,6 +126,12 @@ pub async fn init(
 ) -> Result<crate::commands::write::Done, CoralError> {
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
+    // A submodule is a folder: `one/`, as a shell completes it, is the submodule `one`.
+    let only: Vec<String> = crate::typed_path::from_top(&loc, path, only)?
+        .into_iter()
+        .map(|at| at.trim_end_matches('/').to_owned())
+        .collect();
+    let only = only.as_slice();
     loc.submodule_init(&runner, only, !remote, remote).await?;
     let which = match only {
         [] => "every submodule".to_owned(),

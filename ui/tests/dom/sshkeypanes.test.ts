@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { cleanup, render, waitFor } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { fireEvent } from '@testing-library/dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -31,7 +32,7 @@ const AGENT = {
   useAgent: true,
   privateKey: '',
   publicKey: '',
-  command: '',
+  command: null,
   credentialHelper: '',
 };
 
@@ -46,14 +47,14 @@ const PINNED = {
 const SCOPES = {
   effective: AGENT,
   global: AGENT,
-  local: { privateKey: null, useAgent: false, publicKey: null, credentialHelper: null },
+  local: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null } as Record<string, unknown>,
   inherited: null as unknown,
   remotes: ['origin'],
 };
 
 const BLANK = {
   user: { name: 'Dev', email: 'dev@example.com' },
-  ssh: { privateKey: null, useAgent: false, publicKey: null, credentialHelper: 'store' },
+  ssh: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: 'store' },
   signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
 };
 
@@ -132,7 +133,10 @@ describe('the ssh settings pane', () => {
       if (!calls.some((c) => c.cmd === 'ssh_set_repo')) throw new Error('not saved');
     });
     expect(calls.find((c) => c.cmd === 'ssh_set_repo')?.args).toMatchObject({
-      overrides: { privateKey: FAR.path, useAgent: false, publicKey: FAR.publicPath },
+      overrides: { signsIn: { kind: 'key', path: FAR.path }, publicKey: FAR.publicPath },
+      // What the form was filled from, so a setting changed in a terminal since and left alone
+      // here is not written back over.
+      read: SCOPES.local,
     });
   });
 
@@ -146,6 +150,33 @@ describe('the ssh settings pane', () => {
     const alert = await view.findByRole('alert');
     expect(alert.textContent).toContain('/home/dev/.ssh/id_typo does not exist');
     expect(calls.some((c) => c.cmd === 'ssh_set_repo')).toBe(false);
+  });
+
+  it('sends the app level’s command back as read: unset, or set to nothing', async () => {
+    // The two read alike once the form sent '' for both, and a save of anything unset a
+    // command set to nothing, which git had been running.
+    const nothing = { ...AGENT, useAgent: false, command: '' };
+    for (const [global, sent] of [
+      [AGENT, null],
+      [nothing, ''],
+    ] as const) {
+      wire();
+      scopes = { ...SCOPES, effective: global, global };
+      const { view } = await sshPane();
+      await fireEvent.click(view.getByText('Every repository'));
+      if (global === nothing) {
+        expect(view.container.textContent).toContain('is set to nothing, so git cannot start');
+      }
+      await fireEvent.click(view.getByText('Save for every repository'));
+      await waitFor(() => {
+        if (!calls.some((c) => c.cmd === 'ssh_set_app')) throw new Error('not saved');
+      });
+      expect(calls.find((c) => c.cmd === 'ssh_set_app')?.args).toMatchObject({
+        config: { command: sent },
+        read: global,
+      });
+      view.unmount();
+    }
   });
 
   it('saves the agent without checking any file', async () => {
@@ -172,7 +203,7 @@ describe('the repository level’s three choices', () => {
       if (!calls.some((c) => c.cmd === 'ssh_set_repo')) throw new Error('not saved');
     });
     expect(calls.find((c) => c.cmd === 'ssh_set_repo')?.args).toMatchObject({
-      overrides: { privateKey: null, useAgent: true },
+      overrides: { signsIn: { kind: 'agent' } },
     });
   });
 
@@ -180,11 +211,37 @@ describe('the repository level’s three choices', () => {
     scopes = {
       ...SCOPES,
       global: PINNED,
-      local: { ...SCOPES.local, useAgent: true },
+      local: { ...SCOPES.local, signsIn: { kind: 'agent' } },
     };
     const { view } = await sshPane();
     expect(view.getByLabelText(/The local ssh agent, whatever/)).toHaveProperty('checked', true);
     expect(view.container.textContent).toContain('overridden here');
+  });
+
+  it('says a command set to nothing is one git cannot run', async () => {
+    // git runs whatever core.sshCommand says, even nothing; the pane said "its own ssh
+    // command" and showed an empty line.
+    const empty = { ...AGENT, useAgent: false };
+    scopes = { ...SCOPES, effective: empty, local: { ...SCOPES.local, signsIn: { kind: 'command', command: '' } } };
+    const { view } = await sshPane();
+    const effective = view.container.querySelector('.effective');
+    expect(effective?.textContent).toContain('set to nothing');
+    expect(view.getByLabelText(/set to nothing, which git cannot run/)).toHaveProperty('checked', true);
+  });
+
+  it('starts afresh in another repository that reads the same', async () => {
+    // Keyed on what it was seeded from alone, the form kept one repository's unsaved choice
+    // in the next when both read alike, and Save wrote it there.
+    const { view, ssh } = await sshPane();
+    await fireEvent.click(view.getByLabelText('The key below'));
+    const priv = view.container.querySelector('.row input') as HTMLInputElement;
+    await fireEvent.input(priv, { target: { value: '/keys/meant-for-repo' } });
+
+    await ssh.load('/work/other');
+    await tick();
+
+    expect(view.getByLabelText(/What every repository uses/)).toHaveProperty('checked', true);
+    expect((view.container.querySelector('.row input') as HTMLInputElement).value).toBe('');
   });
 
   it('will not save a key that names no file', async () => {
@@ -215,8 +272,8 @@ describe('an ssh command Coral was started with', () => {
   });
 });
 
-const BOB = { name: '/keys/bob', kind: 'ED25519', fingerprint: 'SHA256:bob', agent: false };
-const CAROL = { name: 'carol', kind: 'ED25519', fingerprint: 'SHA256:carol', agent: true };
+const BOB = { name: '/keys/bob', kind: 'ED25519', fingerprint: 'SHA256:bob', agent: false, token: false };
+const CAROL = { name: 'carol', kind: 'ED25519', fingerprint: 'SHA256:carol', agent: true, token: false };
 
 describe('the app level', () => {
   it('is read with no repository open, and follows a save', async () => {
@@ -248,18 +305,101 @@ describe('another repository opened while something is under way', () => {
     expect(ssh.tested, 'and the other repository’s result is not shown here').toBeNull();
   });
 
+  it('saves nothing into another repository opened while the key was checked', async () => {
+    // A key on a slow mount: the check before the save outlasted a change of tab, and one
+    // repository's form was saved into the next, its pinned key replaced.
+    let found: (v: unknown) => void = () => undefined;
+    const { view, ssh } = await sshPane();
+    await fireEvent.click(view.getByLabelText('The key below'));
+    const priv = view.container.querySelector('.row input') as HTMLInputElement;
+    await fireEvent.input(priv, { target: { value: FAR.path } });
+    invoke.mockImplementationOnce(() => new Promise((resolve) => (found = resolve)));
+    await fireEvent.click(view.getByText('Save for this repository'));
+
+    await ssh.load('/work/other');
+    found(FAR);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(calls.filter((c) => c.cmd === 'ssh_set_repo')).toEqual([]);
+  });
+
+  it('still saves when the key was checked with nothing else opened', async () => {
+    const { view } = await sshPane();
+    await fireEvent.click(view.getByLabelText('The key below'));
+    const priv = view.container.querySelector('.row input') as HTMLInputElement;
+    await fireEvent.input(priv, { target: { value: FAR.path } });
+    await fireEvent.click(view.getByText('Save for this repository'));
+    await waitFor(() => {
+      if (!calls.some((c) => c.cmd === 'ssh_set_repo')) throw new Error('not saved');
+    });
+    expect(calls.find((c) => c.cmd === 'ssh_set_repo')?.args).toMatchObject({ path: '/work/repo' });
+  });
+
+  it('chooses no key made or picked for another repository into this one’s form', async () => {
+    // Generate, or a file chosen with Browse…, answered once the next repository's pane was up:
+    // its form, on the agent, turned to the key, and its next Save wrote the key there.
+    const NEW: SshKey = { ...FAR, path: '/home/dev/.ssh/id_coral', publicPath: '/home/dev/.ssh/id_coral.pub' };
+    for (const how of ['generate', 'browse']) {
+      wire();
+      let answer: (v: unknown) => void = () => undefined;
+      let made = false;
+      const base = invoke.getMockImplementation();
+      invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'ssh_generate') {
+          return new Promise((resolve) => {
+            answer = (v) => {
+              made = true;
+              resolve(v);
+            };
+          });
+        }
+        if (cmd === 'ssh_keys') return made ? [NEW] : [];
+        if (cmd === 'ssh_key_at' && args?.path === NEW.path) return NEW;
+        return base?.(cmd, args);
+      });
+      dialog.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            answer = () => resolve(NEW.path);
+          }) as ReturnType<typeof open>,
+      );
+      const { view, ssh } = await sshPane();
+      if (how === 'generate') {
+        await fireEvent.click(view.getByText('Generate a new key pair'));
+        await fireEvent.click(view.getByText('Generate'));
+      } else {
+        await fireEvent.click(view.getByLabelText('The key below'));
+        await fireEvent.click(view.getByText('Browse…'));
+      }
+      scopes = { ...SCOPES, local: { ...SCOPES.local, signsIn: { kind: 'agent' } } };
+      await ssh.load('/work/other');
+      await tick();
+
+      answer(NEW);
+      await new Promise((r) => setTimeout(r, 20));
+
+      const chosen = view.container.querySelector<HTMLInputElement>('input[name="ssh-choice"]:checked');
+      expect(chosen?.value, how).toBe('agent');
+      cleanup();
+    }
+  });
+
   it('does not show a save of the other repository here, nor save it into this one', async () => {
     // Shown here, the other repository's key reseeded this form, and the next Save wrote it.
-    const theirs = { ...SCOPES, local: { ...SCOPES.local, privateKey: '/keys/theirs' } };
+    const theirs = { ...SCOPES, local: { ...SCOPES.local, signsIn: { kind: 'key', path: '/keys/theirs' } } };
     let finish: (v: unknown) => void = () => undefined;
     const ssh = new SshState();
     await ssh.load('/work/a');
     invoke.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
-    const saving = ssh.saveRepo({ ...SCOPES.local, privateKey: '/keys/theirs' });
+    const saving = ssh.saveRepo({
+      signsIn: { kind: 'key', path: '/keys/theirs' },
+      publicKey: null,
+      credentialHelper: null,
+    });
     await ssh.load('/work/b');
     finish(theirs);
     await saving;
-    expect(ssh.scopes?.local.privateKey).toBeNull();
+    expect(ssh.scopes?.local.signsIn).toEqual({ kind: 'inherit' });
     expect(ssh.done).toBeNull();
     expect(ssh.busy).toBe(false);
   });
@@ -377,8 +517,9 @@ describe('testing a key', () => {
     await fireEvent.click(view.getByText('Test this key'));
     await view.findByText(/cannot read this repository/);
     expect(view.container.textContent).toContain('could not be found');
+    // Inheriting as saved: what git runs here.
     expect(calls.find((c) => c.cmd === 'ssh_test')?.args).toMatchObject({
-      key: { kind: 'agent' },
+      key: { kind: 'asConfigured' },
     });
   });
 
@@ -403,6 +544,36 @@ describe('testing a key', () => {
       if (calls.filter((c) => c.cmd === 'ssh_test').length < 2) throw new Error('not retried');
     });
     expect(asked).toBe(1);
+  });
+
+  it('asks nothing about a host once the repository it was testing is put away', async () => {
+    // The question came up over the start page, and Trust ran the test again in the
+    // repository whose tab had closed.
+    let fail: (e: unknown) => void = () => undefined;
+    let asked = 0;
+    tests = () =>
+      new Promise((_, reject) => {
+        fail = reject;
+      });
+    const { view, ssh } = await sshPane(() => {
+      asked += 1;
+      return Promise.resolve(true);
+    });
+    await fireEvent.click(view.getByText('Test this key'));
+    await waitFor(() => {
+      if (!calls.some((c) => c.cmd === 'ssh_test')) throw new Error('not tested');
+    });
+    ssh.clear();
+
+    fail({
+      code: 'unknown_host_key',
+      message: 'ssh has no record of this host',
+      hostKey: { host: 'example.org', kind: 'ED25519', fingerprint: 'SHA256:host' },
+    });
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(asked).toBe(0);
+    expect(calls.filter((c) => c.cmd === 'ssh_test')).toHaveLength(1);
   });
 });
 
@@ -441,12 +612,23 @@ describe('a profile’s ssh key', () => {
         ...BLANK,
         // Both halves change together; the credential helper is about the host and stays.
         ssh: {
-          privateKey: FAR.path,
-          useAgent: false,
+          signsIn: { kind: 'key', path: FAR.path },
           publicKey: FAR.publicPath,
           credentialHelper: 'store',
         },
       },
+    });
+  });
+});
+
+describe('following the app level', () => {
+  it('clears every override, whatever was read', async () => {
+    // Asked for outright, not a form's edit: a command written in a terminal since goes too.
+    const { ssh } = await sshPane();
+    await ssh.inherit();
+    expect(calls.find((c) => c.cmd === 'ssh_set_repo')?.args).toMatchObject({
+      overrides: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
+      read: null,
     });
   });
 });

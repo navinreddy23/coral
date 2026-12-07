@@ -54,18 +54,28 @@ pub async fn set(
     let app = AppConfig::default();
     let scopes = loc.signing_scopes(&runner, app).await?;
 
-    let overrides = if inherit {
-        SigningOverrides::default()
-    } else {
-        SigningOverrides {
-            format: format.as_deref().map(SigningFormat::parse),
-            key,
-            sign_commits,
-            ..scopes.local.clone()
-        }
+    if inherit {
+        loc.set_signing_local(
+            &runner,
+            &SigningOverrides::default(),
+            scopes.effective.format,
+        )
+        .await?;
+        return loc.signing_scopes(&runner, app).await;
+    }
+    // What is not named stays as it is: written as unset, commits stopped being signed and an
+    // ssh key was handed to openpgp.
+    let named = format.as_deref().map(SigningFormat::parse);
+    let edited = SigningOverrides {
+        format: named.or(scopes.local.format),
+        key: key.or_else(|| scopes.local.key.clone()),
+        sign_commits: sign_commits.or(scopes.local.sign_commits),
+        ..scopes.local.clone()
     };
-    let for_format = overrides.format.unwrap_or(scopes.effective.format);
-    loc.set_signing_local(&runner, &overrides, for_format)
+    // The format git signs with unless one is named: the repository file's own is read over
+    // by its working tree's `config.worktree`, and a key for it was refused.
+    let for_format = named.unwrap_or(scopes.effective.format);
+    loc.edit_signing_local(&runner, &scopes.local, &edited, for_format)
         .await?;
     loc.signing_scopes(&runner, app).await
 }

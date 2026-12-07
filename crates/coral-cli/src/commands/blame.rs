@@ -18,7 +18,8 @@ pub async fn run(
 ) -> Result<Blame, CoralError> {
     let runner = GitRunner::discover().await?;
     let loc = RepoLocation::discover(&runner, path).await?;
-    loc.blame(&runner, rev, file, None, listed).await
+    let file = crate::typed_path::file_from_top(&loc, path, file)?;
+    loc.blame(&runner, rev, &file, None, listed).await
 }
 
 impl crate::output::Human for Blame {

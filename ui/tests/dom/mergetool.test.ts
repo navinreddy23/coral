@@ -171,7 +171,34 @@ describe("the merge tool", () => {
     await fireEvent.click(cont);
     await tick();
     expect(step).toHaveBeenCalledWith("continue", "Parser a and b");
-    expect(used).toHaveBeenCalledOnce();
+    expect(used).toHaveBeenCalledExactlyOnceWith("Parser a and b");
+  });
+
+  it("neither puts right nor lets go of a message for a step answered once another repository is shown", async () => {
+    // The identity was asked over the other tab, written there, and its own merge continued;
+    // and the message edited for this one went.
+    const merge = state([]);
+    let shown = "/repo";
+    vi.spyOn(merge, "path", "get").mockImplementation(() => shown);
+    const step = vi.spyOn(merge, "step").mockImplementation(async () => {
+      shown = "/other";
+      merge.error = "Author identity unknown\n\n*** Please tell me who you are.";
+      return false;
+    });
+    const refused = vi.fn(async () => true);
+    const used = vi.fn();
+    const { container } = render(MergeTool, {
+      props: { merge, onDone: noop, message: () => "Parser a and b", onMessageUsed: used, onRefused: refused },
+    });
+    const cont = [...container.querySelectorAll("header button")].find(
+      (b) => b.textContent?.trim() === "Continue",
+    ) as HTMLButtonElement;
+    await fireEvent.click(cont);
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(step).toHaveBeenCalledOnce();
+    expect(refused).not.toHaveBeenCalled();
+    expect(used).not.toHaveBeenCalled();
   });
 
   it("will not continue while a file is still conflicted", () => {
@@ -356,6 +383,26 @@ describe("the merge tool", () => {
       "Take the version from 3755eae (test conflicts)",
       "Leave it deleted",
     ]);
+  });
+
+  it("says which side deleted a submodule the other moved, rather than that both moved it", async () => {
+    // A submodule one side dropped and the other moved read "main and side moved it to
+    // different commits", over a choice between keeping it and leaving it deleted.
+    for (const [kind, gone, kept] of [
+      ["deleted_by_us", "main", "side"],
+      ["deleted_by_them", "side", "main"],
+    ] as const) {
+      const merge = state([
+        conflicted({ path: "sub", kind, whole: "submodule", deleteModify: true }),
+      ]);
+      const { container, unmount } = render(MergeTool, { props: { merge, onDone: noop } });
+      await fireEvent.click(container.querySelector("button.file") as HTMLButtonElement);
+      const said = container.querySelector(".whole")?.textContent ?? "";
+      expect(said).not.toContain("different commits");
+      expect(said).toContain(`${gone} deleted it`);
+      expect(said).toContain(`${kept} moved it`);
+      unmount();
+    }
   });
 
   it("offers a delete for a file removed on one side", () => {

@@ -612,6 +612,135 @@ async fn take_writes_a_file_as_a_commit_or_a_stash_has_it_and_stages_nothing() {
     );
 }
 
+/// git checks every path before it writes one: taken one at a time, the first was written over
+/// the edit kept in it before the next was refused.
+#[tokio::test]
+async fn take_writes_none_of_its_paths_when_one_is_not_there() {
+    let fixture = TestRepo::new()
+        .write("a.txt", "first\n")
+        .write("b.txt", "first\n")
+        .commit("first");
+    let fixture = fixture
+        .write("a.txt", "second\n")
+        .write("b.txt", "second\n")
+        .commit("second");
+    let fixture = fixture
+        .write("a.txt", "kept\n")
+        .write("u.txt", "untracked\n");
+    fixture.git(["stash", "push", "--quiet", "--include-untracked"]);
+    let fixture = fixture.write("a.txt", "edit\n").write("u.txt", "edit\n");
+    let path = fixture.path().to_str().unwrap().to_owned();
+    let repo = path.as_str();
+
+    let cases: [&[&str]; 2] = [
+        &["take", "HEAD~1", "--path", "a.txt", "--path", "missing"],
+        &[
+            "take", "--stash", "0", "--path", "u.txt", "--path", "missing",
+        ],
+    ];
+    for args in cases {
+        let mut argv_ = vec!["--json", "--repo", repo];
+        argv_.extend_from_slice(args);
+        let out = coral_cli::run(argv(&argv_)).await;
+
+        assert_ne!(out.json["ok"], true, "{}", out.json);
+        for file in ["a.txt", "u.txt"] {
+            assert_eq!(
+                std::fs::read_to_string(fixture.path().join(file)).unwrap(),
+                "edit\n",
+                "{args:?}"
+            );
+        }
+    }
+}
+
+/// A path in neither part of a stash is refused, before anything is written: taken from the
+/// entry, which git restores without the paths it lacks, a file committed since was deleted
+/// with the edits in it.
+#[tokio::test]
+async fn take_refuses_a_path_its_stash_never_had() {
+    let fixture = TestRepo::new().write("t.txt", "first\n").commit("first");
+    let fixture = fixture.write("t.txt", "stashed\n");
+    fixture.git(["stash", "push", "--quiet", "--include-untracked"]);
+    let fixture = fixture.write("later.txt", "committed\n").commit("later");
+    let fixture = fixture.write("later.txt", "edit\n");
+    let path = fixture.path().to_str().unwrap().to_owned();
+
+    let out = coral_cli::run(argv(&[
+        "--json",
+        "--repo",
+        &path,
+        "take",
+        "--stash",
+        "0",
+        "--path",
+        "t.txt",
+        "--path",
+        "later.txt",
+    ]))
+    .await;
+
+    assert_ne!(out.json["ok"], true, "{}", out.json);
+    assert_eq!(
+        std::fs::read_to_string(fixture.path().join("later.txt")).unwrap(),
+        "edit\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.path().join("t.txt")).unwrap(),
+        "first\n"
+    );
+}
+
+/// A folder the stash holds in both its parts is taken from both: from the entry alone, a file
+/// that was new when stashed, and committed since, was deleted rather than written as stashed.
+#[tokio::test]
+async fn take_writes_a_folder_from_both_parts_of_its_stash() {
+    let fixture = TestRepo::new().write("e/t.txt", "first\n").commit("first");
+    let fixture = fixture
+        .write("e/t.txt", "stashed\n")
+        .write("e/u.txt", "new\n");
+    fixture.git(["stash", "push", "--quiet", "--include-untracked"]);
+    let fixture = fixture.write("e/u.txt", "committed\n").commit("later");
+    let path = fixture.path().to_str().unwrap().to_owned();
+
+    let out = coral_cli::run(argv(&[
+        "--json", "--repo", &path, "take", "--stash", "0", "--path", "e",
+    ]))
+    .await;
+
+    assert_eq!(out.json["ok"], true, "{}", out.json);
+    let read = |file: &str| std::fs::read_to_string(fixture.path().join(file)).unwrap();
+    assert_eq!(read("e/t.txt"), "stashed\n");
+    assert_eq!(read("e/u.txt"), "new\n");
+}
+
+/// The top of the work tree, `.`, is a folder like any other: it was refused as a path the stash
+/// never had, where taken from a commit it is every file.
+#[tokio::test]
+async fn take_writes_the_whole_tree_from_a_stash_named_by_its_top() {
+    let fixture = TestRepo::new()
+        .write("t.txt", "first\n")
+        .write("d/a.txt", "first\n")
+        .commit("first");
+    let fixture = fixture
+        .write("t.txt", "stashed\n")
+        .write("d/a.txt", "stashed\n")
+        .write("new.txt", "new\n");
+    fixture.git(["stash", "push", "--quiet", "--include-untracked"]);
+    let path = fixture.path().to_str().unwrap().to_owned();
+
+    let out = coral_cli::run(argv(&[
+        "--json", "--repo", &path, "take", "--stash", "0", "--path", ".",
+    ]))
+    .await;
+
+    assert_eq!(out.json["ok"], true, "{}", out.json);
+    let read = |file: &str| std::fs::read_to_string(fixture.path().join(file)).unwrap();
+    assert_eq!(read("t.txt"), "stashed\n");
+    assert_eq!(read("d/a.txt"), "stashed\n");
+    assert_eq!(read("new.txt"), "new\n");
+}
+
 #[tokio::test]
 async fn a_stash_becomes_a_branch_from_the_command_line() {
     let fixture = TestRepo::new().write("a.txt", "base\n").commit("base");

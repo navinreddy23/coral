@@ -671,17 +671,29 @@ for c in d.get("ssh") or [c for t in d.get("tested", []) for c in t["connections
         got=$(said < "$DIR/tested.json")
         [ "$got" = "$keys" ] || fail "ssh-test --key $who logged '$got'"
     done
+    # A key typed in a subfolder is read from there, as a path is: ssh runs at the top, where
+    # `../../keys/bob` named nothing.
+    mkdir -p "$DIR/logged/sub"
+    (cd "$DIR/logged/sub" && PATH="$DIR/bin:$PATH" "$CORAL" --json ssh-test origin --key ../../keys/bob) \
+        >"$DIR/tested.json" 2>"$DIR/tested.err" || { cat "$DIR/tested.json" "$DIR/tested.err" >&2; fail "ssh-test of a key typed in a subfolder"; }
+    [ "$(said < "$DIR/tested.json")" = "$BOB | $BOB" ] || fail "ssh-test --key ../../keys/bob logged '$(said < "$DIR/tested.json")'"
+    rmdir "$DIR/logged/sub"
     if PATH="$DIR/bin:$PATH" "$CORAL" --repo "$DIR/logged" ssh-test no-such --agent >"$DIR/tested.out" 2>&1; then
         fail "ssh-test of a remote that is not there passed"
     fi
     grep -q "not a remote" "$DIR/tested.out" || fail "ssh-test no-such said '$(cat "$DIR/tested.out")'"
+    # A command of the repository's own that names no key is tested as written, not as a plain
+    # `ssh`: run bare, the agent test read the ~/.ssh/config of whoever runs this, and passed
+    # only because the agent's order happened to be the answer.
     git -C "$DIR/logged" config core.sshCommand "ssh -F $DIR/agent_config"
-    PATH="$DIR/bin:$PATH" "$CORAL" --json --repo "$DIR/logged" ssh-test --agent >"$DIR/tested.json" 2>/dev/null \
-        || fail "ssh-test --agent"
-    [ "$(said < "$DIR/tested.json")" = "$DAVE $BOB | $BOB" ] || fail "ssh-test --agent logged '$(said < "$DIR/tested.json")'"
+    PATH="$DIR/bin:$PATH" "$CORAL" --json --repo "$DIR/logged" ssh-test >"$DIR/tested.json" 2>/dev/null \
+        || fail "ssh-test of the repository's own command"
+    [ "$(said < "$DIR/tested.json")" = "$DAVE $BOB | $BOB" ] || fail "ssh-test logged '$(said < "$DIR/tested.json")'"
+    python3 -c 'import json,sys; c=json.load(sys.stdin)["result"]["tested"][0]["command"]; sys.exit(0 if "agent_config" in c else 1)' \
+        < "$DIR/tested.json" || fail "ssh-test did not run the repository's own command"
     git -C "$DIR/logged" config core.sshCommand "$before"
     [ "$(git -C "$DIR/logged" config core.sshCommand)" = "$before" ] || fail "the test changed the setting"
-    say "ok   ssh-test: bob reads, alice cannot, dave is refused, the agent offers dave then bob"
+    say "ok   ssh-test: bob reads, alice cannot, dave is refused, a key typed in a subfolder is that folder's, the repository's command offers dave then bob"
 
     # 25. Behind the relay git sees what it saw without it: the same exit, output and errors,
     # for a key taken, a wrong account, a refusal, no answer, -q and LogLevel=ERROR.

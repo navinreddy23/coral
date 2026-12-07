@@ -6,7 +6,12 @@ import type { Ancestry } from '../src/ipc/types';
 
 function ref(short: string, kind: PlacedRef['kind']): PlacedRef {
   return {
-    name: kind.kind === 'remote_branch' ? `refs/remotes/${short}` : `refs/heads/${short}`,
+    name:
+      kind.kind === 'remote_branch'
+        ? `refs/remotes/${short}`
+        : kind.kind === 'tag'
+          ? `refs/tags/${short}`
+          : `refs/heads/${short}`,
     short,
     kind,
     target: 'a'.repeat(40),
@@ -83,44 +88,47 @@ describe('checking out what is on a row', () => {
     press(items, 'Checkout topic');
     press(items, 'Checkout v1');
     expect(on.goTo).toHaveBeenCalledTimes(1);
-    expect(on.checkout.mock.calls).toEqual([['v1']]);
+    // By its full name, which detaches at the tag where a branch `v1` would be checked out.
+    expect(on.checkout.mock.calls).toEqual([['refs/tags/v1']]);
   });
 });
 
 describe('bringing a revision into the branch', () => {
   const four = ['Fast-forward', 'Merge', 'Rebase', 'Rebase'];
+  const OID = 'a6493e04'.padEnd(40, '7');
 
   it('offers the same four lines in the same order, whichever way they point', () => {
     for (const where of ['ahead', 'behind', 'diverged'] as Ancestry[]) {
-      const items = combineItems(local('topic'), 'topic', 'master', where, spies());
+      const items = combineItems(local('topic'), OID, 'master', where, spies());
       expect(labels(items).map((l) => l.split(' ')[0]), where).toEqual(four);
     }
   });
 
   it('says nothing about the row the branch is already on', () => {
-    expect(combineItems(local('master'), 'master', 'master', 'same', spies())).toEqual([]);
+    expect(combineItems(local('master'), OID, 'master', 'same', spies())).toEqual([]);
   });
 
   it('fast-forwards the branch to a revision it is behind', () => {
     const on = spies();
-    const items = combineItems(local('topic'), 'topic', 'master', 'ahead', on);
+    const items = combineItems(local('topic'), OID, 'master', 'ahead', on);
     press(items, 'Fast-forward master to topic');
     expect(on.merge.mock.calls, 'a merge git will only take as a fast-forward').toEqual([
-      ['topic', true],
+      ['refs/heads/topic', true],
     ]);
   });
 
   it('fast-forwards a branch the other way, without checking it out', () => {
     const on = spies();
-    const items = combineItems(local('topic'), 'topic', 'master', 'behind', on);
+    const items = combineItems(local('topic'), OID, 'master', 'behind', on);
     press(items, 'Fast-forward topic to master');
-    expect(on.fastForwardBranch.mock.calls).toEqual([['topic', 'master']]);
+    // To the branch by its full name, which a tag called `master` cannot stand in for.
+    expect(on.fastForwardBranch.mock.calls).toEqual([['topic', 'refs/heads/master']]);
   });
 
   it('moves a tag rather than fast-forwarding it, and marks that as destructive', () => {
     // Git moves a tag by replacing it, and whoever has fetched the old one keeps it.
     const on = spies();
-    const items = combineItems(tag('v1.0.0'), 'v1.0.0', 'master', 'behind', on);
+    const items = combineItems(tag('v1.0.0'), OID, 'master', 'behind', on);
     const line = items.find((i) => i.kind === 'item' && i.label.startsWith('Fast-forward v1.0.0'));
     expect(line?.kind === 'item' && line.danger).toBe(true);
     press(items, 'Fast-forward v1.0.0 to master…');
@@ -131,26 +139,43 @@ describe('bringing a revision into the branch', () => {
     // It read "Fast-forward master to v1.0.0" on an up-to-date master, which git refuses
     // because master is the one in front. A menu whose items come and go cannot be learnt, so
     // the line stays and explains itself.
-    const behind = combineItems(null, 'a1b2c3d4', 'master', 'behind', spies());
+    const behind = combineItems(null, OID, 'master', 'behind', spies());
     const first = behind[0];
     expect(first?.kind === 'item' && first.disabled).toBe(true);
     // Without the branch name, which the label beside it carries: with it, the reason was
     // elided out of the row on any branch not called "master".
     expect(first?.kind === 'item' && first.hint).toBe('already past it');
 
-    const apart = combineItems(null, 'a1b2c3d4', 'master', 'diverged', spies());
+    const apart = combineItems(null, OID, 'master', 'diverged', spies());
     expect(apart[0]?.kind === 'item' && apart[0].hint).toBe('they have diverged');
   });
 
+  it('names a commit with no ref by its whole id, which no branch can be taken for', () => {
+    // Abbreviated, a branch called `a6493e04` was merged in its place, and in a large
+    // repository a prefix more than one commit shares named none.
+    const on = spies();
+    const items = combineItems(null, OID, 'master', 'diverged', on);
+    press(items, 'Merge a6493e04 into master');
+    press(items, 'Rebase master onto a6493e04');
+    press(items, 'Rebase master onto a6493e04, interactively');
+    expect(on.merge.mock.calls).toEqual([[OID, false]]);
+    expect(on.rebase.mock.calls).toEqual([[OID]]);
+    expect(on.rebaseInteractively.mock.calls).toEqual([[OID]]);
+
+    const ahead = spies();
+    press(combineItems(null, OID, 'master', 'ahead', ahead), 'Fast-forward master to a6493e04');
+    expect(ahead.merge.mock.calls).toEqual([[OID, true]]);
+  });
+
   it('disables every line that acts while something is already running', () => {
-    const items = combineItems(local('topic'), 'topic', 'master', 'ahead', spies(true));
+    const items = combineItems(local('topic'), OID, 'master', 'ahead', spies(true));
     expect(items.every((i) => i.kind === 'item' && i.disabled)).toBe(true);
   });
 
   it('refuses a merge or a plain rebase of what the branch already holds, and says why', () => {
     // Merging an ancestor is "Already up to date", and a plain rebase onto one flattens any
     // merge made since into replayed commits.
-    const items = combineItems(local('topic'), 'topic', 'master', 'behind', spies());
+    const items = combineItems(local('topic'), OID, 'master', 'behind', spies());
     for (const label of ['Merge topic into master', 'Rebase master onto topic']) {
       const line = items.find((i) => i.kind === 'item' && i.label === label);
       expect(line?.kind === 'item' && line.disabled, label).toBe(true);
@@ -162,9 +187,9 @@ describe('bringing a revision into the branch', () => {
     // It lists every commit made since, which is how anybody edits their history since a
     // release.
     const on = spies();
-    const items = combineItems(tag('v1.0.0'), 'v1.0.0', 'master', 'behind', on);
+    const items = combineItems(tag('v1.0.0'), OID, 'master', 'behind', on);
     press(items, 'Rebase master onto v1.0.0, interactively');
-    expect(on.rebaseInteractively.mock.calls).toEqual([['v1.0.0']]);
+    expect(on.rebaseInteractively.mock.calls).toEqual([['refs/tags/v1.0.0']]);
   });
 });
 

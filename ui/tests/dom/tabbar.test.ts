@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import { render, waitFor } from '@testing-library/svelte';
+import { cleanup, render, waitFor } from '@testing-library/svelte';
 import { fireEvent } from '@testing-library/dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
@@ -14,6 +14,36 @@ vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
 
 import TabBar from '../../src/app/TabBar.svelte';
 import { TabsState, type Session } from '../../src/state/tabs.svelte';
+import { flushSync } from 'svelte';
+import { closesOnEscape, modal } from '../../src/app/modal';
+
+// A bar left from one test, and its menus and pickers, heard the next one's keys.
+afterEach(cleanup);
+
+/**
+ * A sheet open beneath, as Preferences is: on the stack, and closing on Escape.
+ *
+ * A key the user presses runs Svelte's update between one listener and the next, which a
+ * dispatched one does not: so a popup closed by an earlier listener had left the stack by the
+ * time the sheet's heard the key. The flush just before the sheet's listener does the same.
+ */
+function sheetBeneath() {
+  const sheet = document.createElement('div');
+  document.body.append(sheet);
+  const close = vi.fn();
+  const flush = () => flushSync();
+  window.addEventListener('keydown', flush);
+  const detach = [modal(sheet), closesOnEscape(close)(sheet)];
+  return {
+    close,
+    done: () => {
+      for (const d of detach.reverse()) d();
+      window.removeEventListener('keydown', flush);
+      sheet.remove();
+    },
+  };
+}
+
 
 const GROUP = 7;
 
@@ -255,6 +285,33 @@ describe('the tab search', () => {
     expect(container.querySelector('.finder')).toBeNull();
   });
 
+  it('closes on Escape from a row of the list', async () => {
+    const { container } = bar();
+    await open(container);
+    const row = container.querySelector('.finder li button') as HTMLButtonElement;
+    row.focus();
+
+    await fireEvent.keyDown(row, { key: 'Escape' });
+    expect(container.querySelector('.finder')).toBeNull();
+  });
+
+  it('closes alone on Escape over a sheet', async () => {
+    const { container } = bar();
+    const beneath = sheetBeneath();
+    try {
+      await open(container);
+      const field = container.querySelector('.finder input') as HTMLInputElement;
+      // Taken: a key the user presses lets the search close and leave the stack before the
+      // window hears it, and the sheet beneath then took it as its own.
+      expect(await fireEvent.keyDown(field, { key: 'Escape' })).toBe(false);
+
+      expect(container.querySelector('.finder')).toBeNull();
+      expect(beneath.close).not.toHaveBeenCalled();
+    } finally {
+      beneath.done();
+    }
+  });
+
   it('closes a tab from the list without leaving the search', async () => {
     const { container } = bar();
     await open(container);
@@ -380,6 +437,34 @@ describe('the picture on a tab', () => {
       const call = invoke.mock.calls.filter(([cmd]) => cmd === 'tab_icon').at(-1);
       expect(call?.[1]).toEqual({ id: 3, icon: null });
     });
+  });
+});
+
+describe('the icon picker over a sheet', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    invoke.mockImplementation(async () => session());
+  });
+
+  it('closes alone on Escape', async () => {
+    const { container } = bar();
+    const beneath = sheetBeneath();
+    try {
+      await fireEvent.contextMenu(chipFor(container, 'gamma'));
+      const change = [...container.querySelectorAll('.menu .label')].find(
+        (e) => e.textContent?.trim() === 'Change icon…',
+      ) as HTMLElement;
+      await fireEvent.click(change);
+      const cell = container.querySelector('.picker .cell') as HTMLElement;
+      expect(cell).toBeTruthy();
+
+      // Taken, as in the search: otherwise the sheet beneath heard it once the picker had gone.
+      expect(await fireEvent.keyDown(document.activeElement ?? cell, { key: 'Escape' })).toBe(false);
+      expect(container.querySelector('.picker')).toBeNull();
+      expect(beneath.close).not.toHaveBeenCalled();
+    } finally {
+      beneath.done();
+    }
   });
 });
 

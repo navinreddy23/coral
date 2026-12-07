@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { modal } from './modal';
+  import { closesOnEscape, modal } from './modal';
   import Icon from './Icon.svelte';
   import Close from './Close.svelte';
   import Menu, { type MenuItem } from './Menu.svelte';
   import TabMark, { TAB_ICONS } from './TabMark.svelte';
   import { laneColour } from './lane';
+  import { menuOpen } from './menus';
   import { TabsState, type GroupColour, type Tab, type TabGroup, type TabIcon } from '../state/tabs.svelte';
 
   const { tabs, onOpen, onCloseNew, newTab, onAsk, onPick }: {
@@ -94,11 +95,8 @@
   }
 
   function searchKey(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
-      searching = false;
-      return;
-    }
     if (event.key === 'Enter') {
+      event.preventDefault();
       const first = found[0];
       if (first) {
         onPick();
@@ -244,6 +242,11 @@
    */
   let picking = $state<Tab | null>(null);
   let pickAt = $state({ left: 0, top: 0 });
+
+  // A question puts these away as it does a menu: drawn above it, they took its first click,
+  // and Escape in either answered it unseen.
+  $effect(() => (searching ? menuOpen(() => (searching = false)) : undefined));
+  $effect(() => (picking === null ? undefined : menuOpen(() => (picking = null))));
 
   function pickIcon(tab: Tab, icon: TabIcon | null) {
     picking = null;
@@ -456,7 +459,7 @@
 
 {#if searching}
   <div class="scrim" role="presentation" onclick={() => (searching = false)}></div>
-  <div class="finder" role="dialog" {@attach modal} aria-modal="true" aria-label="Search tabs" style:right="{anchor.right}px" style:top="{anchor.top}px">
+  <div class="finder" role="dialog" {@attach modal} {@attach closesOnEscape(() => (searching = false))} aria-modal="true" aria-label="Search tabs" style:right="{anchor.right}px" style:top="{anchor.top}px">
     <input
       bind:this={field}
       bind:value={query}
@@ -498,15 +501,12 @@
   </div>
 {/if}
 
-<svelte:window
-  bind:innerWidth={windowWidth}
-  onkeydown={(e) => (e.key === 'Escape' && picking ? (picking = null) : null)}
-/>
+<svelte:window bind:innerWidth={windowWidth} />
 
 {#if picking}
   {@const tab = picking}
   <div class="scrim" role="presentation" onclick={() => (picking = null)}></div>
-  <div class="picker" role="dialog" {@attach modal} aria-modal="true" aria-label="Icon for {title(tab)}" style:left="{pickAt.left}px" style:top="{pickAt.top}px">
+  <div class="picker" role="dialog" {@attach modal} {@attach closesOnEscape(() => (picking = null))} aria-modal="true" aria-label="Icon for {title(tab)}" style:left="{pickAt.left}px" style:top="{pickAt.top}px">
     <p class="heading">Icon for {title(tab)}</p>
     <div class="grid" style:--hue={hueOf(tab)}>
       {#each TAB_ICONS as choice (choice.id)}

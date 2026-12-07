@@ -176,6 +176,15 @@ impl GixCommitStream {
             .collect()
     }
 
+    // A symbolic ref naming a ref that is not there, as `origin/HEAD` is once a prune took the
+    // branch it named: git ignores it ("ignoring broken ref"), and the graph refused to draw at
+    // all. One naming a ref whose commit cannot be read leaves that ref to be reported.
+    fn dangling(repo: &gix::Repository, reference: &gix::Reference<'_>) -> bool {
+        reference.target().try_name().is_some_and(|target| {
+            matches!(repo.try_find_reference(target.as_partial_name()), Ok(None))
+        })
+    }
+
     /// Every ref that resolves to a commit, less `except`, plus HEAD.
     ///
     /// Refs are filtered by object kind because the kernel carries tags that peel to trees and
@@ -211,7 +220,7 @@ impl GixCommitStream {
             // out rather than refused, as the older ones walked from its reflog below are.
             let stash = name == "refs/stash";
             let Ok(id) = reference.peel_to_id() else {
-                if !stash {
+                if !stash && !Self::dangling(repo, &reference) {
                     unreadable.push(name);
                 }
                 continue;

@@ -2,8 +2,6 @@ use std::path::Path;
 
 use coral_core::CoralError;
 use coral_core::ops::OpOutcome;
-use coral_core::process::GitRunner;
-use coral_core::repo::RepoLocation;
 use coral_core::sequence::Rewrite;
 
 /// The edits the commit menu offers, as clap sees them.
@@ -45,13 +43,20 @@ pub async fn run(
         Kind::MoveOlder => Rewrite::MoveOlder,
     };
 
-    let runner = GitRunner::discover().await?;
-    let loc = RepoLocation::discover(&runner, repo).await?;
     // git runs this binary as its sequence editor, the same self-invocation the credential
     // helper uses; a packaged application cannot assume coral is on the PATH.
     let binary = std::env::current_exe().map_err(|e| CoralError::Protocol {
         label: "rewrite",
         detail: format!("could not find this executable: {e}"),
     })?;
-    loc.rewrite_commit(&runner, rev, &rewrite, &binary).await
+    let label = match kind {
+        Kind::Drop => format!("drop {rev}"),
+        Kind::Reword => format!("reword {rev}"),
+        Kind::MoveNewer => format!("move {rev} up"),
+        Kind::MoveOlder => format!("move {rev} down"),
+    };
+    super::write::journaled(repo, &label, |runner, loc| async move {
+        loc.rewrite_commit(&runner, rev, &rewrite, &binary).await
+    })
+    .await
 }

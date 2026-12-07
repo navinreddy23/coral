@@ -47,6 +47,8 @@ pub async fn difftool(
     rev: Option<String>,
 ) -> Result<Started, CoralError> {
     let (runner, loc) = open(path).await?;
+    let file = crate::typed_path::file_from_top(&loc, path, file)?;
+    let file = file.as_str();
     let compared = match (rev, staged) {
         (Some(rev), _) => Compared::Commit(rev),
         (None, true) => Compared::Staged,
@@ -65,6 +67,8 @@ pub async fn difftool(
 /// A repository with no merge tool configured, or a git that cannot be started.
 pub async fn mergetool(path: &Path, file: &str) -> Result<Started, CoralError> {
     let (runner, loc) = open(path).await?;
+    let file = crate::typed_path::file_from_top(&loc, path, file)?;
+    let file = file.as_str();
     loc.open_mergetool(&runner, file).await?;
     Ok(Started {
         tool: "merge".to_owned(),

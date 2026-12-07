@@ -5,6 +5,8 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import type { GroupColour, Session, TabIcon } from '../state/tabs.svelte';
 import type {
   Ancestry,
+  ForcePlan,
+  Lease,
   AutoFetch,
   Blame,
   ListedCommits,
@@ -113,6 +115,18 @@ export function repoRefs(path: string): Promise<PlacedRef[]> {
  */
 export function revAncestry(path: string, rev: string): Promise<Ancestry> {
   return invoke<Ancestry>('rev_ancestry', { path, rev });
+}
+
+/**
+ * A forced push of `branch` to `remote`, or of the branch checked out where a push of it goes,
+ * read once: the force is then sent as it was read. Null when there is no such push to make.
+ */
+export function forcePlan(
+  path: string,
+  remote: string | null,
+  branch: string | null,
+): Promise<ForcePlan | null> {
+  return invoke<ForcePlan | null>('force_plan', { path, remote, branch });
 }
 
 /** Whether the branch has a merge its upstream lacks, which a rebase pull would flatten. */
@@ -395,6 +409,8 @@ export type Action =
       mode: 'ffOnly' | 'merge' | 'rebase';
       /** Stash uncommitted work around the pull and put it back after. */
       autostash?: boolean;
+      /** The branch the pull is for: refused with another checked out when it runs. */
+      into?: string;
     }
   | {
       kind: 'push';
@@ -405,21 +421,23 @@ export type Action =
       /** Send every tag as well. Tags travel only when they are asked for. */
       tags: boolean;
       /**
-       * Overwrite what is on the remote, provided nothing has moved it since it was last
-       * fetched. Always `--force-with-lease`; there is no bare force anywhere in Coral.
+       * Overwrite a tag on the remote, provided nothing has moved it since it was read there.
+       * A branch is forced only by `forcePush`, on a lease that was read and shown.
        */
       forceWithLease: boolean;
       /** Remove the named ref from the remote instead of updating it. */
       delete: boolean;
     }
+  /** Replace a branch on a remote with what it was when the plan was read, if nothing moved. */
+  | { kind: 'forcePush'; lease: Lease }
   | { kind: 'checkout'; rev: string }
   | { kind: 'branchCreate'; name: string; at: string | null; checkout: boolean }
   | { kind: 'branchDelete'; name: string; force: boolean }
   /** Several branches as one undoable step: `merged` with `-d`, `unmerged` with `-D`. */
   | { kind: 'branchDeleteMany'; merged: string[]; unmerged: string[] }
   | { kind: 'branchRename'; from: string; to: string }
-  | { kind: 'merge'; rev: string; mode: 'auto' | 'noFf' | 'ffOnly' | 'squash' }
-  | { kind: 'rebase'; onto: string; from?: string | null }
+  | { kind: 'merge'; rev: string; mode: 'auto' | 'noFf' | 'ffOnly' | 'squash'; into?: string }
+  | { kind: 'rebase'; onto: string; from?: string | null; into?: string }
   | { kind: 'cherryPick'; revs: string[]; commit: boolean; mainline?: number }
   | { kind: 'revert'; revs: string[]; mainline?: number }
   | {
@@ -971,15 +989,23 @@ export function signingRead(path: string): Promise<SigningScopes> {
   return invoke<SigningScopes>('signing_read', { path });
 }
 
-export function signingSetApp(path: string, config: SigningConfig): Promise<SigningScopes> {
-  return invoke<SigningScopes>('signing_set_app', { path, config });
+/** `read` is what the form was filled from, so only what it changed is written; null writes all. */
+export function signingSetApp(
+  path: string,
+  config: SigningConfig,
+  read: SigningConfig | null,
+): Promise<SigningScopes> {
+  return invoke<SigningScopes>('signing_set_app', { path, config, read });
 }
 
+/** `shown` is the format the form showed, which a program it leaves unnamed is for. */
 export function signingSetRepo(
   path: string,
   overrides: SigningOverrides,
+  read: SigningOverrides | null,
+  shown: SigningFormat,
 ): Promise<SigningScopes> {
-  return invoke<SigningScopes>('signing_set_repo', { path, overrides });
+  return invoke<SigningScopes>('signing_set_repo', { path, overrides, read, shown });
 }
 
 export function signingKeys(format: SigningFormat, program: string): Promise<SigningKey[]> {
@@ -1004,12 +1030,17 @@ export function sshReadApp(): Promise<SshConfig> {
   return invoke<SshConfig>('ssh_read_app');
 }
 
-export function sshSetApp(path: string, config: SshConfig): Promise<SshScopes> {
-  return invoke<SshScopes>('ssh_set_app', { path, config });
+/** `read` is what the form was filled from, so only what it changed is written; null writes all. */
+export function sshSetApp(path: string, config: SshConfig, read: SshConfig | null): Promise<SshScopes> {
+  return invoke<SshScopes>('ssh_set_app', { path, config, read });
 }
 
-export function sshSetRepo(path: string, overrides: SshOverrides): Promise<SshScopes> {
-  return invoke<SshScopes>('ssh_set_repo', { path, overrides });
+export function sshSetRepo(
+  path: string,
+  overrides: SshOverrides,
+  read: SshOverrides | null,
+): Promise<SshScopes> {
+  return invoke<SshScopes>('ssh_set_repo', { path, overrides, read });
 }
 
 export function sshKeys(): Promise<SshKey[]> {

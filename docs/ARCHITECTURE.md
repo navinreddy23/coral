@@ -240,14 +240,19 @@ back, and otherwise every undo of a pull would be refused within ten minutes.
 **Forcing is always `--force-with-lease`.** There is no bare `--force` in the engine or the
 CLI. The lease refuses when the remote branch has moved since we last saw it, which is exactly
 when a plain force would destroy someone else's work. A rejected ref is reported per-ref, not
-raised as an error.
+raised as an error. A branch is forced only through `lease.rs`, by the window and the CLI
+alike, and `push()` refuses any other forced branch: the remote-tracking
+value and the branch's tip are read once, shown, and pushed as read, `--force-with-lease=
+refs/heads/<b>:<read> <remote> <tip>:refs/heads/<b>`, so a fetch while the question is open
+turns the force into "stale info" rather than letting it through.
 
 **There is no embedded SSH implementation**: `ssh`, `ssh-agent` and `~/.ssh/config` do the
 work. Choosing *which* key is configuration, and is layered per repository exactly as signing
 is — an app-level default in the user's own git config, overridden per repository. Using the
 agent means writing *nothing*, since an empty `core.sshCommand` still shadows whatever the user
 set by hand — except for one repository that wants the agent where every other is pinned, which
-writes a local command of plain `ssh`, read before the global pin.
+writes a local command of plain `ssh`, read before the global pin. A command Coral did not
+write is read as the user's own, run as it is by a key test, and never rewritten by a save.
 
 Pinning a key writes `core.sshCommand` with **both** `IdentitiesOnly=yes` and `-F none`, and
 neither is optional. The first stops the agent offering everything it holds. The second stops
@@ -376,7 +381,7 @@ sorted by row, so stepping through them moves down the list rather than about it
 the graph's keys on itself (`ui/src/state/shortcuts.ts`, dispatched in `App.svelte`), because
 its million rows are kept out of the tab order. A list that has the focus takes its own arrows
 before the window hears them (`ui/src/app/rows.ts`), an open file takes its scrolling keys, and
-the overlays mark themselves `role="dialog"` so Escape closes the top one first, and hold the
+the overlays mark themselves `role="dialog"` so Escape closes the top one alone, and hold the
 focus while open (`ui/src/app/modal.ts`). F6 moves between the panes (`ui/src/app/region.ts`);
 whatever closes hands the focus back to where it was.
 

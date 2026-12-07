@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { modal } from './modal';
+  import { closesOnEscape, modal } from './modal';
   import { handBackFocus } from './handback.svelte';
   import { rankCommand } from './palette';
 
@@ -10,6 +10,13 @@
     /** Where it came from — "Branch", "Remote", "Stash" — shown to the right. */
     group: string;
     run: () => void;
+    /**
+     * Opens a view of its own, which a sheet the palette is over is drawn above: there it
+     * took the keys out of sight, so it is not offered.
+     */
+    opens?: boolean;
+    /** Acts on or shows the open repository, so the start page, which has none, leaves it out. */
+    needsRepository?: boolean;
   }
 
   const {
@@ -55,8 +62,11 @@
   }
 
   function onKey(event: KeyboardEvent) {
-    if (event.key === 'Escape') onClose();
-    else if (event.key === 'Enter') choose(matches[cursor]);
+    if (event.key === 'Escape') {
+      // Taken, so a dialog beneath does not close on the same key.
+      event.preventDefault();
+      onClose();
+    } else if (event.key === 'Enter') choose(matches[cursor]);
     else if (event.key === 'ArrowDown') cursor = Math.min(matches.length - 1, cursor + 1);
     else if (event.key === 'ArrowUp') cursor = Math.max(0, cursor - 1);
     else return;
@@ -70,7 +80,7 @@
   <!-- Stops a click inside the panel reaching the scrim and closing it. -->
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_interactive_supports_focus -->
-  <div class="panel" role="dialog" {@attach modal} aria-modal="true" aria-label="Command palette" onclick={(e) => e.stopPropagation()}>
+  <div class="panel" role="dialog" {@attach modal} {@attach closesOnEscape(onClose)} aria-modal="true" data-layer="palette" aria-label="Command palette" onclick={(e) => e.stopPropagation()}>
     <input
       bind:this={input}
       bind:value={query}

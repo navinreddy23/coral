@@ -10,7 +10,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 pub use crate::config::AppConfig;
 
-use crate::config::Scope;
+use crate::config::{OPENPGP_PROGRAM, Scope};
 use crate::error::CoralError;
 use crate::process::GitRunner;
 use crate::repo::RepoLocation;
@@ -114,6 +114,15 @@ impl SigningOverrides {
     }
 }
 
+/// The program each format signs with at one level, empty for git's default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
+pub struct SigningPrograms {
+    pub openpgp: String,
+    pub x509: String,
+    pub ssh: String,
+}
+
 /// Signing as it stands for one repository: what will happen, what it inherits, what it sets.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "types.ts"))]
@@ -125,6 +134,11 @@ pub struct SigningScopes {
     pub global: SigningConfig,
     /// What this repository sets for itself.
     pub local: SigningOverrides,
+    /// Each format's program as git runs it here: git keeps one per format, and a form switched
+    /// to another shows that format's own.
+    pub effective_programs: SigningPrograms,
+    /// Each format's program at the app level.
+    pub global_programs: SigningPrograms,
 }
 
 impl RepoLocation {
@@ -145,15 +159,13 @@ impl RepoLocation {
         let effective = self.read_signing(runner, Scope::Effective(app)).await?;
         let global = self.read_signing(runner, Scope::App(app)).await?;
 
-        let format = effective.format;
-        let program_key = format!("gpg.{}.program", format.config_value());
         let local = SigningOverrides {
             format: self
                 .config_get(runner, Scope::Repository, "gpg.format")
                 .await?
                 .map(|v| SigningFormat::parse(&v)),
             program: self
-                .config_get(runner, Scope::Repository, &program_key)
+                .program_in(runner, Scope::Repository, effective.format)
                 .await?,
             key: self
                 .config_get(runner, Scope::Repository, "user.signingkey")
@@ -172,6 +184,8 @@ impl RepoLocation {
             effective,
             global,
             local,
+            effective_programs: self.programs_in(runner, Scope::Effective(app)).await?,
+            global_programs: self.programs_in(runner, Scope::App(app)).await?,
         })
     }
 
@@ -186,26 +200,33 @@ impl RepoLocation {
         config: &SigningConfig,
     ) -> Result<(), CoralError> {
         let at = Scope::App(app);
-        let program_key = format!("gpg.{}.program", config.format.config_value());
-        self.config_put(runner, at, "gpg.format", Some(config.format.config_value()))
-            .await?;
-        self.config_put(runner, at, &program_key, some_unless_empty(&config.program))
-            .await?;
-        self.config_put(
-            runner,
-            at,
-            "user.signingkey",
-            some_unless_empty(&config.key),
-        )
-        .await?;
-        self.config_put(
-            runner,
-            at,
-            "commit.gpgsign",
-            Some(bool_str(config.sign_commits)),
-        )
-        .await?;
-        self.config_put(runner, at, "tag.gpgSign", Some(bool_str(config.sign_tags)))
+        let program = self.program_key(runner, at, config.format).await?;
+        self.save_signing(runner, at, &app_entries(config, &program), None)
+            .await
+    }
+
+    /// Saves a form of the app-level settings: only what `edited` changes from `read`, what
+    /// the form was filled from. A setting changed elsewhere since is left as it now is, and a
+    /// program left as read is no change, whatever the format: it was read under the old one.
+    ///
+    /// # Errors
+    /// Propagates git failures.
+    pub async fn edit_signing_global(
+        &self,
+        runner: &GitRunner,
+        app: AppConfig<'_>,
+        read: &SigningConfig,
+        edited: &SigningConfig,
+    ) -> Result<(), CoralError> {
+        let at = Scope::App(app);
+        let was = self.program_key(runner, at, read.format).await?;
+        let program = if edited.program == read.program {
+            was.clone()
+        } else {
+            self.program_key(runner, at, edited.format).await?
+        };
+        let read = app_entries(read, &was);
+        self.save_signing(runner, at, &app_entries(edited, &program), Some(&read))
             .await
     }
 
@@ -222,37 +243,153 @@ impl RepoLocation {
         overrides: &SigningOverrides,
         format: SigningFormat,
     ) -> Result<(), CoralError> {
-        let at = Scope::Repository;
-        let program_key = format!("gpg.{}.program", format.config_value());
-        self.config_put(
-            runner,
-            at,
-            "gpg.format",
-            overrides.format.map(SigningFormat::config_value),
-        )
-        .await?;
-        self.config_put(
-            runner,
-            at,
-            &program_key,
-            overrides.program.as_deref().and_then(some_unless_empty),
-        )
-        .await?;
-        self.config_put(
-            runner,
-            at,
-            "user.signingkey",
-            overrides.key.as_deref().and_then(some_unless_empty),
-        )
-        .await?;
-        self.config_put(
-            runner,
-            at,
-            "commit.gpgsign",
-            overrides.sign_commits.map(bool_str),
-        )
-        .await?;
-        self.config_put(runner, at, "tag.gpgSign", overrides.sign_tags.map(bool_str))
+        let program = self.program_key(runner, Scope::Repository, format).await?;
+        let mut entries = local_entries(overrides, &program);
+        if overrides.is_empty() {
+            let named: Vec<String> = entries.iter().map(|(key, _)| key.clone()).collect();
+            let others = self.programs_set_here(runner, &named).await?;
+            entries.extend(others.into_iter().map(|key| (key, None)));
+            // Only what the repository's own file sets: signing turned on by a file it includes
+            // is that file's, and asking to clear it refused the whole of following the app.
+            let mut own = Vec::with_capacity(entries.len());
+            for entry in entries {
+                if self
+                    .config_sets(runner, Scope::Repository, &entry.0)
+                    .await?
+                {
+                    own.push(entry);
+                }
+            }
+            // The working tree's own `config.worktree` is one of them, read as unset by the
+            // file a save writes: dropped from the save as unchanged, git went on reading it.
+            let cleared: Vec<(&str, bool)> =
+                own.iter().map(|(key, _)| (key.as_str(), true)).collect();
+            self.config_writable(runner, Scope::Repository, &cleared)
+                .await?;
+            entries = own;
+        }
+        self.save_signing(runner, Scope::Repository, &entries, None)
+            .await
+    }
+
+    // Following the app level again drops every format's program the repository sets, not only
+    // the one in effect: another's left behind came back with the next change of format. One a
+    // file the repository includes sets is that file's, and asking to clear it refused the lot.
+    async fn programs_set_here(
+        &self,
+        runner: &GitRunner,
+        named: &[String],
+    ) -> Result<Vec<String>, CoralError> {
+        let mut set = Vec::new();
+        for format in [
+            SigningFormat::OpenPgp,
+            SigningFormat::X509,
+            SigningFormat::Ssh,
+        ] {
+            let key = self.program_key(runner, Scope::Repository, format).await?;
+            let other = other_name(&key, None).map(|(other, _)| other);
+            for key in std::iter::once(key).chain(other) {
+                if !named.contains(&key)
+                    && !set.contains(&key)
+                    && self.config_sets(runner, Scope::Repository, &key).await?
+                {
+                    set.push(key);
+                }
+            }
+        }
+        Ok(set)
+    }
+
+    /// Refuses, writing nothing, what [`Self::edit_signing_local`] would refuse.
+    ///
+    /// # Errors
+    /// [`CoralError::Refused`] as the save would be; otherwise git failures.
+    pub async fn signing_local_writable(
+        &self,
+        runner: &GitRunner,
+        read: &SigningOverrides,
+        edited: &SigningOverrides,
+        format: SigningFormat,
+    ) -> Result<(), CoralError> {
+        let (read, entries) = self.local_edit(runner, read, edited, format).await?;
+        self.config_changes(runner, Scope::Repository, &changed(&entries, Some(&read)))
+            .await
+            .map(|_| ())
+    }
+
+    /// Saves a form of this repository's overrides, as [`Self::edit_signing_global`] does.
+    ///
+    /// # Errors
+    /// Propagates git failures.
+    pub async fn edit_signing_local(
+        &self,
+        runner: &GitRunner,
+        read: &SigningOverrides,
+        edited: &SigningOverrides,
+        format: SigningFormat,
+    ) -> Result<(), CoralError> {
+        let (read, entries) = self.local_edit(runner, read, edited, format).await?;
+        self.save_signing(runner, Scope::Repository, &entries, Some(&read))
+            .await
+    }
+
+    // The entries of this repository's overrides as a form read them and as it sends them
+    // back, a program left as read under the name it was read under.
+    async fn local_edit<'a>(
+        &self,
+        runner: &GitRunner,
+        read: &'a SigningOverrides,
+        edited: &'a SigningOverrides,
+        format: SigningFormat,
+    ) -> Result<(Entries<'a>, Entries<'a>), CoralError> {
+        self.refuse_another_format(runner, format).await?;
+        let read_format = read.format.unwrap_or(format);
+        let was = self
+            .program_key(runner, Scope::Repository, read_format)
+            .await?;
+        let program = if edited.program == read.program {
+            was.clone()
+        } else {
+            self.program_key(runner, Scope::Repository, format).await?
+        };
+        Ok((local_entries(read, &was), local_entries(edited, &program)))
+    }
+
+    // A form for another format than the working tree's own `config.worktree` sets, which git
+    // reads over the repository's file: a key picked or generated in an OpenPGP form there was
+    // saved as no change of format, and git handed it to ssh.
+    async fn refuse_another_format(
+        &self,
+        runner: &GitRunner,
+        format: SigningFormat,
+    ) -> Result<(), CoralError> {
+        if !self.config_worktree_sets(runner, "gpg.format").await? {
+            return Ok(());
+        }
+        let set = self.config_get_here(runner, "gpg.format").await?;
+        if set.is_none_or(|set| SigningFormat::parse(&set) == format) {
+            return Ok(());
+        }
+        Err(CoralError::Refused {
+            label: "save",
+            detail: "gpg.format is set in this working tree's own config.worktree, which git \
+                     reads over this repository's; change it there"
+                .to_owned(),
+        })
+    }
+
+    // With what a form read, only the settings it changes: it sends back every one it shows,
+    // and one changed in a terminal since it was filled is the newer word on that setting.
+    // The app level alone reads a key a conditional include sets as unset, and the `false`
+    // sent back for it, written after the include, turned signing off everywhere it was for.
+    async fn save_signing(
+        &self,
+        runner: &GitRunner,
+        scope: Scope<'_>,
+        entries: &[(String, Option<&str>)],
+        read: Option<&[(String, Option<&str>)]>,
+    ) -> Result<(), CoralError> {
+        self.config_save(runner, scope, &changed(entries, read))
             .await
     }
 
@@ -278,13 +415,7 @@ impl RepoLocation {
                 .await?
                 .unwrap_or_default(),
         );
-        // Per-format overrides win: `gpg.ssh.program` is how ssh signing is pointed at a
-        // different binary, and reading only `gpg.program` would report the wrong one.
-        let per_format = format!("gpg.{}.program", format.config_value());
-        let mut program = self.config_get(runner, scope, &per_format).await?;
-        if program.is_none() && format == SigningFormat::OpenPgp {
-            program = self.config_get(runner, scope, "gpg.program").await?;
-        }
+        let program = self.program_in(runner, scope, format).await?;
 
         Ok(SigningConfig {
             format,
@@ -303,6 +434,131 @@ impl RepoLocation {
                 .is_some_and(|v| crate::config::truthy(&v)),
         })
     }
+}
+
+impl RepoLocation {
+    // The program is kept per format: `gpg.ssh.program` is how ssh signing is pointed at a
+    // different binary, and reading only `gpg.program` would report the wrong one. The openpgp
+    // one under either name: a repository that set the older one read as setting none, and a
+    // key generated there was made by another program than the one git signs with.
+    async fn program_in(
+        &self,
+        runner: &GitRunner,
+        scope: Scope<'_>,
+        format: SigningFormat,
+    ) -> Result<Option<String>, CoralError> {
+        if format != SigningFormat::OpenPgp {
+            let key = format!("gpg.{}.program", format.config_value());
+            return self.config_get(runner, scope, &key).await;
+        }
+        Ok(self
+            .config_last(runner, scope, OPENPGP_PROGRAM)
+            .await?
+            .map(|(_, program)| program))
+    }
+
+    async fn programs_in(
+        &self,
+        runner: &GitRunner,
+        scope: Scope<'_>,
+    ) -> Result<SigningPrograms, CoralError> {
+        let of = async |format| {
+            self.program_in(runner, scope, format)
+                .await
+                .map(Option::unwrap_or_default)
+        };
+        Ok(SigningPrograms {
+            openpgp: of(SigningFormat::OpenPgp).await?,
+            x509: of(SigningFormat::X509).await?,
+            ssh: of(SigningFormat::Ssh).await?,
+        })
+    }
+
+    // The name a level's program is written under: for openpgp, the one of its two git reads
+    // there last, so a change is the one git reads.
+    async fn program_key(
+        &self,
+        runner: &GitRunner,
+        scope: Scope<'_>,
+        format: SigningFormat,
+    ) -> Result<String, CoralError> {
+        if format == SigningFormat::OpenPgp
+            && let Some((key, _)) = self.config_last(runner, scope, OPENPGP_PROGRAM).await?
+        {
+            return Ok(key);
+        }
+        Ok(format!("gpg.{}.program", format.config_value()))
+    }
+}
+
+// Each setting with the value written for it, `None` to clear it.
+type Entries<'a> = Vec<(String, Option<&'a str>)>;
+
+// The entries that differ from what was read in the same place, or all of them, read nothing.
+fn changed<'e>(
+    entries: &'e [(String, Option<&'e str>)],
+    read: Option<&[(String, Option<&str>)]>,
+) -> Vec<(&'e str, Option<&'e str>)> {
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(at, entry)| read.is_none_or(|read| read.get(*at) != Some(*entry)))
+        .map(|(_, (key, value))| (key.as_str(), *value))
+        .collect()
+}
+
+// The settings in the order both levels keep them, each under the key git reads: the program's
+// is the format's own, so one read under another format is another setting.
+fn app_entries<'a>(config: &'a SigningConfig, program: &str) -> Vec<(String, Option<&'a str>)> {
+    let named = some_unless_empty(&config.program);
+    let mut entries = vec![
+        ("gpg.format".to_owned(), Some(config.format.config_value())),
+        (program.to_owned(), named),
+        ("user.signingkey".to_owned(), some_unless_empty(&config.key)),
+        (
+            "commit.gpgsign".to_owned(),
+            Some(bool_str(config.sign_commits)),
+        ),
+        ("tag.gpgSign".to_owned(), Some(bool_str(config.sign_tags))),
+    ];
+    entries.extend(other_name(program, named));
+    entries
+}
+
+// Cleared, an openpgp program goes under its other name too, or that is the one git runs. Told
+// by the name rather than the format, which a program left as read under another does not have.
+fn other_name<'a>(program: &str, named: Option<&str>) -> Option<(String, Option<&'a str>)> {
+    let other = match program {
+        "gpg.program" => "gpg.openpgp.program",
+        "gpg.openpgp.program" => "gpg.program",
+        _ => return None,
+    };
+    named.is_none().then(|| (other.to_owned(), None))
+}
+
+fn local_entries<'a>(
+    overrides: &'a SigningOverrides,
+    program: &str,
+) -> Vec<(String, Option<&'a str>)> {
+    let named = overrides.program.as_deref().and_then(some_unless_empty);
+    let mut entries = vec![
+        (
+            "gpg.format".to_owned(),
+            overrides.format.map(SigningFormat::config_value),
+        ),
+        (program.to_owned(), named),
+        (
+            "user.signingkey".to_owned(),
+            overrides.key.as_deref().and_then(some_unless_empty),
+        ),
+        (
+            "commit.gpgsign".to_owned(),
+            overrides.sign_commits.map(bool_str),
+        ),
+        ("tag.gpgSign".to_owned(), overrides.sign_tags.map(bool_str)),
+    ];
+    entries.extend(other_name(program, named));
+    entries
 }
 
 const fn bool_str(on: bool) -> &'static str {
@@ -454,12 +710,14 @@ pub fn ssh_keys_in(dir: &Path) -> Vec<SigningKey> {
     keys
 }
 
-/// Runs a signing program and returns its stdout.
+/// Runs a signing program and returns its stdout. `doing` names, as "cannot ...", what is
+/// refused when it fails.
 ///
 /// Not [`GitCommand`], which exists to run git and adds git's own arguments to everything. The
 /// passphrase goes on stdin: an argument is visible in `ps` to every process on the machine
 /// for as long as the program runs.
 async fn run(
+    doing: &'static str,
     program: &str,
     args: &[&str],
     stdin: Option<&SecretString>,
@@ -477,9 +735,10 @@ async fn run(
     crate::process::hide_console(&mut built);
     let mut command = tokio::process::Command::from(built);
 
-    let mut child = command.spawn().map_err(|e| CoralError::Protocol {
-        label: "signing",
-        detail: format!("could not run {program}: {e}"),
+    // A program that is not there is the settings' word, not git saying something unreadable.
+    let mut child = command.spawn().map_err(|e| CoralError::Refused {
+        label: doing,
+        detail: format!("{program} could not be started: {e}"),
     })?;
 
     if let Some(mut pipe) = child.stdin.take() {
@@ -493,8 +752,8 @@ async fn run(
     let out = child
         .wait_with_output()
         .await
-        .map_err(|e| CoralError::Protocol {
-            label: "signing",
+        .map_err(|e| CoralError::Refused {
+            label: doing,
             detail: format!("{program} failed: {e}"),
         })?;
 
@@ -502,7 +761,7 @@ async fn run(
         return Ok(out.stdout);
     }
     Err(CoralError::Refused {
-        label: "signing",
+        label: doing,
         detail: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
     })
 }
@@ -524,7 +783,13 @@ pub async fn list_keys(
     match format {
         SigningFormat::Ssh => Ok(ssh_keys_in(&crate::ssh::default_directory())),
         SigningFormat::OpenPgp | SigningFormat::X509 => {
-            let out = run(program, &["--list-secret-keys", "--with-colons"], None).await?;
+            let out = run(
+                "list signing keys",
+                program,
+                &["--list-secret-keys", "--with-colons"],
+                None,
+            )
+            .await?;
             Ok(parse_secret_keys(&out))
         }
     }
@@ -547,7 +812,7 @@ pub async fn generate_key(
 ) -> Result<SigningKey, CoralError> {
     if name.trim().is_empty() || email.trim().is_empty() {
         return Err(CoralError::Refused {
-            label: "signing",
+            label: "generate a signing key",
             detail: "a key needs a name and an email address; set user.name and user.email"
                 .to_owned(),
         });
@@ -569,7 +834,7 @@ pub async fn generate_key(
         "sign",
         "2y",
     ];
-    run(program, &args, Some(passphrase)).await?;
+    run("generate a signing key", program, &args, Some(passphrase)).await?;
 
     let keys = list_keys(SigningFormat::OpenPgp, program).await?;
     keys.into_iter()

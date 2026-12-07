@@ -54,6 +54,9 @@
       onkeydown={(e) => {
         if (e.key === 'Enter') void grep.run();
         else if (e.key === 'Escape') onClose();
+        else return;
+        // Taken, so the find bar it opened over does not close on the same key.
+        e.preventDefault();
       }}
     />
     <button
