@@ -871,6 +871,8 @@ tree shares, and another working tree, or the branch switched back to, can still
 submodule: deleted in a linked working tree, the main one's lost its pin and signed in as
 another account. A submodule added with no key chosen clears one left under its name instead,
 which was the deleted one's: handed it, another repository signed in as that one's account.
+Unless another working tree's `.gitmodules` still declares a submodule by the name: added again
+in a linked working tree, the main one's lost its key the way deleting it there did.
 
 A repository that chose the agent over a key every other one is pinned to hands its submodules
 that choice too: a local `core.sshCommand` of plain `ssh`, which names no key. Handed nothing,

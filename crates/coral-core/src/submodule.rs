@@ -532,6 +532,26 @@ impl RepoLocation {
         Ok(self.works_in(runner, path).await?.then_some(name))
     }
 
+    // Whether another working tree's `.gitmodules` declares a submodule by the name. A broken or
+    // missing file declares none: the add it decides for has already happened.
+    async fn named_elsewhere(&self, runner: &GitRunner, name: &str) -> Result<bool, CoralError> {
+        let here = self.display_path();
+        for tree in self.worktrees(runner).await? {
+            let tree = Path::new(&tree.path);
+            if same_folder(tree, here) {
+                continue;
+            }
+            let read = GitCommand::read("submodule-config", here)
+                .args(["config", "-f"])
+                .arg(tree.join(".gitmodules"))
+                .args(["--get", &format!("submodule.{name}.path")]);
+            if runner.output_allowing(read, &[1, 128]).await?.code == 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     // A copy of a submodule's folder points into the same clone, whose `core.worktree` still
     // names the first: git reads that one as the top of the copy, and only the first is the
     // clone's own.
@@ -682,9 +702,12 @@ impl RepoLocation {
                 detail: "git succeeded but declared no new submodule".to_owned(),
             })?;
         // None chosen clears a key left by a submodule removed under the name, which was
-        // another repository's.
-        self.config_put(runner, Scope::Repository, &key_setting(&added.name), key)
-            .await?;
+        // another repository's: unless another working tree has one by the name still, whose
+        // key it is.
+        if key.is_some() || !self.named_elsewhere(runner, &added.name).await? {
+            self.config_put(runner, Scope::Repository, &key_setting(&added.name), key)
+                .await?;
+        }
         self.submodule_init(runner, std::slice::from_ref(&added.path), true, false)
             .await?;
         Ok(added)

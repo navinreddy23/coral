@@ -1433,6 +1433,81 @@ fn a_submodule_added_by_a_removed_ones_name_is_not_handed_its_key() {
     assert_eq!(handed.status.code(), Some(1), "{handed:?}");
 }
 
+/// Added again in a linked working tree with no key chosen, the submodule the main working tree
+/// still has lost its pin, which is in the configuration both share, and its next update took
+/// the key Coral had handed its clone.
+#[cfg(unix)]
+#[test]
+fn a_submodule_added_again_in_another_working_tree_keeps_the_key_this_one_pins() {
+    let (repo, inner) = with_submodule();
+    let url = inner.path().to_str().unwrap().to_owned();
+    let key = repo.path().join("keys/work").display().to_string();
+    let wt = tempfile::tempdir().unwrap();
+    let linked = wt.path().join("wt");
+    let there = linked.to_str().unwrap().to_owned();
+    repo.git(["worktree", "add", "-q", "-b", "feature", &there]);
+    repo.git([
+        "-C",
+        &there,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "update",
+        "--init",
+    ]);
+    let bin = tempfile::tempdir().unwrap();
+
+    run(async {
+        let (_, loc) = located(&repo).await;
+        let runner = cloning_files(bin.path()).await;
+        loc.set_submodule_ssh(&runner, "external/dev-scripts", Some(&key))
+            .await
+            .unwrap();
+        let other = RepoLocation::discover(&runner, &linked).await.unwrap();
+        other
+            .submodule_remove(&runner, "external/dev-scripts", true)
+            .await
+            .unwrap();
+        repo.git(["-C", &there, "commit", "-q", "-m", "removed"]);
+        other
+            .submodule_add(&runner, &url, Some("external/dev-scripts"), None, None)
+            .await
+            .unwrap();
+    });
+    let pin = || {
+        repo.git([
+            "config",
+            "--default",
+            "",
+            "coral.submodule.external/dev-scripts.sshKey",
+        ])
+    };
+    assert_eq!(pin(), key);
+
+    let chosen = repo.path().join("keys/fork").display().to_string();
+    repo.git(["-C", &there, "commit", "-q", "-m", "added"]);
+    run(async {
+        let runner = cloning_files(bin.path()).await;
+        let other = RepoLocation::discover(&runner, &linked).await.unwrap();
+        other
+            .submodule_remove(&runner, "external/dev-scripts", true)
+            .await
+            .unwrap();
+        repo.git(["-C", &there, "commit", "-q", "-m", "removed again"]);
+        other
+            .submodule_add(
+                &runner,
+                &url,
+                Some("external/dev-scripts"),
+                None,
+                Some(&chosen),
+            )
+            .await
+            .unwrap();
+    });
+    assert_eq!(pin(), chosen, "a key chosen is the one written");
+}
+
 /// A gitlink `.gitmodules` no longer declares has no name to find its clone by; its path is the
 /// name git gives, but not where another submodule goes by it: that one's clone went.
 #[test]
