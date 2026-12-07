@@ -442,6 +442,8 @@
   refusal.
 - A branch made from a commit starts at another branch's commit when a branch is named exactly
   as the first commit's full id.
+- On Windows, the diff tool opened on a file whose name holds a `[` can be handed another file
+  that the name matches as a pattern.
 
 ## 2.0.0
 
