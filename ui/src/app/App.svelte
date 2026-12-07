@@ -3350,9 +3350,12 @@
     };
   }
 
-  /** What git said about the last refused name, for the dialog that asks again. */
+  /**
+   * What git said about the last refused name, for the dialog that asks again. Not the report,
+   * which the reload after the failure has cleared by now.
+   */
   function refusal(): string | null {
-    return actions.report?.text ?? null;
+    return failure;
   }
 
   /**
@@ -3363,7 +3366,7 @@
    * name was wrong and left no name that would work.
    */
   function settled(ok: boolean): boolean {
-    return ok || !nameWasRefused(actions.report?.text);
+    return ok || !nameWasRefused(failure);
   }
 
   async function branchAt(oid: string) {
@@ -6606,7 +6609,7 @@
     let done = await act({ kind: 'worktreeRemove', path: tree.path, force: false }, at);
     // Only git's refusal over changes is worth the second question. Any other failure, a
     // locked tree say, is not something throwing changes away would fix.
-    if (!done && /modified or untracked files/u.test(actions.report?.text ?? '')) {
+    if (!done && /modified or untracked files/u.test(failure ?? '')) {
       // Forcing is a second question rather than a flag on the first.
       const { choice: anyway } = await ask({
         arrived: true,
