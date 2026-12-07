@@ -23,7 +23,7 @@
     unsetSshKey,
     onChooseSshKey,
     onOpen,
-    onCloneBegun,
+    onBegun,
     onPickDirectory,
     onClose,
     onConfirm,
@@ -52,10 +52,11 @@
      */
     onOpen: (path: string, notes?: string) => void;
     /**
-     * Called as a clone begins, for what opens it when it is done; `onOpen` where absent. The
-     * clone takes the profile current as it begins, which can be another by the time it ends.
+     * Called as a clone or a create begins, for what opens it when it is done; `onOpen` where
+     * absent. Either takes the profile current as it begins, which can be another by the time
+     * it ends.
      */
-    onCloneBegun?: () => (path: string, notes?: string) => void;
+    onBegun?: (made: 'cloned' | 'created') => (path: string, notes?: string) => void;
     /** Asks for a directory, since the file picker belongs to the window. */
     onPickDirectory: (title: string) => Promise<string | null>;
     /** Null when there is nothing to go back to, and the page is all there is. */
@@ -127,7 +128,7 @@
   }
 
   async function doClone() {
-    const open = onCloneBegun?.() ?? onOpen;
+    const open = onBegun?.('cloned') ?? onOpen;
     const made = await start.clone({
       url: cloneUrl,
       parent: cloneParent,
@@ -152,8 +153,9 @@
   }
 
   async function doCreate() {
+    const open = onBegun?.('created') ?? onOpen;
     const made = await start.create(createParent, createName, createBranch, createLfs);
-    if (made !== null) onOpen(made);
+    if (made !== null) open(made);
   }
 
   const canClone = $derived(

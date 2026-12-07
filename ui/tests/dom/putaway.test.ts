@@ -3827,3 +3827,80 @@ describe('a clone begun under one profile, ending under another', () => {
     expect(document.body.textContent).toContain('/home/me/src/thing was cloned under Work');
   });
 });
+
+describe('a repository made under one profile, ending under another', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('opens it in no tab of the profile taken up meanwhile', async () => {
+    const BLANK_P = {
+      user: { name: null, email: null },
+      ssh: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
+      signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
+    };
+    let profile = 'work';
+    const reg = () => ({ current: profile, profiles: [
+      { id: 'work', name: 'Work', colour: 'lane1', settings: BLANK_P },
+      { id: 'personal', name: 'Personal', colour: 'lane3', settings: BLANK_P },
+    ] });
+    const sessions: Record<string, { tabs: Array<{ id: number; path: string; group: null; submodule: null }>; active: number | null }> = {
+      work: { tabs: [], active: null },
+      personal: { tabs: [{ id: 5, path: OTHER, group: null, submodule: null }], active: 5 },
+    };
+    const current = () => sessions[profile] ?? { tabs: [], active: null };
+    const sess = () => ({ tabs: current().tabs.map((t) => ({ ...t })), active: current().active, groups: [] });
+    let release: () => void = () => undefined;
+    const opensIn: string[] = [];
+    const table = answers({
+      initial_repo: '.',
+      profile_list: () => reg(),
+      profile_switch: (a: { id: string }) => {
+        profile = a.id;
+        return { registry: reg(), session: sess(), recents: [] };
+      },
+      session_get: () => sess(),
+      tab_open: (a: { path: string }) => {
+        opensIn.push(`${a.path} in ${profile}`);
+        const s = current();
+        s.tabs = [...s.tabs, { id: 9, path: a.path, group: null, submodule: null }];
+        s.active = 9;
+        return sess();
+      },
+      tab_activate: () => sess(),
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      recent_repos: [],
+      lfs_available: false,
+      ssh_keys: [],
+      ssh_read_app: { useAgent: true, privateKey: '', publicKey: '', command: null, credentialHelper: '' },
+      requests_open: [],
+      // The engine stamps the profile current as the init starts.
+      repo_init: (a: { path: string }) => new Promise((r) => { release = () => r(a.path); }),
+      open_repo: (a: { path: string }) => ({ path: a.path, gitDir: `${a.path}/.git`, gitVersion: '2.43.0', head: { kind: 'branch', name: 'master' }, state: 'clean', commitGraph: true }),
+    });
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+      const answer = table[cmd];
+      if (answer instanceof Error) throw answer;
+      return typeof answer === 'function' ? (answer as (x: unknown) => unknown)(args) : answer;
+    });
+    vi.mocked(openDialog).mockResolvedValue('/home/me/src' as never);
+    const view = render(App);
+    await fireEvent.click(await waitFor(() => view.getByText('Create')));
+    await fireEvent.input(view.getByPlaceholderText("the repository's name"), { target: { value: 'fresh' } });
+    const chooses = view.getAllByText('Choose…');
+    await fireEvent.click(chooses[chooses.length - 1] as HTMLElement);
+    await waitFor(() => { if (!view.container.innerHTML.includes('/home/me/src')) throw new Error('no parent yet'); });
+    await fireEvent.click(view.getByText('Create', { selector: '.primary' }));
+    await waitFor(() => expect(invoke.mock.calls.some(([c]) => c === 'repo_init')).toBe(true));
+    await switchProfile(view.container, 'Personal');
+    await waitFor(() => { if (profile !== 'personal') throw new Error('not switched'); });
+    await rowsUp(view.container);
+    release();
+    await new Promise((r) => setTimeout(r, 300));
+
+    expect(opensIn).toEqual([]);
+    expect(document.body.textContent).toContain('/home/me/src/fresh was created under Work');
+  });
+});

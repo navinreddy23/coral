@@ -332,8 +332,9 @@ being asked. That button writes only what the profile sets: a profile that names
 leaves the repository's own command, and its public key, where they are, as a profile kept
 from 1.9.4 with a credential helper alone did not, and a signing setting the profile leaves
 unset is the repository's own, where a key alone unset its format, its program and whether
-it signed. A clone that ends once another profile has been taken up is not opened under that
-one: it has the first's identity and key, and opened, it joined the other's tabs and recent list.
+it signed. A clone, or a repository made from the start page, that ends once another profile
+has been taken up is not opened under that one: it has the first's identity and key, and opened,
+it joined the other's tabs and recent list.
 
 ## What a profile does not own
 
