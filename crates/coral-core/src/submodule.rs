@@ -673,16 +673,11 @@ impl RepoLocation {
             None => self.superproject_ssh(runner).await?.command(),
         };
         let branch = branch.map(str::trim).filter(|b| !b.is_empty());
-        // git keeps the spaces a path ends in: trimmed, a repository already at `lib` was taken
-        // in for `lib `, at a commit the URL does not have.
+        // git keeps the spaces a path or a URL ends in: trimmed, a repository already at `lib`
+        // was taken in for `lib `, at a commit the URL does not have, and the one beside a URL's
+        // was added in its place.
         let path = path.filter(|p| !p.is_empty());
-        let cmd = add_command(
-            self.display_path(),
-            url.trim(),
-            path,
-            branch,
-            reaches.as_deref(),
-        );
+        let cmd = add_command(self.display_path(), url, path, branch, reaches.as_deref());
         runner.output(cmd).await?;
 
         // New to .gitmodules, or named there already with nothing recorded: git adds over a

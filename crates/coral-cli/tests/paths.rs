@@ -482,12 +482,18 @@ fn a_submodule_added_from_a_subfolder_without_a_path_is_refused() {
     assert!(!repo.path().join(".gitmodules").exists());
 }
 
-/// git refuses a URL relative to the superproject's remote from a subfolder, and the engine
-/// trims what it hands git: checked as typed, ` ../lib.git` got past the refusal and was added.
+/// git refuses a URL relative to the superproject's remote from a subfolder. One with a space
+/// before it is handed to git as typed, which refuses it as neither absolute nor relative; when
+/// the engine trimmed it, the check had to as well, or ` ../lib.git` was added.
 #[test]
 fn a_url_relative_to_the_remote_is_refused_in_a_subfolder_however_it_is_spaced() {
     let repo = one_name_in_two_folders();
-    for url in ["../lib.git", " ../lib.git", "\t./lib.git"] {
+    for (url, why) in [
+        ("../lib.git", "can only be given at its top"),
+        ("./lib.git", "can only be given at its top"),
+        (" ../lib.git", "must be absolute or begin with"),
+        ("\t./lib.git", "must be absolute or begin with"),
+    ] {
         let out = coral_in(&repo.path().join("docs"), &["submodule-add", url, "m"]);
 
         let said = format!(
@@ -496,10 +502,7 @@ fn a_url_relative_to_the_remote_is_refused_in_a_subfolder_however_it_is_spaced()
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(!out.status.success(), "{url:?}");
-        assert!(
-            said.contains("can only be given at its top"),
-            "{url:?}: {said}"
-        );
+        assert!(said.contains(why), "{url:?}: {said}");
         assert!(!repo.path().join(".gitmodules").exists());
     }
 }
