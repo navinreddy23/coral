@@ -808,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "coral-app"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "coral-assist",
  "coral-core",
@@ -832,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "coral-assist"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "keyring",
  "reqwest",
@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "coral-cli"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "clap",
  "coral-assist",
@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "coral-core"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "bstr",
  "dirs",
@@ -888,7 +888,7 @@ dependencies = [
 
 [[package]]
 name = "coral-hosting"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "dirs",
  "keyring",

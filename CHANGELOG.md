@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.0.2
+
+### Changed
+
+- serde_json 1.0.157, for RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
+### Fixed
+
+- **`coral submodule-add` keeps the spaces a URL ends in**, as git does: `'/x/lib '` added the
+  repository at `/x/lib` beside it.
+- **A repository made from the start page opens only under the profile it was made under.**
+  Made while another profile was taken up, it opened in that profile's tabs and recent list with
+  the first one's identity and key; it now says where it was made, as a clone does.
+- **A merge, rebase, pull or reset that follows a checkout is not run once its repository is put
+  away during the checkout**, by closing its last tab or taking up another profile.
+- **A branch or tag name git refuses is asked for again with git's reason**, and removing a
+  working tree that has changes in it offers to remove it anyway. Both showed only the refusal.
+- **A branch made from a commit starts at that commit** when another branch is named exactly as
+  the commit's full id; it started at that branch's commit, in the window, the CLI and a new
+  working tree's branch.
+- **On Windows, the diff tool is handed the file named**, not another that a name holding `[`
+  matches as a pattern.
+
 ## 2.0.1
 
 ### Changed
