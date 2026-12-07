@@ -1941,3 +1941,32 @@ async fn dashdash_as_the_name_to_reset_to_unstages_nothing() {
 
     assert_eq!(repo.git(["rev-parse", ":--"]), staged);
 }
+
+/// A branch named as a commit's full id: a branch made at that commit by its id, as a commit's
+/// row makes one, started at the named branch's commit instead, checked out or not, and so did a
+/// working tree's new branch. git reads a branch by that name before the id.
+#[tokio::test]
+async fn a_branch_made_at_a_full_id_a_branch_is_named_starts_at_that_commit() {
+    let repo = TestRepo::new()
+        .write("f.txt", "one\n")
+        .commit("one")
+        .write("f.txt", "two\n")
+        .commit("two");
+    let one = repo.git(["rev-parse", "HEAD~1"]);
+    repo.git(["branch", &one, "HEAD"]);
+    let (runner, loc) = open(&repo).await;
+
+    loc.branch_create(&runner, "made", Some(&one), false)
+        .await
+        .unwrap();
+    assert_eq!(repo.git(["rev-parse", "made"]), one);
+    loc.branch_create(&runner, "taken", Some(&one), true)
+        .await
+        .unwrap();
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), one);
+    let trees = tempfile::tempdir().unwrap();
+    loc.worktree_add(&runner, &trees.path().join("wt"), &one, Some("wt"))
+        .await
+        .unwrap();
+    assert_eq!(repo.git(["rev-parse", "wt"]), one);
+}
