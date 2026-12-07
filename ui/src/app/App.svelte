@@ -1255,6 +1255,15 @@
     return visits + (path === undefined ? 0 : closedAway.count(path));
   }
 
+  /**
+   * Whether the repository a chain of steps began in has been put away since. The next step is
+   * not wanted there any more: a merge after a checkout once ran in a repository closed while
+   * the checkout did.
+   */
+  function putAwaySince(at: string | null, visit: number): boolean {
+    return at !== null && visitOf(at) !== visit;
+  }
+
   async function readJournal(path: string) {
     let read: typeof journal;
     try {
@@ -2916,6 +2925,7 @@
    */
   async function goTo(ref: PlacedRef) {
     const at = info?.path ?? null;
+    const visit = visitOf(at ?? undefined);
     const name = withoutRemote(ref.short);
     if (ref.kind.kind !== 'remote_branch' || name === '') {
       // A tag by its full name, which detaches at it: by its short one, a branch of the same
@@ -2954,6 +2964,7 @@
     // other way, or running it regardless, resets whatever HEAD was left on when the checkout
     // failed — which is the one outcome nobody asked for.
     if (!(await act({ kind: 'checkout', rev: name }, at)) || choice !== 'reset') return;
+    if (putAwaySince(at, visit)) return;
     // The remote's by its full name: a local branch named `origin/foo` was reset to instead.
     await act({ kind: 'reset', rev: ref.name, mode: 'hard' }, at);
   }
@@ -3350,9 +3361,12 @@
     };
   }
 
-  /** What git said about the last refused name, for the dialog that asks again. */
+  /**
+   * What git said about the last refused name, for the dialog that asks again. Not the report,
+   * which the reload after the failure has cleared by now.
+   */
   function refusal(): string | null {
-    return actions.report?.text ?? null;
+    return failure;
   }
 
   /**
@@ -3363,7 +3377,7 @@
    * name was wrong and left no name that would work.
    */
   function settled(ok: boolean): boolean {
-    return ok || !nameWasRefused(actions.report?.text);
+    return ok || !nameWasRefused(failure);
   }
 
   async function branchAt(oid: string) {
@@ -5286,6 +5300,7 @@
     // checked out, which was the branch of that name where there was one.
     if (!isBranch(dropped) || !isBranch(on)) return;
     const at = info?.path ?? null;
+    const visit = visitOf(at ?? undefined);
     // Read before the question: after it, another tab may be the one in front.
     const head = headName;
     const from = remoteBranchOf(dropped);
@@ -5305,6 +5320,7 @@
     // From the remote dragged, which the branch need not follow.
     if (sameBranch && from !== null && onto === null) {
       if (target !== head && !(await act({ kind: 'checkout', rev: target }, at))) return;
+      if (putAwaySince(at, visit)) return;
       // Named: a checkout in the terminal the window has not read yet left `head` stale, and
       // the pull fast-forwarded whatever was checked out instead.
       await act({ kind: 'pull', remote: from.remote, mode: 'ffOnly', into: target }, at);
@@ -5355,6 +5371,7 @@
     // it failed is the very thing checking it out first is for. By its short name, which
     // switches to the branch.
     if (target !== head && !(await act({ kind: 'checkout', rev: target }, at))) return;
+    if (putAwaySince(at, visit)) return;
     // Named: one checked out in the terminal meanwhile is refused by the app, where it took the
     // merge or rebase the question asked of `target`. The one dropped by its full name, which
     // git cannot read as a tag of the same name, or as a local branch called like a remote one.
@@ -6254,13 +6271,12 @@
     }
   });
 
-  /** Opens a repository from the start page, and puts the page away. */
   /**
-   * What opens a clone that is beginning: in a tab, unless another profile has been taken up by
-   * the time it is done. The repository has this one's identity and key, and opened under the
-   * other it joined that one's tabs and recent list.
+   * What opens a repository being cloned or created: in a tab, unless another profile has been
+   * taken up by the time it is done. The repository has this one's identity and key, and opened
+   * under the other it joined that one's tabs and recent list.
    */
-  function cloneOpener(): (path: string, notes?: string) => void {
+  function opener(made: 'cloned' | 'created'): (path: string, notes?: string) => void {
     const under = profiles.currentId;
     const name = profiles.current.name;
     return (path, notes) => {
@@ -6268,10 +6284,12 @@
         void openFromStart(path, notes);
         return;
       }
-      toasts.push('info', 'Cloned, not opened', `${path} was cloned under ${name}, with its identity and key. It opens from there.`);
+      const title = made === 'cloned' ? 'Cloned, not opened' : 'Created, not opened';
+      toasts.push('info', title, `${path} was ${made} under ${name}, with its identity and key. It opens from there.`);
     };
   }
 
+  /** Opens a repository from the start page, and puts the page away. */
   async function openFromStart(path: string, notes?: string) {
     showStart = false;
     await tabs.open(path);
@@ -6606,7 +6624,7 @@
     let done = await act({ kind: 'worktreeRemove', path: tree.path, force: false }, at);
     // Only git's refusal over changes is worth the second question. Any other failure, a
     // locked tree say, is not something throwing changes away would fix.
-    if (!done && /modified or untracked files/u.test(actions.report?.text ?? '')) {
+    if (!done && /modified or untracked files/u.test(failure ?? '')) {
       // Forcing is a second question rather than a flag on the first.
       const { choice: anyway } = await ask({
         arrived: true,
@@ -7084,7 +7102,7 @@
       unsetSshKey={everyRepository(ssh.app)}
       onChooseSshKey={() => ssh.chooseFile()}
       onOpen={(path, notes) => void openFromStart(path, notes)}
-      onCloneBegun={cloneOpener}
+      onBegun={opener}
       onPickDirectory={pickDirectory}
       onConfirm={confirmThat}
       onClose={tabs.session.tabs.length === 0 ? null : () => (showStart = false)}

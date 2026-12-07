@@ -1688,6 +1688,39 @@ fn removing_a_copy_of_an_undeclared_submodule_leaves_the_clone_the_first_works_i
     );
 }
 
+/// git keeps the spaces a URL ends in too: trimmed, the repository beside it whose name has none
+/// was added in its place, and its commit and URL recorded.
+#[cfg(unix)]
+#[test]
+fn a_submodule_url_ending_in_a_space_adds_that_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let named = TestRepo::new()
+        .write("lib.txt", "v1")
+        .commit("the one named");
+    let beside = TestRepo::new()
+        .write("lib.txt", "v2")
+        .commit("the one beside it");
+    std::fs::rename(named.path(), dir.path().join("lib ")).unwrap();
+    std::fs::rename(beside.path(), dir.path().join("lib")).unwrap();
+    let url = format!("{}/lib ", dir.path().display());
+    let repo = TestRepo::new().write("a.txt", "a").commit("first");
+
+    let bin = tempfile::tempdir().unwrap();
+    let added = run(async {
+        let (_, loc) = located(&repo).await;
+        let runner = cloning_files(bin.path()).await;
+        loc.submodule_add(&runner, &url, Some("m"), None, None)
+            .await
+            .unwrap()
+    });
+
+    assert_eq!(added.url, url);
+    assert_eq!(
+        repo.git(["-C", "m", "log", "-1", "--format=%s"]),
+        "the one named"
+    );
+}
+
 /// git keeps the spaces a path ends in, and the folder is named with them: trimmed, a repository
 /// already at `lib` was taken in as the submodule, at a commit the URL given does not have.
 #[cfg(unix)]

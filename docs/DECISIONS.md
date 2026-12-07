@@ -332,8 +332,9 @@ being asked. That button writes only what the profile sets: a profile that names
 leaves the repository's own command, and its public key, where they are, as a profile kept
 from 1.9.4 with a credential helper alone did not, and a signing setting the profile leaves
 unset is the repository's own, where a key alone unset its format, its program and whether
-it signed. A clone that ends once another profile has been taken up is not opened under that
-one: it has the first's identity and key, and opened, it joined the other's tabs and recent list.
+it signed. A clone, or a repository made from the start page, that ends once another profile
+has been taken up is not opened under that one: it has the first's identity and key, and opened,
+it joined the other's tabs and recent list.
 
 ## What a profile does not own
 
@@ -1372,8 +1373,9 @@ folder cloned into, and one made by `init`, is read whole from the folder `--rep
 relative, cloned a second time further down, and a repository made from `--repo x/.git` went
 inside `.git`. The window's form shows the same name before it clones, a bundle file's
 aside, which only the engine can tell from the disk. A submodule URL
-relative to the remote, `../lib`, is refused outside the top, as git refuses it, read as the
-engine trims it before handing it on: ` ../lib` got past the check, and a
+relative to the remote, `../lib`, is refused outside the top, as git refuses it. The URL is
+checked and handed to git as typed: trimmed, `/x/lib ` added the repository at `/x/lib`, and git
+refuses ` ../lib` itself, as neither absolute nor relative. A
 submodule named with a trailing `/`, as a shell completes it, is that submodule. A conflict is
 resolved only on a path with one: by delete, a mistyped name took a file nobody asked about
 with its edits, and marked as edited, its working copy was staged over what was staged. Kept

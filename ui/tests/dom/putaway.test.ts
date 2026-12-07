@@ -3827,3 +3827,196 @@ describe('a clone begun under one profile, ending under another', () => {
     expect(document.body.textContent).toContain('/home/me/src/thing was cloned under Work');
   });
 });
+
+describe('a repository made under one profile, ending under another', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  it('opens it in no tab of the profile taken up meanwhile', async () => {
+    const BLANK_P = {
+      user: { name: null, email: null },
+      ssh: { signsIn: { kind: 'inherit' }, publicKey: null, credentialHelper: null },
+      signing: { format: null, program: null, key: null, signCommits: null, signTags: null },
+    };
+    let profile = 'work';
+    const reg = () => ({ current: profile, profiles: [
+      { id: 'work', name: 'Work', colour: 'lane1', settings: BLANK_P },
+      { id: 'personal', name: 'Personal', colour: 'lane3', settings: BLANK_P },
+    ] });
+    const sessions: Record<string, { tabs: Array<{ id: number; path: string; group: null; submodule: null }>; active: number | null }> = {
+      work: { tabs: [], active: null },
+      personal: { tabs: [{ id: 5, path: OTHER, group: null, submodule: null }], active: 5 },
+    };
+    const current = () => sessions[profile] ?? { tabs: [], active: null };
+    const sess = () => ({ tabs: current().tabs.map((t) => ({ ...t })), active: current().active, groups: [] });
+    let release: () => void = () => undefined;
+    const opensIn: string[] = [];
+    const table = answers({
+      initial_repo: '.',
+      profile_list: () => reg(),
+      profile_switch: (a: { id: string }) => {
+        profile = a.id;
+        return { registry: reg(), session: sess(), recents: [] };
+      },
+      session_get: () => sess(),
+      tab_open: (a: { path: string }) => {
+        opensIn.push(`${a.path} in ${profile}`);
+        const s = current();
+        s.tabs = [...s.tabs, { id: 9, path: a.path, group: null, submodule: null }];
+        s.active = 9;
+        return sess();
+      },
+      tab_activate: () => sess(),
+      start_page: { recent: [], cloneDefault: '/home/me' },
+      recent_repos: [],
+      lfs_available: false,
+      ssh_keys: [],
+      ssh_read_app: { useAgent: true, privateKey: '', publicKey: '', command: null, credentialHelper: '' },
+      requests_open: [],
+      // The engine stamps the profile current as the init starts.
+      repo_init: (a: { path: string }) => new Promise((r) => { release = () => r(a.path); }),
+      open_repo: (a: { path: string }) => ({ path: a.path, gitDir: `${a.path}/.git`, gitVersion: '2.43.0', head: { kind: 'branch', name: 'master' }, state: 'clean', commitGraph: true }),
+    });
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
+      if (!(cmd in table)) throw new Error(`unstubbed command ${cmd}`);
+      const answer = table[cmd];
+      if (answer instanceof Error) throw answer;
+      return typeof answer === 'function' ? (answer as (x: unknown) => unknown)(args) : answer;
+    });
+    vi.mocked(openDialog).mockResolvedValue('/home/me/src' as never);
+    const view = render(App);
+    await fireEvent.click(await waitFor(() => view.getByText('Create')));
+    await fireEvent.input(view.getByPlaceholderText("the repository's name"), { target: { value: 'fresh' } });
+    const chooses = view.getAllByText('Choose…');
+    await fireEvent.click(chooses[chooses.length - 1] as HTMLElement);
+    await waitFor(() => { if (!view.container.innerHTML.includes('/home/me/src')) throw new Error('no parent yet'); });
+    await fireEvent.click(view.getByText('Create', { selector: '.primary' }));
+    await waitFor(() => expect(invoke.mock.calls.some(([c]) => c === 'repo_init')).toBe(true));
+    await switchProfile(view.container, 'Personal');
+    await waitFor(() => { if (profile !== 'personal') throw new Error('not switched'); });
+    await rowsUp(view.container);
+    release();
+    await new Promise((r) => setTimeout(r, 300));
+
+    expect(opensIn).toEqual([]);
+    expect(document.body.textContent).toContain('/home/me/src/fresh was created under Work');
+  });
+});
+
+describe('a step after a checkout, its repository put away during the checkout', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+  const transfer = { setData: () => undefined, getData: () => '', dropEffect: 'move', effectAllowed: 'all' };
+  const pill = (container: HTMLElement, name: string) =>
+    waitFor(() => {
+      const found = [...container.querySelectorAll('button.pill')].find((b) => b.getAttribute('title')?.endsWith(`\n${name}`));
+      if (!found) throw new Error(`no ${name} pill`);
+      return found as HTMLElement;
+    });
+  const heldCheckout = () => {
+    let release: () => void = () => undefined;
+    const repo_action = (args: { action: { kind: string } }) => {
+      if (args.action.kind === 'checkout') return new Promise((r) => { release = () => r({ what: 'checkout', conflicted: false, stopped: false, message: '' }); });
+      return { what: args.action.kind, conflicted: false, stopped: false, message: '' };
+    };
+    return { release: () => release(), repo_action };
+  };
+  const answer = async (container: HTMLElement, title: string, button: string) => {
+    const dialog = await waitFor(() => {
+      const d = [...container.querySelectorAll('[role="dialog"]')].find((x) => x.textContent?.includes(title));
+      if (!d) throw new Error(`no ${title}`);
+      return d as HTMLElement;
+    });
+    await fireEvent.click([...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === button) as HTMLButtonElement);
+  };
+  const putAwayThenLand = async (container: HTMLElement, release: () => void) => {
+    await waitFor(() => expect(sentActions().some((a) => a.kind === 'checkout')).toBe(true));
+    await closeActive('repo');
+    await waitFor(() => { if (opensOf(OTHER) < 1) throw new Error('other not up'); });
+    await rowsUp(container);
+    release();
+    await new Promise((r) => setTimeout(r, 300));
+  };
+
+  for (const choice of ['Merge', 'Rebase'] as const) {
+    it(`does not ${choice.toLowerCase()} a branch dropped onto another`, async () => {
+      const held = heldCheckout();
+      const { container } = twoTabs({
+        repo_refs: (a: { path: string }) =>
+          a.path === REPO
+            ? [bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0), bref('refs/heads/feature', 'feature', { kind: 'local_branch' }, 1), bref('refs/heads/dev', 'dev', { kind: 'local_branch' }, 2)]
+            : [],
+        repo_action: held.repo_action,
+      });
+      await rowsUp(container);
+      await fireEvent.dragStart(await pill(container, 'refs/heads/feature'), { dataTransfer: transfer });
+      const target = await pill(container, 'refs/heads/dev');
+      await fireEvent.dragOver(target, { dataTransfer: transfer });
+      await fireEvent.drop(target, { dataTransfer: transfer });
+      await answer(container, 'Bring feature into dev?', choice);
+      await putAwayThenLand(container, held.release);
+
+      expect(sentActions().map((a) => a.kind)).toEqual(['checkout']);
+    });
+  }
+
+  // Another tab in front puts nothing away: the merge was asked of its own repository.
+  it('merges a branch dropped onto another once another tab is chosen', async () => {
+    const held = heldCheckout();
+    const { container } = twoTabs({
+      repo_refs: (a: { path: string }) =>
+        a.path === REPO
+          ? [bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0), bref('refs/heads/feature', 'feature', { kind: 'local_branch' }, 1), bref('refs/heads/dev', 'dev', { kind: 'local_branch' }, 2)]
+          : [],
+      repo_action: held.repo_action,
+    });
+    await rowsUp(container);
+    await fireEvent.dragStart(await pill(container, 'refs/heads/feature'), { dataTransfer: transfer });
+    const target = await pill(container, 'refs/heads/dev');
+    await fireEvent.dragOver(target, { dataTransfer: transfer });
+    await fireEvent.drop(target, { dataTransfer: transfer });
+    await answer(container, 'Bring feature into dev?', 'Merge');
+    await waitFor(() => expect(sentActions().some((a) => a.kind === 'checkout')).toBe(true));
+    await fireEvent.click([...container.querySelectorAll('nav.bar .tab .pick')][1] as HTMLElement);
+    await waitFor(() => { if (opensOf(OTHER) < 1) throw new Error('other not up'); });
+    held.release();
+
+    await waitFor(() => expect(sentActions().map((a) => a.kind)).toEqual(['checkout', 'merge']));
+    const merge = invoke.mock.calls.find(([c, a]) => c === 'repo_action' && (a as { action: { kind: string } }).action.kind === 'merge');
+    expect((merge?.[1] as { path: string }).path).toBe(REPO);
+  });
+
+  it('does not pull a branch its remote one was dropped onto', async () => {
+    const held = heldCheckout();
+    const { container } = twoTabs({
+      repo_refs: (a: { path: string }) =>
+        a.path === REPO
+          ? [bref('refs/heads/master', 'master', { kind: 'local_branch' }, 0), bref('refs/heads/feature', 'feature', { kind: 'local_branch' }, 2, 'origin/feature'), bref('refs/remotes/origin/feature', 'origin/feature', { kind: 'remote_branch', remote: 'origin' }, 1)]
+          : [],
+      repo_action: held.repo_action,
+    });
+    await rowsUp(container);
+    await fireEvent.dragStart(await pill(container, 'refs/remotes/origin/feature'), { dataTransfer: transfer });
+    const target = await pill(container, 'refs/heads/feature');
+    await fireEvent.dragOver(target, { dataTransfer: transfer });
+    await fireEvent.drop(target, { dataTransfer: transfer });
+    await putAwayThenLand(container, held.release);
+
+    expect(sentActions().map((a) => a.kind)).toEqual(['checkout']);
+  });
+
+  it('does not reset a branch to its remote one', async () => {
+    const held = heldCheckout();
+    const { container } = twoTabs({ repo_action: held.repo_action });
+    await rowsUp(container);
+    await fireEvent.dblClick(await pill(container, 'refs/remotes/origin/master'));
+    await answer(container, 'master is already here', 'Reset master to origin/master');
+    await putAwayThenLand(container, held.release);
+
+    expect(sentActions().map((a) => a.kind)).toEqual(['checkout']);
+  });
+});

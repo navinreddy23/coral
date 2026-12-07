@@ -127,9 +127,6 @@ async fn a_file_named_like_a_pattern_is_not_handed_to_the_merge_tool() {
 
 /// git reads a path as a pattern, so the diff tool opened on `f[1].txt` was handed `f1.txt`
 /// as well.
-// Not on Windows, where the tool was handed `f1.txt` for `f[1].txt` even so (CI, 2026-12-07):
-// the literal pathspec does not reach that far there. A known issue of 2.0.1.
-#[cfg(not(windows))]
 #[tokio::test]
 async fn the_diff_tool_is_opened_on_the_file_named_and_no_other() {
     let repo = TestRepo::new()

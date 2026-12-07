@@ -8503,3 +8503,81 @@ describe('a submodule panel read answering late', () => {
     expect(second.textContent).not.toContain('a commit of lib');
   });
 });
+
+describe('a refusal that asks again', () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+  });
+
+  // Read once the failure was answered, the report was already cleared by the status read that
+  // a failure starts, and git's refusal came as a toast with nothing asked.
+  it('asks for a branch name again, with git\'s reason', async () => {
+    const { container } = await shell({
+      repo_action: (a: { action: { kind: string } }) => {
+        if (a.action.kind === 'branchCreate') {
+          throw { code: 'git_failed', message: "git branch exited with 128: fatal: 'bad..name' is not a valid branch name" };
+        }
+        return { what: a.action.kind, conflicted: false, stopped: false, message: '' };
+      },
+    });
+    await waitFor(() => expect(invoke.mock.calls.some(([cmd]) => cmd === 'remote_list')).toBe(true));
+    await fireEvent.click(container.querySelector('[aria-label="Branch"]') as HTMLButtonElement);
+    const question = () => [...container.querySelectorAll('[role="dialog"]')].find((x) => x.textContent?.includes('New branch'));
+    const first = await waitFor(() => {
+      const d = question();
+      if (!d) throw new Error('no question');
+      return d as HTMLElement;
+    });
+    const input = first.querySelector('input') as HTMLInputElement;
+    input.value = 'bad..name';
+    await fireEvent.input(input);
+    await fireEvent.click([...first.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Create branch') as HTMLElement);
+    await waitFor(() => expect(sentActions().some((a) => a.kind === 'branchCreate')).toBe(true));
+
+    await waitFor(() => {
+      if (!question()?.textContent?.includes('is not a valid branch name')) throw new Error('not asked again');
+    });
+  });
+
+  it('offers to remove a working tree with changes in it anyway', async () => {
+    const { container } = await shell({
+      repo_worktrees: [
+        { path: '/repo', head: 'a'.repeat(40), branch: 'master', locked: false, bare: false, main: true },
+        { path: '/repo-wt', head: 'b'.repeat(40), branch: 'side', locked: false, bare: false, main: false },
+      ],
+      repo_action: (a: { action: { kind: string; force?: boolean } }) => {
+        if (a.action.kind === 'worktreeRemove' && a.action.force !== true) {
+          throw { code: 'git_failed', message: "git worktree exited with 128: fatal: '/repo-wt' contains modified or untracked files, use --force to delete it" };
+        }
+        return { what: a.action.kind, conflicted: false, stopped: false, message: '' };
+      },
+    });
+    const dots = await waitFor(() => {
+      const b = [...container.querySelectorAll<HTMLButtonElement>('button.dots')].find((x) => x.title === 'What can be done with this working tree' && x.closest('li')?.textContent?.includes('repo-wt'));
+      if (!b) throw new Error('no worktree row');
+      return b;
+    });
+    await fireEvent.click(dots);
+    const item = await waitFor(() => {
+      const f = [...document.querySelectorAll('.menu button.row')].find((b) => b.textContent?.includes('Remove this working tree'));
+      if (!f) throw new Error('no item');
+      return f as HTMLElement;
+    });
+    await fireEvent.click(item);
+    const first = await waitFor(() => {
+      const d = [...container.querySelectorAll('[role="dialog"]')].find((x) => x.textContent?.includes('Remove the working tree'));
+      if (!d) throw new Error('no first question');
+      return d as HTMLElement;
+    });
+    await fireEvent.click([...first.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Remove it') as HTMLElement);
+    const second = await waitFor(() => {
+      const d = [...container.querySelectorAll('[role="dialog"]')].find((x) => x.textContent?.includes('Remove it anyway'));
+      if (!d) throw new Error('not offered');
+      return d as HTMLElement;
+    });
+    await fireEvent.click([...second.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Throw them away') as HTMLElement);
+
+    await waitFor(() => expect(sentActions().filter((a) => a.kind === 'worktreeRemove').map((a) => (a as { force?: boolean }).force)).toEqual([false, true]));
+  });
+});

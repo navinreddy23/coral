@@ -166,6 +166,13 @@ impl RepoLocation {
         at: Option<&str>,
         checkout: bool,
     ) -> Result<(), CoralError> {
+        // A full id stays the commit, as for a checkout: both `checkout -b` and `branch` read a
+        // branch named as it first.
+        let at = match at {
+            Some(start) => Some(self.commit_if_full_id(runner, start).await?),
+            None => None,
+        };
+        let at = at.as_deref();
         // `--end-of-options` ahead of every name the command line was given: one spelled like an
         // option was read as one, and `-f` moved the branch named as where the new one goes.
         let mut cmd = if checkout {
@@ -361,7 +368,11 @@ impl RepoLocation {
     // and HEAD went to that branch's commit instead of the one asked for. Full for this
     // repository's hash: a 64-digit name in a SHA-1 repository can only be a branch, and went
     // to that branch's commit detached.
-    async fn commit_if_full_id(&self, runner: &GitRunner, rev: &str) -> Result<String, CoralError> {
+    pub(crate) async fn commit_if_full_id(
+        &self,
+        runner: &GitRunner,
+        rev: &str,
+    ) -> Result<String, CoralError> {
         if !matches!(rev.len(), 40 | 64) || !rev.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Ok(rev.to_owned());
         }

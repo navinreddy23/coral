@@ -168,6 +168,9 @@ impl RepoLocation {
             Some(name) => cmd = cmd.args(["-b", name]),
             None => cmd = cmd.arg("--detach"),
         }
+        // `-b` makes the branch as `git branch` does, which reads a branch named as a full id
+        // before the commit.
+        let rev = self.commit_if_full_id(runner, rev).await?;
         cmd = cmd.arg("--end-of-options").arg(path).arg(rev);
         runner.output(cmd).await?;
         Ok(path.to_path_buf())
