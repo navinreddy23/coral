@@ -19,6 +19,7 @@
     onOpenRequest = () => undefined,
     sshKeys,
     defaultSshKey,
+    profile,
     unsetSshKey,
     onChooseSshKey,
     onOpen,
@@ -36,6 +37,8 @@
     sshKeys: SshKey[];
     /** The current profile's key, which is what the form starts on. */
     defaultSshKey: string;
+    /** The current profile's id, which a key file browsed to belongs to. */
+    profile: string;
     /** What a clone with no key chosen is reached with. */
     unsetSshKey: string;
     /** Asks for a key file anywhere on disk, since keys are not always in `~/.ssh`. */
@@ -140,11 +143,12 @@
   }
 
   // Answered once another profile was current, the key was kept against that one's, and the
-  // clone used it and stamped it on the new repository.
+  // clone used it and stamped it on the new repository. Told apart by the profile, not its key:
+  // two profiles with no key of their own have the same one.
   async function chooseKeyFile() {
-    const over = defaultSshKey;
+    const under = profile;
     const got = await onChooseSshKey();
-    return defaultSshKey === over ? got : null;
+    return profile === under ? got : null;
   }
 
   async function doCreate() {

@@ -7080,6 +7080,7 @@
       onOpenRequest={(url) => void openInBrowser(url)}
       sshKeys={ssh.keys}
       defaultSshKey={keyOf(profiles.current.settings.ssh) ?? ''}
+      profile={profiles.currentId}
       unsetSshKey={everyRepository(ssh.app)}
       onChooseSshKey={() => ssh.chooseFile()}
       onOpen={(path, notes) => void openFromStart(path, notes)}
