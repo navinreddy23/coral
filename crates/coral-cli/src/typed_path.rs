@@ -35,7 +35,10 @@ pub(crate) fn key_file(repo: &Path, typed: &str) -> String {
     // Trimmed, as the key is read: ` ~/k` was joined to the folder as a name starting with a
     // space.
     let typed = typed.trim();
-    if typed.is_empty() || typed.starts_with('~') || Path::new(typed).is_absolute() {
+    // From the root, not only absolute: on Windows a path with no drive, Git Bash's
+    // `/c/Users/me/.ssh/id` say, is not absolute, and joined to the folder it took that folder's
+    // drive, where ssh found no key.
+    if typed.is_empty() || typed.starts_with('~') || Path::new(typed).has_root() {
         return typed.to_owned();
     }
     on_disk(repo, Path::new(typed))
